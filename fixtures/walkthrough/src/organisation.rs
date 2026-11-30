@@ -875,13 +875,13 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     pool.resize(capacity);
     println!("position read with only one pool connection free: passed (company and holders use the caller's client)");
 
-    // Hold only a read lock in a separate connection. Revoke the manager's
-    // grant after the write queues on that lock, before allowing it to run.
+    // Hold the company write lock on another connection. The administrator
+    // can still prove their desk while revoking the waiting manager's grant.
     let mut locker = bilibi_walkthrough_fixture::checking().await?;
     let lock = locker.transaction().await?;
     let blocker: i32 = lock.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
     lock.query_one(
-        "SELECT id FROM companies WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT id FROM companies WHERE tenant_id = $1 AND id = $2 FOR NO KEY UPDATE",
         &[&manager.tenant(), &company],
     )
     .await?;
