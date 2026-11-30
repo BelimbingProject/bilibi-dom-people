@@ -39,7 +39,7 @@ A Workforce company read must be current before sources can be read or setup fro
 | `people.payroll.approve` | Independently approve or reject a calculation with a reason |
 | `people.payroll.attendance-mappings.manage` | Read and add Attendance mappings |
 
-Bilimbi's Tenant Owner grants cover view, manage and approve; Attendance mappings require an explicit grant. Every call checks current company reach through Workforce's authorization helpers. Impersonated sessions and archived companies are refused. Every write rechecks inside its `MutationBoundary`, holds the writable Company lock and a private company advisory transaction lock, and captures each affected row. PostgreSQL additionally refuses definition updates/deletes, deleting any run, changing a draft except its initial lock, and every change to a locked run. Composite foreign keys retain tenant/company ownership.
+Tenant Owner and Staff hold all four keys (Bilimbi left Attendance mappings to an explicit grant). Every call checks current company reach through Workforce's authorization helpers. Impersonated sessions and archived companies are refused. Every write rechecks inside its `MutationBoundary`, holds the writable Company lock and a private company advisory transaction lock, and captures each affected row. PostgreSQL additionally refuses definition updates/deletes, deleting any run, changing a draft except its initial lock, and every change to a locked run. Composite foreign keys retain tenant/company ownership.
 
 `PayrollError` carries the source page's refusal sentences. `Invalid` holds field errors; pages should show these outcomes without returning fatal transport errors.
 

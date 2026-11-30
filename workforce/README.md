@@ -101,12 +101,11 @@ A page rechecks its route capability before acting and a `can_*` only
 decides which controls it renders: a grant revoked while the page stays
 connected refuses the very next operation, because every write and every
 read of private employee facts calls `authorize` with the scope it was
-handed. The Tenant Owner role holds the two employment keys, as in
-Bilimbi; an administrator grants the settings key:
+handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the settings key to an administrator):
 
-| Capability | Tenant Owner |
+| Capability | Tenant Owner and Staff |
 | --- | --- |
-| `people.workforce.settings.manage` | |
+| `people.workforce.settings.manage` | yes |
 | `people.workforce.employment.view` | yes |
 | `people.workforce.employment.manage` | yes |
 
