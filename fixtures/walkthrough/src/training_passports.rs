@@ -206,18 +206,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide(
-        "bootstrap.independent",
-        std::sync::Arc::new(pool.independent()),
-    )?;
-    services.provide(
-        "bootstrap.background",
-        std::sync::Arc::new(pool.background()),
-    )?;
-    services.provide(
-        bilibi_database::NOTIFICATIONS,
-        std::sync::Arc::new(pool.notifications()),
-    )?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -255,15 +244,6 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .require_current()
         .map_err(|_| Error::Internal)?;
     let relink = async |db: &mut bilibi_database::Db| {
-        users
-            .link_person(
-                db,
-                &admin,
-                STAFF,
-                PersonId::new(staff_employment.person_id).map_err(|_| Error::Invalid)?,
-            )
-            .await
-            .map_err(|_| Error::Internal)?;
         crate::give_staff_desk(
             db,
             &users,
@@ -275,7 +255,6 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
                 .map_err(|_| Error::Invalid)?,
         )
         .await
-        .map_err(|_| Error::Internal)
     };
     match action {
         "deny-my" | "allow-my" => {
@@ -372,6 +351,29 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let staff = auth
         .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
         .await?;
+    let viewer_person = services
+        .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
+        .create(
+            db,
+            &admin,
+            &bilibi_person::PersonInput {
+                name: "Passport aggregate viewer".into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        &admin,
+        VIEWER,
+        viewer_person.id,
+        OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
     let viewer = auth
         .authenticate(&**client, TENANT, VIEWER, "walkthrough".into())
         .await?;

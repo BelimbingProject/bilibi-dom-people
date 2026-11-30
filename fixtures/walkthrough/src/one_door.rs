@@ -194,14 +194,7 @@ async fn services(pool: &bilibi_database_pool::Pool) -> Result<Services> {
     bilibi_extensions::link();
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide(
-        "bootstrap.independent",
-        std::sync::Arc::new(pool.independent()),
-    )?;
-    services.provide(
-        "bootstrap.background",
-        std::sync::Arc::new(pool.background()),
-    )?;
+    crate::provide_database(&mut services, pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services

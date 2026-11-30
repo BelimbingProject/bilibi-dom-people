@@ -54,18 +54,7 @@ async fn main() -> Result<()> {
     let modules = bilibi_module_registry::discover()?;
     let catalog = Catalog::discover(&modules)?;
     let mut services = Services::default();
-    services.provide(
-        "bootstrap.independent",
-        std::sync::Arc::new(pool.independent()),
-    )?;
-    services.provide(
-        "bootstrap.background",
-        std::sync::Arc::new(pool.background()),
-    )?;
-    services.provide(
-        bilibi_database::NOTIFICATIONS,
-        Arc::new(pool.notifications()),
-    )?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services

@@ -216,6 +216,21 @@ pub fn list() -> Result<()> {
     registry::list()
 }
 
+/// Supplies the host's database services to a standalone People walkthrough.
+pub fn provide_database(
+    services: &mut bilibi_module_registry::Services,
+    pool: &bilibi_database_pool::Pool,
+) -> bilibi_module_registry::Result<()> {
+    use std::sync::Arc;
+    services.provide("bootstrap.independent", Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", Arc::new(pool.background()))?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        Arc::new(pool.notifications()),
+    )?;
+    Ok(())
+}
+
 /// Disposable proof setup: bind a tenant account to a Person and give that
 /// Person an explicit desk. Business employment remains a separate record.
 pub async fn give_staff_desk(
@@ -230,8 +245,21 @@ pub async fn give_staff_desk(
         .link_person(db, scope, user, person)
         .await
         .map_err(|_| Error::Invalid)?;
-    users
-        .set_desk(db, scope, company.get(), person.get(), true)
-        .await?;
+    // Unlinking an account preserves its Person's desk. The audited desk
+    // mutation requires a change, so skip the write when setup is repeated.
+    let has_desk: bool = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3)",
+            &[&scope.tenant(), &person.get(), &company.get()],
+        )
+        .await?
+        .get(0);
+    if !has_desk {
+        users
+            .set_desk(db, scope, company.get(), person.get(), true)
+            .await?;
+    }
     Ok(links)
 }

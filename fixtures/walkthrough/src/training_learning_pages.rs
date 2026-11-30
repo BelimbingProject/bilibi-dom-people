@@ -102,14 +102,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
     let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide(
-        "bootstrap.independent",
-        std::sync::Arc::new(pool.independent()),
-    )?;
-    services.provide(
-        "bootstrap.background",
-        std::sync::Arc::new(pool.background()),
-    )?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),

@@ -20,18 +20,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     );
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide(
-        "bootstrap.independent",
-        std::sync::Arc::new(pool.independent()),
-    )?;
-    services.provide(
-        "bootstrap.background",
-        std::sync::Arc::new(pool.background()),
-    )?;
-    services.provide(
-        bilibi_database::NOTIFICATIONS,
-        std::sync::Arc::new(pool.notifications()),
-    )?;
+    crate::provide_database(&mut services, &pool)?;
     // What this program is made of, for Base Software's status and reviews.
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;

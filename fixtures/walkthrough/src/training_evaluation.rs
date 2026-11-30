@@ -1011,23 +1011,36 @@ pub(crate) async fn run(
     Ok(())
 }
 
+async fn prove(ctx: &mut crate::registry::Context) -> Result<()> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    run(
+        &ctx.pool,
+        &mut ctx.db,
+        &ctx.services,
+        &client,
+        &ctx.admin,
+        &ctx.manager,
+        (ctx.manager_employment.id, ctx.staff_employment.id),
+    )
+    .await
+}
+
 walkthrough_step!(
     "training_evaluation",
     after = ["training_learning_pages"],
-    |ctx| async move {
-        let client = bilibi_walkthrough_fixture::checking().await?;
-        // PT4: immutable evaluation, review access and disclosure-controlled snapshots.
-        crate::training_evaluation::run(
-            &ctx.pool,
-            &mut ctx.db,
-            &ctx.services,
-            &client,
-            &ctx.admin,
-            &ctx.manager,
-            (ctx.manager_employment.id, ctx.staff_employment.id),
-        )
-        .await?;
-
-        Ok(())
-    }
+    |ctx| prove(ctx)
 );
+
+walkthrough_command!("training-evaluation", |url, _argument| async move {
+    let mut ctx = crate::workforce::prepare(url).await?;
+    bilibi_walkthrough_fixture::set_instance_role(&ctx.db, "development").await?;
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::seeds::run(
+        &mut ctx.db,
+        &modules,
+        ctx.services.catalog()?,
+        &ctx.services,
+    )
+    .await?;
+    prove(&mut ctx).await
+});
