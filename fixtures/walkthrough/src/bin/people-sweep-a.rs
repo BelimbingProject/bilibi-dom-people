@@ -375,7 +375,7 @@ async fn revoke_queued_settings(
         .ok_or(Error::Internal)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
             client,
@@ -523,7 +523,7 @@ async fn queued_refusal<F: std::future::Future<Output = bool> + Send + 'static>(
         )
         .await?;
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
             client,

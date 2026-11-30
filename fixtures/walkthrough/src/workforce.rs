@@ -49,6 +49,31 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         .await?;
     let role = tenant_owner_role(&**client, &admin).await?;
     grants.assign_role(db, &admin, MANAGER, role, true).await?;
+    let person = persons
+        .create(
+            db,
+            &admin,
+            &PersonInput {
+                name: "People proof administrator".into(),
+                kind: PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        &admin,
+        ADMIN,
+        person.id,
+        OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
+    let admin = authentication
+        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())

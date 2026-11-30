@@ -355,7 +355,7 @@ async fn prepare(
         ("artifacts.retention_days", serde_json::json!(30)),
         ("artifacts.purge_max_attempts", serde_json::json!(1)),
     ] {
-        let mut connection = db.get_mut().await?;
+        let connection = db.get_mut().await?;
         let mut tx = mutations
             .begin(
                 connection,
