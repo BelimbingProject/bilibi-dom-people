@@ -10,20 +10,18 @@ use bilibi_artifacts::{
 use bilibi_database::{Db, Error};
 use bilibi_party_ids::OrganisationId;
 use bilibi_people_workforce::authorization;
-use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
+use bilibi_tenancy::{ProofFuture, Scope};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub(crate) struct DocumentOwner {
-    db: Db,
-}
+pub(crate) struct DocumentOwner {}
 impl Owner for DocumentOwner {
     fn owner_id(&self) -> &'static str {
         "people/payroll"
     }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -61,6 +59,7 @@ impl Owner for DocumentOwner {
 impl PdfOwner for DocumentOwner {
     fn render_pdf<'a>(
         &'a self,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
@@ -78,7 +77,7 @@ impl PdfOwner for DocumentOwner {
             // Ignore caller-supplied currency, digest, lines and totals. Only
             // the employee selection is input; all printed facts are re-read.
             let frozen = self
-                .frozen(scope, company, reference, employee)
+                .frozen(client, scope, company, reference, employee)
                 .await
                 .map_err(artifact_error)?;
             let mut blocks = vec![
@@ -154,18 +153,18 @@ struct Frozen {
 impl DocumentOwner {
     async fn frozen(
         &self,
+        client: &dyn bilibi_tenancy::ReadClient,
         scope: &Scope,
         company: OrganisationId,
         reference: &Reference,
         employee: Option<i64>,
     ) -> Result<Frozen> {
-        let c = self.db.get().await.map_err(Error::from)?;
         // As in Bilimbi document_data, generating also needs view permission.
-        self.authorize(&**c, scope, company, Operation::Read, Some(reference))
+        self.authorize(client, scope, company, Operation::Read, Some(reference))
             .await?;
         let run = reference_run(reference).ok_or(PayrollError::NotFound)?;
         // One statement reads a consistent view of the immutable approved result.
-        let row = c.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome='approved'", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
+        let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome='approved'", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
         let mut result: FrozenResult =
             serde_json::from_value(row.get(2)).map_err(|_| PayrollError::InvalidDocument)?;
         match (reference.kind.as_str(), employee) {
@@ -202,34 +201,33 @@ impl Payroll {
     /// failed provenance link leaves tracked bytes for expiry/recovery.
     pub async fn generate_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         run: i64,
         kind: &str,
         employee: Option<i64>,
     ) -> Result<Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, MANAGE).await?;
         let company_id = OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?;
-        let owner = DocumentOwner {
-            db: self.db.clone(),
-        };
+        let owner = DocumentOwner {};
         let reference = Reference {
             subject: run.to_string(),
             kind: kind.into(),
         };
         // Refuse invalid selections before reserving or writing any bytes.
         owner
-            .frozen(scope, company_id, &reference, employee)
+            .frozen(&**c, scope, company_id, &reference, employee)
             .await?;
         let metadata = self
             .artifacts
             .for_owner(scope, company_id, &owner)
-            .generate_pdf(&mut c, reference, &json!({"employee_id": employee}))
+            .generate_pdf(c, reference, &json!({"employee_id": employee}))
             .await?;
         let mut tx = self
             .begin(
-                &mut c,
+                c,
                 scope,
                 company,
                 MANAGE,
@@ -253,71 +251,76 @@ impl Payroll {
     /// also checks expiry, lifecycle, private file mode, length and SHA-256.
     pub async fn read_document(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         artifact_id: &str,
     ) -> Result<artifacts::Document> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
         Ok(self
             .artifacts
             .for_owner(
                 scope,
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
-                &DocumentOwner {
-                    db: self.db.clone(),
-                },
+                &DocumentOwner {},
             )
-            .read(&mut c, artifact_id)
+            .read(c, artifact_id)
             .await?)
     }
-    pub async fn purge(&self, scope: &Scope, company: i64) -> Result<artifacts::Recovery> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn purge(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<artifacts::Recovery> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, MANAGE).await?;
         Ok(self
             .artifacts
             .for_owner(
                 scope,
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
-                &DocumentOwner {
-                    db: self.db.clone(),
-                },
+                &DocumentOwner {},
             )
-            .purge_expired(&mut c)
+            .purge_expired(c)
             .await?)
     }
     pub async fn purge_holds(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<artifacts::PurgeHold>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, MANAGE).await?;
         Ok(self
             .artifacts
             .for_owner(
                 scope,
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
-                &DocumentOwner {
-                    db: self.db.clone(),
-                },
+                &DocumentOwner {},
             )
             .list_purge_holds(&c)
             .await?)
     }
-    pub async fn retry_purge(&self, scope: &Scope, company: i64, artifact_id: &str) -> Result<()> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn retry_purge(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        artifact_id: &str,
+    ) -> Result<()> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, MANAGE).await?;
         Ok(self
             .artifacts
             .for_owner(
                 scope,
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
-                &DocumentOwner {
-                    db: self.db.clone(),
-                },
+                &DocumentOwner {},
             )
-            .retry_purge(&mut c, artifact_id)
+            .retry_purge(c, artifact_id)
             .await?)
     }
 }

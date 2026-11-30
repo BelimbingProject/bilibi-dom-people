@@ -116,7 +116,7 @@ fn dec(text: &str) -> Decimal {
 /// The Leave walkthrough for Company 001 (`company`), where the manager and
 /// Sam Staff are working employees, and Company 002 (`other_company`),
 /// where the contractor is.
-pub(crate) async fn run(
+pub(crate) async fn run(db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -136,14 +136,14 @@ pub(crate) async fn run(
     // The leave year and request rules, before and after the grant.
     show(
         &format!("manager reads company {company}'s leave year"),
-        leave.rules(manager, company).await,
+        leave.rules(db, manager, company).await,
     );
     show(
         "manager (without people.leave.policies.manage) sets the leave year to April",
-        leave.put_rules(manager, company, 4).await,
+        leave.put_rules(db, manager, company, 4).await,
     );
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             manager_user,
             POLICIES_MANAGE,
@@ -155,24 +155,24 @@ pub(crate) async fn run(
     println!("admin grants manager@example.test {POLICIES_MANAGE} directly");
     show(
         "manager sets the leave year to month 13",
-        leave.put_rules(manager, company, 13).await,
+        leave.put_rules(db, manager, company, 13).await,
     );
     show(
         "manager sets the leave year to April",
-        leave.put_rules(manager, company, 4).await,
+        leave.put_rules(db, manager, company, 4).await,
     );
     show(
         "viewer sets the leave year to January",
-        leave.put_rules(viewer, company, 1).await,
+        leave.put_rules(db, viewer, company, 1).await,
     );
     show(
         &format!("manager reads company {company}'s request rules"),
-        leave.request_rules(manager, company).await,
+        leave.request_rules(db, manager, company).await,
     );
     show(
         "manager saves request rules: weekdays 6, 1, 2, 3, 4, 5, 6 and 45 days of backdating",
         leave
-            .put_request_rules(
+            .put_request_rules(db,
                 manager,
                 company,
                 &RequestRules {
@@ -185,7 +185,7 @@ pub(crate) async fn run(
     show(
         "manager saves request rules with no weekday",
         leave
-            .put_request_rules(
+            .put_request_rules(db,
                 manager,
                 company,
                 &RequestRules {
@@ -198,7 +198,7 @@ pub(crate) async fn run(
     show(
         "manager saves request rules with weekday 8 and 400 days of backdating",
         leave
-            .put_request_rules(
+            .put_request_rules(db,
                 manager,
                 company,
                 &RequestRules {
@@ -213,7 +213,7 @@ pub(crate) async fn run(
     let annual = saved(show(
         "manager adds the type annual (day, paid, balance required)",
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 company,
                 &NewLeaveType::new("annual", "Annual leave", "day"),
@@ -223,7 +223,7 @@ pub(crate) async fn run(
     let unpaid = saved(show(
         "manager adds the type unpaid (day, unpaid, no balance required)",
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 company,
                 &NewLeaveType {
@@ -237,7 +237,7 @@ pub(crate) async fn run(
     let overtime = saved(show(
         "manager adds the type overtime_hours (hour)",
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 company,
                 &NewLeaveType::new("overtime_hours", "Time off in lieu", "hour"),
@@ -247,7 +247,7 @@ pub(crate) async fn run(
     show(
         "manager adds a type with the code 'Annual Leave', a blank name and the unit 'week'",
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 company,
                 &NewLeaveType::new("Annual Leave", "  ", "week"),
@@ -257,7 +257,7 @@ pub(crate) async fn run(
     show(
         "manager adds the type annual again",
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 company,
                 &NewLeaveType::new("annual", "Annual leave again", "day"),
@@ -267,7 +267,7 @@ pub(crate) async fn run(
     show(
         "viewer adds a type",
         leave
-            .create_type(
+            .create_type(db,
                 viewer,
                 company,
                 &NewLeaveType::new("viewer", "Viewer's type", "day"),
@@ -277,7 +277,7 @@ pub(crate) async fn run(
     show(
         &format!("manager adds a type at company {other_company} with tenant-wide reach"),
         leave
-            .create_type(
+            .create_type(db,
                 manager,
                 other_company,
                 &NewLeaveType::new("annual", "Annual leave", "day"),
@@ -287,13 +287,13 @@ pub(crate) async fn run(
     show(
         "manager sets the unpaid type's status to 'deleted'",
         leave
-            .set_type_status(manager, company, unpaid.id, "deleted")
+            .set_type_status(db, manager, company, unpaid.id, "deleted")
             .await,
     );
     show(
         "manager archives the unpaid type",
         leave
-            .set_type_status(manager, company, unpaid.id, "archived")
+            .set_type_status(db, manager, company, unpaid.id, "archived")
             .await,
     );
     show(
@@ -302,12 +302,12 @@ pub(crate) async fn run(
             i64::MAX
         ),
         leave
-            .set_type_status(manager, company, i64::MAX, "archived")
+            .set_type_status(db, manager, company, i64::MAX, "archived")
             .await,
     );
     if let Some(types) = show(
         &format!("manager lists company {company}'s types"),
-        leave.list_types(manager, company).await,
+        leave.list_types(db, manager, company).await,
     ) {
         for leave_type in &types {
             println!(
@@ -327,7 +327,7 @@ pub(crate) async fn run(
     show(
         "manager adds annual v1 from 2025-04-01: 14.00 days, carry-forward cap 5.00",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -342,7 +342,7 @@ pub(crate) async fn run(
     show(
         "manager adds annual v2 from 2025-04-01 (not after the latest)",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -357,7 +357,7 @@ pub(crate) async fn run(
     show(
         "manager adds an annual version with an entitlement of 10000",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -372,7 +372,7 @@ pub(crate) async fn run(
     show(
         "manager adds an annual version with a cap of 1.234",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -387,7 +387,7 @@ pub(crate) async fn run(
     show(
         "manager adds a version to the archived unpaid type",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 unpaid.id,
@@ -402,7 +402,7 @@ pub(crate) async fn run(
     show(
         "manager adds overtime_hours v1 from 2025-04-01: 40.00 hours, no cap",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 overtime.id,
@@ -417,7 +417,7 @@ pub(crate) async fn run(
     show(
         "viewer adds an annual version",
         leave
-            .add_policy(
+            .add_policy(db,
                 viewer,
                 company,
                 annual.id,
@@ -432,37 +432,37 @@ pub(crate) async fn run(
     show(
         "manager reads annual's policy on 2026-06-15",
         leave
-            .policy_on(manager, company, annual.id, date(2026, 6, 15))
+            .policy_on(db, manager, company, annual.id, date(2026, 6, 15))
             .await,
     );
     show(
         "manager reads annual's policy on 2025-03-31",
         leave
-            .policy_on(manager, company, annual.id, date(2025, 3, 31))
+            .policy_on(db, manager, company, annual.id, date(2025, 3, 31))
             .await,
     );
 
     // Grants: once per employee, type and leave year.
     show(
         "manager grants the 2026 entitlements (two working employees, two active types with a policy)",
-        leave.grant_entitlements(manager, company, 2026).await,
+        leave.grant_entitlements(db, manager, company, 2026).await,
     );
     show(
         "manager grants the 2026 entitlements again",
-        leave.grant_entitlements(manager, company, 2026).await,
+        leave.grant_entitlements(db, manager, company, 2026).await,
     );
     show(
         "manager grants the 1800 entitlements",
-        leave.grant_entitlements(manager, company, 1800).await,
+        leave.grant_entitlements(db, manager, company, 1800).await,
     );
     show(
         "viewer grants the 2026 entitlements",
-        leave.grant_entitlements(viewer, company, 2026).await,
+        leave.grant_entitlements(db, viewer, company, 2026).await,
     );
     show(
         "manager adds annual v2 from 2026-01-01, after the latest but before the 2026 grants",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -477,7 +477,7 @@ pub(crate) async fn run(
     show(
         "manager adds annual v2 from 2026-04-02: 16.00 days, cap 8.00 (closes v1 on 2026-04-01)",
         leave
-            .add_policy(
+            .add_policy(db,
                 manager,
                 company,
                 annual.id,
@@ -491,7 +491,7 @@ pub(crate) async fn run(
     );
     if let Some(policies) = show(
         &format!("manager lists company {company}'s policy versions"),
-        leave.list_policies(manager, company).await,
+        leave.list_policies(db, manager, company).await,
     ) {
         for policy in &policies {
             println!(
@@ -511,7 +511,7 @@ pub(crate) async fn run(
     }
     show(
         "manager sets the leave year to July now that the ledger has entries",
-        leave.put_rules(manager, company, 7).await,
+        leave.put_rules(db, manager, company, 7).await,
     );
 
     // Opening and adjustment entries, idempotent by source and key.
@@ -525,18 +525,18 @@ pub(crate) async fn run(
     );
     show(
         "manager records an opening balance of 3.50 annual days for Sam Staff (source migration, key opening:annual:E-002)",
-        leave.record_entry(manager, company, staff_employment, &opening).await,
+        leave.record_entry(db, manager, company, staff_employment, &opening).await,
     );
     show(
         "manager records the same entry again",
         leave
-            .record_entry(manager, company, staff_employment, &opening)
+            .record_entry(db, manager, company, staff_employment, &opening)
             .await,
     );
     show(
         "manager records the same key with 4.00 days",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -550,13 +550,13 @@ pub(crate) async fn run(
     show(
         "manager records the same key for the manager instead",
         leave
-            .record_entry(manager, company, manager_employment, &opening)
+            .record_entry(db, manager, company, manager_employment, &opening)
             .await,
     );
     show(
         "manager records an entry from the source 'policy'",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -567,7 +567,7 @@ pub(crate) async fn run(
     show(
         "manager records an entry of 0",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -578,7 +578,7 @@ pub(crate) async fn run(
     show(
         "manager records an entry of 1.234",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -596,7 +596,7 @@ pub(crate) async fn run(
     show(
         "manager records an entry of type 'taken'",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -607,7 +607,7 @@ pub(crate) async fn run(
     show(
         "manager records an adjustment of -1.50 annual days for Sam Staff with a note",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -628,7 +628,7 @@ pub(crate) async fn run(
     show(
         "manager records an opening balance on the archived unpaid type",
         leave
-            .record_entry(
+            .record_entry(db,
                 manager,
                 company,
                 staff_employment,
@@ -646,13 +646,13 @@ pub(crate) async fn run(
     show(
         &format!("manager records an opening balance for the contractor (employee #{contractor_employment} of company {other_company}) in company {company}"),
         leave
-            .record_entry(manager, company, contractor_employment, &entry(annual.id, "opening", "2", date(2026, 4, 1), "migration", "opening:annual:C-001"))
+            .record_entry(db, manager, company, contractor_employment, &entry(annual.id, "opening", "2", date(2026, 4, 1), "migration", "opening:annual:C-001"))
             .await,
     );
     show(
         "viewer records an opening balance",
         leave
-            .record_entry(
+            .record_entry(db,
                 viewer,
                 company,
                 staff_employment,
@@ -672,7 +672,7 @@ pub(crate) async fn run(
     if let Some(balances) = show(
         "manager reads Sam Staff's 2026 balances",
         leave
-            .balances(manager, company, staff_employment, 2026)
+            .balances(db, manager, company, staff_employment, 2026)
             .await,
     ) {
         print_balances("Sam Staff, leave year 2026", &balances);
@@ -680,7 +680,7 @@ pub(crate) async fn run(
     if let Some(entries) = show(
         "manager reads Sam Staff's 2026 entries",
         leave
-            .entries(manager, company, staff_employment, 2026)
+            .entries(db, manager, company, staff_employment, 2026)
             .await,
     ) {
         for entry in &entries {
@@ -701,7 +701,7 @@ pub(crate) async fn run(
     if let Some(balances) = show(
         "viewer reads the manager's 2026 balances (a capability-free read)",
         leave
-            .balances(viewer, company, manager_employment, 2026)
+            .balances(db, viewer, company, manager_employment, 2026)
             .await,
     ) {
         print_balances("the manager, leave year 2026", &balances);
@@ -709,7 +709,7 @@ pub(crate) async fn run(
     show(
         &format!("manager reads the contractor's balances in company {company}"),
         leave
-            .balances(manager, company, contractor_employment, 2026)
+            .balances(db, manager, company, contractor_employment, 2026)
             .await,
     );
 
@@ -734,7 +734,7 @@ pub(crate) async fn run(
         if let Some(balances) = show(
             "manager reads Sam Staff's 2026 balances with the pending request",
             leave
-                .balances(manager, company, staff_employment, 2026)
+                .balances(db, manager, company, staff_employment, 2026)
                 .await,
         ) {
             print_balances(
@@ -789,12 +789,12 @@ pub(crate) async fn run(
     show(
         "manager records an adjustment for Sam Staff's annual leave in 2026 after carry-forward closed it",
         leave
-            .record_entry(manager, company, staff_employment, &entry(annual.id, "adjustment", "1", date(2026, 7, 1), "hr", "late"))
+            .record_entry(db, manager, company, staff_employment, &entry(annual.id, "adjustment", "1", date(2026, 7, 1), "hr", "late"))
             .await,
     );
     show(
         "manager grants the 2027 entitlements (Sam Staff's annual year is closed)",
-        leave.grant_entitlements(manager, company, 2027).await,
+        leave.grant_entitlements(db, manager, company, 2027).await,
     );
 
     // PostgreSQL itself refuses what the facade never attempts.
@@ -847,9 +847,10 @@ pub(crate) async fn run(
 }
 
 walkthrough_step!("leave", after = [], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // Leave (slice PL1): its own block, in `leave.rs`.
     crate::leave::run(
+        &mut ctx.db,
         &ctx.services,
         &client,
         &ctx.admin,

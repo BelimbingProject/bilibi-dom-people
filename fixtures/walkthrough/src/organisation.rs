@@ -158,7 +158,7 @@ pub(crate) struct Cast<'a> {
     pub contractor_employment: i64,
 }
 
-pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) -> Result<()> {
+pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db, services: &Services, client: &Client, cast: Cast<'_>) -> Result<()> {
     let Cast {
         admin,
         manager,
@@ -182,18 +182,18 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "viewer creates the position CEO before any grant",
         organisation
-            .create_position(viewer, company, &NewPosition::new("CEO"))
+            .create_position(db, viewer, company, &NewPosition::new("CEO"))
             .await,
     );
     show(
         "manager creates the position CEO before any grant",
         organisation
-            .create_position(manager, company, &NewPosition::new("CEO"))
+            .create_position(db, manager, company, &NewPosition::new("CEO"))
             .await,
     );
     for key in [VIEW, MANAGE] {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 manager_user,
                 key,
@@ -209,13 +209,13 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let ceo = saved(show(
         "manager creates the position CEO",
         organisation
-            .create_position(manager, company, &NewPosition::new("CEO"))
+            .create_position(db, manager, company, &NewPosition::new("CEO"))
             .await,
     ))?;
     let coo = saved(show(
         "manager creates the position COO under CEO",
         organisation
-            .create_position(
+            .create_position(db,
                 manager,
                 company,
                 &NewPosition {
@@ -228,7 +228,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let ops = saved(show(
         "manager creates the position OPS-1 under COO",
         organisation
-            .create_position(
+            .create_position(db,
                 manager,
                 company,
                 &NewPosition {
@@ -241,19 +241,19 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager creates the position CEO again",
         organisation
-            .create_position(manager, company, &NewPosition::new("CEO"))
+            .create_position(db, manager, company, &NewPosition::new("CEO"))
             .await,
     );
     show(
         "manager creates a position with a blank code",
         organisation
-            .create_position(manager, company, &NewPosition::new("   "))
+            .create_position(db, manager, company, &NewPosition::new("   "))
             .await,
     );
     show(
         "manager creates a position under a parent that does not exist",
         organisation
-            .create_position(
+            .create_position(db,
                 manager,
                 company,
                 &NewPosition {
@@ -268,13 +268,13 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
             "manager, with tenant-wide reach, creates the position GM at company {other_company}"
         ),
         organisation
-            .create_position(manager, other_company, &NewPosition::new("GM"))
+            .create_position(db, manager, other_company, &NewPosition::new("GM"))
             .await,
     ))?;
     show(
         &format!("manager creates a position at company {other_company} under Company 001's CEO"),
         organisation
-            .create_position(
+            .create_position(db,
                 manager,
                 other_company,
                 &NewPosition {
@@ -289,29 +289,29 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager moves CEO under OPS-1 (its own descendant)",
         organisation
-            .set_parent(manager, company, ceo.id, Some(ops.id))
+            .set_parent(db, manager, company, ceo.id, Some(ops.id))
             .await,
     );
     show(
         "manager moves OPS-1 under itself",
         organisation
-            .set_parent(manager, company, ops.id, Some(ops.id))
+            .set_parent(db, manager, company, ops.id, Some(ops.id))
             .await,
     );
     show(
         &format!("manager moves OPS-1 under company {other_company}'s GM"),
         organisation
-            .set_parent(manager, company, ops.id, Some(gm.id))
+            .set_parent(db, manager, company, ops.id, Some(gm.id))
             .await,
     );
     show(
         "viewer moves OPS-1 to the root",
-        organisation.set_parent(viewer, company, ops.id, None).await,
+        organisation.set_parent(db, viewer, company, ops.id, None).await,
     );
     show(
         "manager moves OPS-1 under CEO",
         organisation
-            .set_parent(manager, company, ops.id, Some(ceo.id))
+            .set_parent(db, manager, company, ops.id, Some(ceo.id))
             .await,
     );
 
@@ -319,7 +319,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records CEO v1 \"Chief Executive Officer\" from 2024-01-01 to 2025-12-31",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ceo.id,
@@ -335,7 +335,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records CEO v1 again",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ceo.id,
@@ -351,7 +351,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records CEO v2 from 2025-06-01 (overlapping v1)",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ceo.id,
@@ -367,7 +367,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records CEO v0 with a blank title ending before it starts",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ceo.id,
@@ -383,7 +383,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records CEO v2 \"Chief Executive\" from 2026-01-01",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ceo.id,
@@ -399,7 +399,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager records OPS-1 v1 \"Operations Officer\" from 2026-01-01",
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 ops.id,
@@ -417,7 +417,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
             "manager records a version for company {other_company}'s GM as a Company 001 position"
         ),
         organisation
-            .record_version(
+            .record_version(db,
                 manager,
                 company,
                 gm.id,
@@ -442,7 +442,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let manager_ceo = saved(show(
         "manager assigns themselves substantively to CEO from 2024-01-01",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ceo.id,
@@ -454,7 +454,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager assigns Sam Staff substantively to CEO from 2026-10-01 (the manager still holds it)",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ceo.id,
@@ -465,7 +465,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let staff_acting = saved(show(
         "manager assigns Sam Staff as acting CEO from 2026-10-01",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ceo.id,
@@ -480,7 +480,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         &format!("manager assigns the contractor (company {other_company}) to OPS-1"),
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ops.id,
@@ -491,7 +491,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager assigns Sam Staff to OPS-1 as 'temporary', ending before the start",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ops.id,
@@ -506,7 +506,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "viewer assigns Sam Staff to OPS-1",
         organisation
-            .assign(
+            .assign(db,
                 viewer,
                 company,
                 ops.id,
@@ -517,7 +517,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "manager assigns Sam Staff to a position that does not exist",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 i64::MAX,
@@ -528,7 +528,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let staff_ops = saved(show(
         "manager assigns Sam Staff substantively to OPS-1 from 2026-10-01",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ops.id,
@@ -544,7 +544,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "admin narrows the working statuses to active (Sam Staff, on probation, stops working)",
         workforce
-            .put_working_statuses(admin, company, &["active".into()])
+            .put_working_statuses(db, admin, company, &["active".into()])
             .await
             .map_err(OrganisationError::from),
     );
@@ -559,7 +559,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     let manager_ops = saved(show(
         "manager assigns themselves substantively to OPS-1 from 2026-11-01 (releases Sam Staff's seat)",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ops.id,
@@ -571,14 +571,14 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "admin restores the working statuses to probation and active",
         workforce
-            .put_working_statuses(admin, company, &["probation".into(), "active".into()])
+            .put_working_statuses(db, admin, company, &["probation".into(), "active".into()])
             .await
             .map_err(OrganisationError::from),
     );
     show(
         "manager assigns Sam Staff substantively to CEO from 2027-01-01 (the manager, working, still holds it)",
         organisation
-            .assign(
+            .assign(db,
                 manager,
                 company,
                 ceo.id,
@@ -591,31 +591,31 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     show(
         "viewer ends Sam Staff's acting CEO assignment",
         organisation
-            .end_assignment(viewer, company, staff_acting.id, date(2026, 12, 31))
+            .end_assignment(db, viewer, company, staff_acting.id, date(2026, 12, 31))
             .await,
     );
     show(
         "manager ends Sam Staff's acting CEO assignment before it started",
         organisation
-            .end_assignment(manager, company, staff_acting.id, date(2026, 9, 30))
+            .end_assignment(db, manager, company, staff_acting.id, date(2026, 9, 30))
             .await,
     );
     show(
         "manager ends Sam Staff's acting CEO assignment on 2026-12-31",
         organisation
-            .end_assignment(manager, company, staff_acting.id, date(2026, 12, 31))
+            .end_assignment(db, manager, company, staff_acting.id, date(2026, 12, 31))
             .await,
     );
     show(
         "manager ends it again on 2026-12-31 (not earlier)",
         organisation
-            .end_assignment(manager, company, staff_acting.id, date(2026, 12, 31))
+            .end_assignment(db, manager, company, staff_acting.id, date(2026, 12, 31))
             .await,
     );
     show(
         "manager ends an assignment that does not exist",
         organisation
-            .end_assignment(manager, company, i64::MAX, date(2026, 12, 31))
+            .end_assignment(db, manager, company, i64::MAX, date(2026, 12, 31))
             .await,
     );
     show(
@@ -623,7 +623,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
             "manager ends Sam Staff's OPS-1 assignment as a company {other_company} assignment"
         ),
         organisation
-            .end_assignment(manager, other_company, staff_ops.id, date(2026, 10, 15))
+            .end_assignment(db, manager, other_company, staff_ops.id, date(2026, 10, 15))
             .await,
     );
     let actions = bilibi_audit::recent_actions(client, manager, 50).await?;
@@ -656,7 +656,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     }
     show(
         &format!("manager counts company {company}'s positions"),
-        organisation.count_positions(manager, company).await,
+        organisation.count_positions(db, manager, company).await,
     );
     if let Some(read) = read(
         &format!("viewer, without any grant, reads company {company}'s positions"),
@@ -700,7 +700,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
         let Some(scan) = read(
             &format!("manager scans company {company}'s positions, step {step}, 2 per page"),
             organisation
-                .scan_positions(manager, company, today, 2, cursor.as_deref())
+                .scan_positions(db, manager, company, today, 2, cursor.as_deref())
                 .await,
         ) else {
             break;
@@ -718,7 +718,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
                 show(
                     "manager resumes the scan with the same cursor for another day",
                     organisation
-                        .scan_positions(manager, company, other_day, 2, Some(next))
+                        .scan_positions(db, manager, company, other_day, 2, Some(next))
                         .await,
                 );
                 show(
@@ -726,13 +726,13 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
                         "manager resumes the scan with the same cursor for company {other_company}"
                     ),
                     organisation
-                        .scan_positions(manager, other_company, today, 2, Some(next))
+                        .scan_positions(db, manager, other_company, today, 2, Some(next))
                         .await,
                 );
                 show(
                     "manager resumes the scan with a tampered cursor",
                     organisation
-                        .scan_positions(manager, company, today, 2, Some("dGFtcGVyZWQ"))
+                        .scan_positions(db, manager, company, today, 2, Some("dGFtcGVyZWQ"))
                         .await,
                 );
             }
@@ -858,19 +858,13 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
         refused(client, step, sql, manager_ceo.id).await;
     }
 
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
     // Occupy every other pool connection. The supplied client must carry the
     // whole position read, including Workforce company and holder proofs.
-    let status = db.status();
-    let borrowed = status.size - status.available;
-    let reserve = status.max_size.saturating_sub(borrowed);
-    let mut held = Vec::with_capacity(reserve);
-    for _ in 0..reserve {
-        held.push(db.get().await?);
-    }
+    let capacity = pool.status().max_size;
+    pool.resize(1);
     let page = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        organisation.positions(client, manager, company, today, 1, 100),
+        organisation.positions(&**db.get().await?, manager, company, today, 1, 100),
     )
     .await
     .map_err(|_| Error::Internal)?
@@ -878,12 +872,12 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     if page.len() != seen.len() {
         return Err(Error::Internal);
     }
-    drop(held);
+    pool.resize(capacity);
     println!("position read with only one pool connection free: passed (company and holders use the caller's client)");
 
     // Hold only a read lock in a separate connection. Revoke the manager's
     // grant after the write queues on that lock, before allowing it to run.
-    let mut locker = db.get().await?;
+    let mut locker = bilibi_walkthrough_fixture::checking().await?;
     let lock = locker.transaction().await?;
     let blocker: i32 = lock.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
     lock.query_one(
@@ -893,9 +887,10 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     .await?;
     let facade = organisation.clone();
     let queued_scope = manager.clone();
+    let mut work = pool.open();
     let pending = tokio::spawn(async move {
         facade
-            .create_position(&queued_scope, company, &NewPosition::new("QUEUED"))
+            .create_position(&mut work, &queued_scope, company, &NewPosition::new("QUEUED"))
             .await
     });
     let queued = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -919,7 +914,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
         return Err(Error::Internal);
     }
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             manager_user,
             MANAGE,
@@ -929,7 +924,7 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
     lock.rollback().await?;
     let result = pending.await.map_err(|_| Error::Internal)?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             manager_user,
             MANAGE,
@@ -946,9 +941,11 @@ pub(crate) async fn run(services: &Services, client: &Client, cast: Cast<'_>) ->
 }
 
 walkthrough_step!("organisation", after = ["claims"], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // ---- Organisation (PO1): positions, versions and assignments ----
     crate::organisation::run(
+        &ctx.pool,
+        &mut ctx.db,
         &ctx.services,
         &client,
         crate::organisation::Cast {

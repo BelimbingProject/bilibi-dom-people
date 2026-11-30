@@ -14,7 +14,7 @@ use super::*;
 // mounted.
 // ---------------------------------------------------------------------------
 
-async fn pw1(
+async fn pw1(db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -83,7 +83,7 @@ async fn pw1(
 
     // A department of Company 001, through Core Company, for the change below.
     let department = match companies
-        .create_department_type(
+        .create_department_type(db,
             admin,
             &bilibi_company::NewType {
                 code: "PEOPLE-WALK".into(),
@@ -97,7 +97,7 @@ async fn pw1(
     {
         bilibi_company::TypeOutcome::Saved(department_type) => {
             match companies
-                .create_department(admin, COMPANY, department_type.id, "active")
+                .create_department(db, admin, COMPANY, department_type.id, "active")
                 .await
             {
                 Ok(bilibi_company::DepartmentOutcome::Saved(department)) => Some(department),
@@ -135,7 +135,7 @@ async fn pw1(
             staff_employment.id, staff_employment.version
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 staff_employment.id,
@@ -157,7 +157,7 @@ async fn pw1(
             staff_employment.id, staff_employment.version
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 staff_employment.id,
@@ -174,7 +174,7 @@ async fn pw1(
             manager_employment.id, changed.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 manager_employment.id,
@@ -191,7 +191,7 @@ async fn pw1(
             changed.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -209,7 +209,7 @@ async fn pw1(
             changed.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -223,7 +223,7 @@ async fn pw1(
     show(
         &format!("viewer changes employee #{}", changed.id),
         workforce
-            .update_employment(
+            .update_employment(db,
                 viewer,
                 COMPANY,
                 changed.id,
@@ -240,7 +240,7 @@ async fn pw1(
             contractor_employment.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 contractor_employment.id,
@@ -254,7 +254,7 @@ async fn pw1(
 
     // A pending (not working) employee cannot supervise.
     let pending_person = persons
-        .create(
+        .create(db,
             manager,
             &PersonInput {
                 name: "Pat Pending".into(),
@@ -270,6 +270,7 @@ async fn pw1(
         })?;
     let pending_affiliation = affiliations
         .create(
+            db,
             manager,
             &AffiliationInput {
                 person_id: pending_person.id,
@@ -284,7 +285,7 @@ async fn pw1(
     let pending_employment = saved(show(
         "manager employs Pat Pending as pending, starting next year",
         workforce
-            .create_employment(
+            .create_employment(db,
                 manager,
                 COMPANY,
                 &NewEmployment {
@@ -308,7 +309,7 @@ async fn pw1(
             changed.id, pending_employment.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -415,7 +416,7 @@ async fn pw1(
     show(
         "manager runs a self-service write under their own employment lock",
         workforce
-            .with_self_employee_lock(
+            .with_self_employee_lock(db,
                 manager,
                 COMPANY,
                 EMPLOYMENT_VIEW,
@@ -445,7 +446,7 @@ async fn pw1(
     show(
         "viewer runs a self-service write",
         workforce
-            .with_self_employee_lock(
+            .with_self_employee_lock(db,
                 viewer,
                 COMPANY,
                 EMPLOYMENT_VIEW,
@@ -464,7 +465,7 @@ async fn pw1(
             contractor_employment.id
         ),
         workforce
-            .update_employment(
+            .update_employment(db,
                 manager,
                 OTHER_COMPANY,
                 contractor_employment.id,
@@ -493,7 +494,7 @@ async fn pw1(
             .await,
     );
     // The account unlinked while the employment stands: the next call refuses.
-    match users.unlink(manager, STAFF).await {
+    match users.unlink(db, manager, STAFF).await {
         Ok(links) => println!(
             "manager unlinks staff@example.test from Sam Staff's affiliation: affiliation {:?}",
             links.person
@@ -520,7 +521,7 @@ async fn pw1(
     println!("\n== PW1: reach over companies");
     for key in [EMPLOYMENT_MANAGE, bilibi_affiliation::contributions::PROVE] {
         match grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 CONTRACTOR,
                 key,
@@ -537,7 +538,7 @@ async fn pw1(
         }
     }
     let lead_person = persons
-        .create(
+        .create(db,
             manager,
             &PersonInput {
                 name: "Lee Lead".into(),
@@ -553,6 +554,7 @@ async fn pw1(
         })?;
     let lead_affiliation = affiliations
         .create(
+            db,
             manager,
             &AffiliationInput {
                 person_id: lead_person.id,
@@ -567,7 +569,7 @@ async fn pw1(
     show(
         "contractor employs Lee Lead at Company 001 (a sibling company without reach)",
         workforce
-            .create_employment(
+            .create_employment(db,
                 contractor,
                 COMPANY,
                 &NewEmployment::new(
@@ -583,7 +585,7 @@ async fn pw1(
     show(
         "contractor employs Lee Lead at Company 002 with the contractor's own number",
         workforce
-            .create_employment(
+            .create_employment(db,
                 contractor,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -599,7 +601,7 @@ async fn pw1(
     if let Some(lead) = show(
         "contractor employs Lee Lead at Company 002",
         workforce
-            .create_employment(
+            .create_employment(db,
                 contractor,
                 OTHER_COMPANY,
                 &NewEmployment {
@@ -620,7 +622,7 @@ async fn pw1(
     show(
         "manager employs Lee Lead's Company 002 affiliation at Company 001",
         workforce
-            .create_employment(
+            .create_employment(db,
                 manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -678,9 +680,10 @@ walkthrough_step!(
     "workforce_records",
     after = ["leave_requests"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // PW1: employment records and self-service.
         pw1(
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

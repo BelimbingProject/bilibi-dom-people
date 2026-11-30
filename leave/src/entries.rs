@@ -1,8 +1,7 @@
 //! Bilimbi Leave.record_entry/4, shared by the facade and reviewed writes.
 use crate::{
-    authorization, ledger, types, validate_entry, Company, Decimal, Employee, Error, Leave,
-    LeaveError, LeaveType, LedgerEntry, MutationTransaction, NewEntry, Result, Rules, Scope,
-    POLICIES_MANAGE,
+    authorization, ledger, types, validate_entry, Company, Decimal, Employee, Leave, LeaveError,
+    LeaveType, LedgerEntry, MutationTransaction, NewEntry, Result, Rules, Scope, POLICIES_MANAGE,
 };
 use bilibi_tenancy::ReadClient;
 use serde_json::json;
@@ -110,9 +109,9 @@ impl Leave {
         new: &NewEntry,
     ) -> Result<serde_json::Value> {
         serialize(client, scope, company_id).await?;
-        let connection = self.db.get().await.map_err(Error::from)?;
+        let connection = client.sql_client().await?;
         let facts = self
-            .entry_facts(&**connection, scope, company_id, employee_id, new)
+            .entry_facts(connection, scope, company_id, employee_id, new)
             .await?;
         Ok(json!({
             "effect": if facts.existing.is_some() { "existing" } else { "created" },

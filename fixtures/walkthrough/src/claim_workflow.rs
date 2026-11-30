@@ -64,6 +64,8 @@ fn amount(value: i64) -> Decimal {
 }
 
 pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &Client,
     admin: &Scope,
@@ -82,7 +84,7 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -94,7 +96,7 @@ pub(crate) async fn run(
     .map_err(|_| Error::Internal)?;
     for capability in [SUBMIT, APPROVE, REIMBURSE] {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 STAFF,
                 capability,
@@ -110,13 +112,13 @@ pub(crate) async fn run(
     saved(
         "configure currencies",
         claims
-            .put_currencies(manager, COMPANY, &["USD".into(), "EUR".into()])
+            .put_currencies(db, manager, COMPANY, &["USD".into(), "EUR".into()])
             .await,
     )?;
     let category = saved(
         "create workflow category",
         claims
-            .create_category(
+            .create_category(db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -136,7 +138,7 @@ pub(crate) async fn run(
         let kind = saved(
             "create workflow claim type",
             claims
-                .create_claim_type(
+                .create_claim_type(db,
                     manager,
                     COMPANY,
                     &NewClaimType {
@@ -152,7 +154,7 @@ pub(crate) async fn run(
         saved(
             "create workflow policy",
             claims
-                .create_policy(
+                .create_policy(db,
                     manager,
                     COMPANY,
                     &NewPolicy {
@@ -185,18 +187,18 @@ pub(crate) async fn run(
     };
     refuses(
         "unlinked admin submits",
-        claims.submit_request(admin, COMPANY, &input).await,
+        claims.submit_request(db, admin, COMPANY, &input).await,
         ClaimsError::NotLinked,
     )?;
     refuses(
         "viewer submits without grant",
-        claims.submit_request(viewer, COMPANY, &input).await,
+        claims.submit_request(db, viewer, COMPANY, &input).await,
         ClaimsError::Unauthorized,
     )?;
     refuses(
         "future expense",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -210,7 +212,7 @@ pub(crate) async fn run(
     refuses(
         "no policy on expense date",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -224,7 +226,7 @@ pub(crate) async fn run(
     refuses(
         "currency differs from policy",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -238,7 +240,7 @@ pub(crate) async fn run(
     refuses(
         "required receipt missing",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -252,7 +254,7 @@ pub(crate) async fn run(
     refuses(
         "per claim limit",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -266,7 +268,7 @@ pub(crate) async fn run(
     refuses(
         "fractional third decimal",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -280,7 +282,7 @@ pub(crate) async fn run(
     refuses(
         "assignment required on expense date",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -294,24 +296,24 @@ pub(crate) async fn run(
     saved(
         "temporarily remove policy currency",
         claims
-            .put_currencies(manager, COMPANY, &["EUR".into()])
+            .put_currencies(db, manager, COMPANY, &["EUR".into()])
             .await,
     )?;
     refuses(
         "removed currency closes new claims",
-        claims.submit_request(&staff, COMPANY, &input).await,
+        claims.submit_request(db, &staff, COMPANY, &input).await,
         ClaimsError::CurrencyNotAllowed,
     )?;
     saved(
         "restore policy currencies",
         claims
-            .put_currencies(manager, COMPANY, &["USD".into(), "EUR".into()])
+            .put_currencies(db, manager, COMPANY, &["USD".into(), "EUR".into()])
             .await,
     )?;
     let assignment = saved(
         "assignment covering expense date only",
         claims
-            .create_assignment(
+            .create_assignment(db,
                 manager,
                 COMPANY,
                 &bilibi_people_claims::NewAssignment {
@@ -326,13 +328,13 @@ pub(crate) async fn run(
     saved(
         "assign claim type and employee",
         claims
-            .set_assignment_members(manager, COMPANY, assignment.id, &[types[2]], &[employees.1])
+            .set_assignment_members(db, manager, COMPANY, assignment.id, &[types[2]], &[employees.1])
             .await,
     )?;
     let assigned = saved(
         "assignment uses expense date rather than today",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -345,11 +347,11 @@ pub(crate) async fn run(
     )?;
     saved(
         "withdraw assignment proof",
-        claims.withdraw_request(&staff, COMPANY, assigned.id).await,
+        claims.withdraw_request(db, &staff, COMPANY, assigned.id).await,
     )?;
     let first = saved(
         "submit staff claim",
-        claims.submit_request(&staff, COMPANY, &input).await,
+        claims.submit_request(db, &staff, COMPANY, &input).await,
     )?;
     ensure(
         "receipt canonical form",
@@ -358,7 +360,7 @@ pub(crate) async fn run(
     refuses(
         "normalised duplicate receipt",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -373,7 +375,7 @@ pub(crate) async fn run(
     refuses(
         "monthly limit",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -388,14 +390,14 @@ pub(crate) async fn run(
     refuses(
         "own approval",
         claims
-            .approve_request(&staff, COMPANY, first.id, &Approval::default())
+            .approve_request(db, &staff, COMPANY, first.id, &Approval::default())
             .await,
         ClaimsError::OwnClaim,
     )?;
     refuses(
         "approval exceeds claim",
         claims
-            .approve_request(
+            .approve_request(db,
                 manager,
                 COMPANY,
                 first.id,
@@ -410,7 +412,7 @@ pub(crate) async fn run(
     refuses(
         "partial approval needs reason",
         claims
-            .approve_request(
+            .approve_request(db,
                 manager,
                 COMPANY,
                 first.id,
@@ -425,7 +427,7 @@ pub(crate) async fn run(
     refuses(
         "own rejection",
         claims
-            .reject_request(
+            .reject_request(db,
                 &staff,
                 COMPANY,
                 first.id,
@@ -439,7 +441,7 @@ pub(crate) async fn run(
     saved(
         "approve staff claim for 80 with reason",
         claims
-            .approve_request(
+            .approve_request(db,
                 manager,
                 COMPANY,
                 first.id,
@@ -453,19 +455,19 @@ pub(crate) async fn run(
     refuses(
         "own individual reimbursement",
         claims
-            .reimburse_request(&staff, COMPANY, first.id, &Reimbursement::default())
+            .reimburse_request(db, &staff, COMPANY, first.id, &Reimbursement::default())
             .await,
         ClaimsError::OwnClaim,
     )?;
     refuses(
         "approved claim cannot withdraw",
-        claims.withdraw_request(&staff, COMPANY, first.id).await,
+        claims.withdraw_request(db, &staff, COMPANY, first.id).await,
         ClaimsError::NotWithdrawable,
     )?;
     let second = saved(
         "approved amount frees monthly capacity",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -478,7 +480,7 @@ pub(crate) async fn run(
     )?;
     let limited_policy = saved(
         "read policy before version change",
-        claims.policies(manager, COMPANY).await,
+        claims.policies(db, manager, COMPANY).await,
     )?
     .into_iter()
     .find(|p| p.claim_type_id == types[0])
@@ -486,13 +488,13 @@ pub(crate) async fn run(
     saved(
         "end expense-date policy",
         claims
-            .end_policy(manager, COMPANY, limited_policy.id, date(2025, 1, 31))
+            .end_policy(db, manager, COMPANY, limited_policy.id, date(2025, 1, 31))
             .await,
     )?;
     saved(
         "create next policy version",
         claims
-            .create_policy(
+            .create_policy(db,
                 manager,
                 COMPANY,
                 &NewPolicy {
@@ -511,7 +513,7 @@ pub(crate) async fn run(
     refuses(
         "yearly limit across months and policy versions",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -526,13 +528,13 @@ pub(crate) async fn run(
     )?;
     refuses(
         "another employee cannot withdraw",
-        claims.withdraw_request(manager, COMPANY, second.id).await,
+        claims.withdraw_request(db, manager, COMPANY, second.id).await,
         ClaimsError::NotFound,
     )?;
     refuses(
         "reject needs reason",
         claims
-            .reject_request(
+            .reject_request(db,
                 manager,
                 COMPANY,
                 second.id,
@@ -546,7 +548,7 @@ pub(crate) async fn run(
     saved(
         "reject staff claim",
         claims
-            .reject_request(
+            .reject_request(db,
                 manager,
                 COMPANY,
                 second.id,
@@ -559,7 +561,7 @@ pub(crate) async fn run(
     saved(
         "rejected claim releases receipt and limit",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -579,12 +581,12 @@ pub(crate) async fn run(
     };
     saved(
         "threshold equal needs no receipt",
-        claims.submit_request(&staff, COMPANY, &low).await,
+        claims.submit_request(db, &staff, COMPANY, &low).await,
     )?;
     refuses(
         "threshold above needs receipt",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -597,13 +599,13 @@ pub(crate) async fn run(
     )?;
     refuses(
         "possible duplicate",
-        claims.submit_request(&staff, COMPANY, &low).await,
+        claims.submit_request(db, &staff, COMPANY, &low).await,
         ClaimsError::PossibleDuplicate,
     )?;
     let confirmed = saved(
         "confirmed possible duplicate",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -616,17 +618,17 @@ pub(crate) async fn run(
     ensure("confirmation recorded", confirmed.duplicate_confirmed)?;
     saved(
         "withdraw confirmed duplicate",
-        claims.withdraw_request(&staff, COMPANY, confirmed.id).await,
+        claims.withdraw_request(db, &staff, COMPANY, confirmed.id).await,
     )?;
     refuses(
         "withdraw twice",
-        claims.withdraw_request(&staff, COMPANY, confirmed.id).await,
+        claims.withdraw_request(db, &staff, COMPANY, confirmed.id).await,
         ClaimsError::NotWithdrawable,
     )?;
     let euro = saved(
         "separate currency submission",
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -642,13 +644,13 @@ pub(crate) async fn run(
     saved(
         "approve separate currency",
         claims
-            .approve_request(manager, COMPANY, euro.id, &Approval::default())
+            .approve_request(db, manager, COMPANY, euro.id, &Approval::default())
             .await,
     )?;
     let manager_claim = saved(
         "manager submits own expense",
         claims
-            .submit_request(
+            .submit_request(db,
                 manager,
                 COMPANY,
                 &NewRequest {
@@ -662,12 +664,12 @@ pub(crate) async fn run(
     saved(
         "staff approves manager's expense",
         claims
-            .approve_request(&staff, COMPANY, manager_claim.id, &Approval::default())
+            .approve_request(db, &staff, COMPANY, manager_claim.id, &Approval::default())
             .await,
     )?;
     let batch = saved(
         "create USD hand off",
-        claims.create_handoff_batch(manager, COMPANY, " usd ").await,
+        claims.create_handoff_batch(db, manager, COMPANY, " usd ").await,
     )?;
     ensure(
         "one currency batch totals",
@@ -675,12 +677,12 @@ pub(crate) async fn run(
     )?;
     refuses(
         "no approved USD left",
-        claims.create_handoff_batch(manager, COMPANY, "USD").await,
+        claims.create_handoff_batch(db, manager, COMPANY, "USD").await,
         ClaimsError::NothingToHandOff,
     )?;
     let euro_batch = saved(
         "create EUR hand off",
-        claims.create_handoff_batch(manager, COMPANY, "EUR").await,
+        claims.create_handoff_batch(db, manager, COMPANY, "EUR").await,
     )?;
     ensure(
         "currencies remain separate",
@@ -688,7 +690,7 @@ pub(crate) async fn run(
     )?;
     let export = saved(
         "export stored batch",
-        claims.handoff_export(manager, COMPANY, batch.id).await,
+        claims.handoff_export(db, manager, COMPANY, batch.id).await,
     )?;
     ensure(
         "CSV formula neutralisation and RFC 4180 quoting",
@@ -699,18 +701,18 @@ pub(crate) async fn run(
     )?;
     refuses(
         "viewer exports CSV",
-        claims.handoff_export(viewer, COMPANY, batch.id).await,
+        claims.handoff_export(db, viewer, COMPANY, batch.id).await,
         ClaimsError::Unauthorized,
     )?;
     refuses(
         "batch is company scoped",
-        claims.handoff_export(manager, 2, batch.id).await,
+        claims.handoff_export(db, manager, 2, batch.id).await,
         ClaimsError::NotFound,
     )?;
     refuses(
         "manager cannot reimburse mixed own batch",
         claims
-            .reimburse_batch(manager, COMPANY, batch.id, &Reimbursement::default())
+            .reimburse_batch(db, manager, COMPANY, batch.id, &Reimbursement::default())
             .await,
         ClaimsError::OwnClaim,
     )?;
@@ -719,7 +721,7 @@ pub(crate) async fn run(
     saved(
         "independent admin pays USD batch",
         claims
-            .reimburse_batch(
+            .reimburse_batch(db,
                 admin,
                 COMPANY,
                 batch.id,
@@ -732,7 +734,7 @@ pub(crate) async fn run(
     refuses(
         "empty reimbursement batch",
         claims
-            .reimburse_batch(admin, COMPANY, batch.id, &Reimbursement::default())
+            .reimburse_batch(db, admin, COMPANY, batch.id, &Reimbursement::default())
             .await,
         ClaimsError::NothingToReimburse,
     )?;
@@ -743,7 +745,7 @@ pub(crate) async fn run(
         "outbox failure refuses payment",
         matches!(
             claims
-                .reimburse_request(manager, COMPANY, euro.id, &Reimbursement::default())
+                .reimburse_request(db, manager, COMPANY, euro.id, &Reimbursement::default())
                 .await,
             Err(ClaimsError::Failed(_))
         ),
@@ -752,7 +754,7 @@ pub(crate) async fn run(
     let euro_after = saved(
         "read claim after outbox rollback",
         claims
-            .employee_requests(manager, COMPANY, employees.1)
+            .employee_requests(db, manager, COMPANY, employees.1)
             .await,
     )?
     .into_iter()
@@ -764,7 +766,7 @@ pub(crate) async fn run(
             && saved(
                 "history after outbox rollback",
                 claims
-                    .request_events(manager, COMPANY, employees.1, euro.id)
+                    .request_events(db, manager, COMPANY, employees.1, euro.id)
                     .await,
             )?
             .len()
@@ -773,13 +775,13 @@ pub(crate) async fn run(
     saved(
         "individual EUR reimbursement",
         claims
-            .reimburse_request(manager, COMPANY, euro.id, &Reimbursement::default())
+            .reimburse_request(db, manager, COMPANY, euro.id, &Reimbursement::default())
             .await,
     )?;
     let history = saved(
         "read status history",
         claims
-            .request_events(manager, COMPANY, employees.1, first.id)
+            .request_events(db, manager, COMPANY, employees.1, first.id)
             .await,
     )?;
     ensure(
@@ -794,7 +796,7 @@ pub(crate) async fn run(
     let ids = saved(
         "payroll source type IDs",
         claims
-            .requested_claim_type_ids(manager, COMPANY, date(2025, 1, 1), date(2025, 12, 31))
+            .requested_claim_type_ids(db, manager, COMPANY, date(2025, 1, 1), date(2025, 12, 31))
             .await,
     )?;
     ensure(
@@ -829,10 +831,19 @@ pub(crate) async fn run(
         amount: amount(7),
         ..low.clone()
     };
-    let (one, two) = tokio::join!(
-        claims.submit_request(&staff, COMPANY, &racing),
-        claims.submit_request(&staff, COMPANY, &racing)
-    );
+    let first_request = {
+        let claims = claims.clone();
+        let staff = staff.clone();
+        let racing = racing.clone();
+        move |mut unit| async move { claims.submit_request(&mut unit, &staff, COMPANY, &racing).await }
+    };
+    let second_request = {
+        let claims = claims.clone();
+        let staff = staff.clone();
+        let racing = racing.clone();
+        move |mut unit| async move { claims.submit_request(&mut unit, &staff, COMPANY, &racing).await }
+    };
+    let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let race_claim = match (one, two) {
         (Ok(saved), Err(ClaimsError::PossibleDuplicate))
         | (Err(ClaimsError::PossibleDuplicate), Ok(saved)) => saved,
@@ -845,13 +856,20 @@ pub(crate) async fn run(
     saved(
         "approve concurrent winner",
         claims
-            .approve_request(manager, COMPANY, race_claim.id, &Approval::default())
+            .approve_request(db, manager, COMPANY, race_claim.id, &Approval::default())
             .await,
     )?;
-    let (one, two) = tokio::join!(
-        claims.create_handoff_batch(manager, COMPANY, "USD"),
-        claims.create_handoff_batch(manager, COMPANY, "USD")
-    );
+    let first_request = {
+        let claims = claims.clone();
+        let manager = manager.clone();
+        move |mut unit| async move { claims.create_handoff_batch(&mut unit, &manager, COMPANY, "USD").await }
+    };
+    let second_request = {
+        let claims = claims.clone();
+        let manager = manager.clone();
+        move |mut unit| async move { claims.create_handoff_batch(&mut unit, &manager, COMPANY, "USD").await }
+    };
+    let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     ensure(
         "concurrent hand off cannot double-claim approved rows",
         matches!(
@@ -863,7 +881,7 @@ pub(crate) async fn run(
 
     // An old scope must not keep acting after grants or the account link change.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             STAFF,
             SUBMIT,
@@ -872,11 +890,11 @@ pub(crate) async fn run(
         .await?;
     refuses(
         "grant revoked on old scope",
-        claims.submit_request(&staff, COMPANY, &low).await,
+        claims.submit_request(db, &staff, COMPANY, &low).await,
         ClaimsError::Unauthorized,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             STAFF,
             SUBMIT,
@@ -886,22 +904,22 @@ pub(crate) async fn run(
         )
         .await?;
     users
-        .unlink(admin, STAFF)
+        .unlink(db, admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     refuses(
         "account unlinked on old scope",
-        claims.submit_request(&staff, COMPANY, &low).await,
+        claims.submit_request(db, &staff, COMPANY, &low).await,
         ClaimsError::NotLinked,
     )?;
     refuses(
         "unlinked scope cannot read former claims",
-        claims.self_requests(&staff, COMPANY).await,
+        claims.self_requests(db, &staff, COMPANY).await,
         ClaimsError::NotLinked,
     )?;
     // Relink a different account to prove the employee check independent of submitter.
-    users.unlink(admin, 1).await.map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    users.unlink(db, admin, 1).await.map_err(|_| Error::Internal)?;
+    crate::give_staff_desk(db,
         &users,
         admin,
         1,
@@ -913,7 +931,7 @@ pub(crate) async fn run(
     .map_err(|_| Error::Internal)?;
     let pending = saved(
         "old employee pending claims",
-        claims.employee_requests(admin, COMPANY, employees.1).await,
+        claims.employee_requests(db, admin, COMPANY, employees.1).await,
     )?
     .into_iter()
     .find(|r| r.status == "submitted")
@@ -925,7 +943,7 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(
+        .update_employment(db,
             admin,
             COMPANY,
             current.id,
@@ -939,12 +957,12 @@ pub(crate) async fn run(
     refuses(
         "relinked account cannot approve linked inactive employee claim",
         claims
-            .approve_request(manager, COMPANY, pending.id, &Approval::default())
+            .approve_request(db, manager, COMPANY, pending.id, &Approval::default())
             .await,
         ClaimsError::OwnClaim,
     )?;
-    users.unlink(admin, 1).await.map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    users.unlink(db, admin, 1).await.map_err(|_| Error::Internal)?;
+    crate::give_staff_desk(db,
         &users,
         admin,
         1,
@@ -960,7 +978,7 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(
+        .update_employment(db,
             admin,
             COMPANY,
             current.id,
@@ -971,7 +989,7 @@ pub(crate) async fn run(
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -995,12 +1013,12 @@ pub(crate) async fn run(
     }
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
-        .archive_company(admin, 2, Some("PC2 disposable archived-company refusal"))
+        .archive_company(db, admin, 2, Some("PC2 disposable archived-company refusal"))
         .await
         .map_err(|_| Error::Internal)?;
     refuses(
         "archived company rejects writes",
-        claims.create_handoff_batch(manager, 2, "USD").await,
+        claims.create_handoff_batch(db, manager, 2, "USD").await,
         ClaimsError::CompanyArchived,
     )?;
     Ok(())
@@ -1010,9 +1028,11 @@ walkthrough_step!(
     "claim_workflow",
     after = ["employee_workspace"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // PC2: requests, decisions, hand-off, transactional events and refusals.
         crate::claim_workflow::run(
+            &ctx.pool,
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

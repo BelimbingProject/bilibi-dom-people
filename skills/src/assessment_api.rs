@@ -6,6 +6,7 @@ use crate::{
     ASSESSMENTS_MANAGE, ASSESSMENTS_REVIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW,
     REASSESSMENTS_SUBMIT, SELF_VIEW,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
@@ -17,15 +18,16 @@ impl Skills {
     /// an altered subject, skill, level, evidence or date is KeyConflict.
     pub async fn submit_assessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         input: &AssessmentInput,
     ) -> Result<Assessment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let input = assessments::normalize(input)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ASSESSMENTS_SUBMIT,
@@ -66,16 +68,17 @@ impl Skills {
     /// subject are refused; returning needs a note. Corrections are new facts.
     pub async fn review_assessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         assessment_id: i64,
         decision: ReviewDecision,
         note: Option<&str>,
     ) -> Result<Assessment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ASSESSMENTS_REVIEW,
@@ -118,14 +121,15 @@ impl Skills {
     /// also have reviewed it, but may never be its assessor or subject.
     pub async fn finalize_assessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         assessment_id: i64,
     ) -> Result<Assessment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 ASSESSMENTS_APPROVE,
@@ -160,10 +164,11 @@ impl Skills {
     /// excluding the actor even when they hold assessments.manage.
     pub async fn assessable(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<AssessableEmployee>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::authorize_any(
             &**client,
             scope,
@@ -199,11 +204,12 @@ impl Skills {
     /// The newest 200 assessments within reach, optionally filtered.
     pub async fn list_assessments(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         filters: &AssessmentFilters,
     ) -> Result<Vec<AssessmentView>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, ASSESSMENTS_VIEW).await?;
         self.current_company(&**client, scope, company_id).await?;
         let reach = access::reach(self, &**client, scope, company_id).await?;
@@ -218,10 +224,11 @@ impl Skills {
     /// does; a capability is rechecked for each decision bucket.
     pub async fn assessment_queue(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<AssessmentQueue> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::authorize_any(
             &**client,
             scope,
@@ -290,11 +297,12 @@ impl Skills {
     /// The append-only trail of an assessment within the reader's reach.
     pub async fn assessment_decisions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         assessment_id: i64,
     ) -> Result<Vec<AssessmentDecision>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, ASSESSMENTS_VIEW).await?;
         self.current_company(&**client, scope, company_id).await?;
         let reach = access::reach(self, &**client, scope, company_id).await?;
@@ -307,8 +315,8 @@ impl Skills {
 
     /// Finalized scores with gaps within reach, mandatory and highest
     /// priority first; at most 500.
-    pub async fn gaps(&self, scope: &Scope, company_id: i64) -> Result<Vec<ScoreView>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn gaps(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<ScoreView>> {
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, ASSESSMENTS_VIEW).await?;
         self.current_company(&**client, scope, company_id).await?;
         let reach = access::reach(self, &**client, scope, company_id).await?;
@@ -317,8 +325,8 @@ impl Skills {
 
     /// The signed-in working employee's scores, visible actions and pending
     /// reassessments. The employment link is resolved afresh on every call.
-    pub async fn standing(&self, scope: &Scope, company_id: i64) -> Result<Standing> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn standing(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Standing> {
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, SELF_VIEW).await?;
         self.current_company(&**client, scope, company_id).await?;
         let me = self
@@ -332,11 +340,12 @@ impl Skills {
     /// company's backup minimum; assessments.view plus assessments.manage.
     pub async fn coverage(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         as_of: Date,
     ) -> Result<Vec<Coverage>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, ASSESSMENTS_VIEW).await?;
         self.current_company(&**client, scope, company_id).await?;
         if !authorization::allowed(&**client, scope, company_id, ASSESSMENTS_MANAGE).await {

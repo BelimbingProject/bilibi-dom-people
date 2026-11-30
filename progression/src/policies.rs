@@ -1,16 +1,18 @@
 //! Bilimbi Progression's immutable drafts, publication and bounded history.
 use crate::{store, validate, *};
+use bilibi_database::Db;
 use bilibi_tenancy::Scope;
 use std::collections::HashMap;
 
 impl Progression {
     pub async fn policies(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         options: PageOptions,
     ) -> Result<PolicyPage> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, POLICY_VIEW)
             .await?;
         if options.page <= 0 || ![10, 25, 50, 100].contains(&options.page_size) {
@@ -38,20 +40,29 @@ impl Progression {
     }
     /// Copies every requirement from the exact published profile version under
     /// the company lock. Callers cannot supply or weaken individual thresholds.
-    pub async fn draft(&self, scope: &Scope, company: i64, input: &DraftInput) -> Result<Policy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn draft(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        input: &DraftInput,
+    ) -> Result<Policy> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(&mut client, scope, company, POLICY_MANAGE, "draft")
+            .begin(client, scope, company, POLICY_MANAGE, "draft")
             .await?;
         validate::draft(input)?;
         let competence = if let Some(pin) = &input.profile {
             let profile = self
-                .published_profile(scope, company, pin.id, pin.version)
+                .published_profile(write.tx.sql(), scope, company, pin.id, pin.version)
                 .await?;
             if profile.items.is_empty() {
                 return Err(ProgressionError::ProfileUnavailable);
             }
-            let skills = self.skills.list_skills(scope, company).await?;
+            let skills = self
+                .skills
+                .list_skills_on(write.tx.sql(), scope, company)
+                .await?;
             profile
                 .items
                 .iter()
@@ -87,10 +98,16 @@ impl Progression {
     }
     /// A higher version may correct the same effective day. Future versions do
     /// not displace today's governing policy until their effective date.
-    pub async fn publish(&self, scope: &Scope, company: i64, id: i64) -> Result<Policy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn publish(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Policy> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(&mut client, scope, company, POLICY_MANAGE, "publish")
+            .begin(client, scope, company, POLICY_MANAGE, "publish")
             .await?;
         let row = store::rows(
             write.tx.sql(),
@@ -110,7 +127,10 @@ impl Progression {
         for rule in &row.rules.competence {
             let pin = (rule.profile_id, rule.profile_version);
             if let std::collections::hash_map::Entry::Vacant(entry) = profiles.entry(pin) {
-                entry.insert(self.published_profile(scope, company, pin.0, pin.1).await?);
+                entry.insert(
+                    self.published_profile(write.tx.sql(), scope, company, pin.0, pin.1)
+                        .await?,
+                );
             }
             if !profiles[&pin]
                 .items
@@ -133,6 +153,7 @@ impl Progression {
     }
     async fn published_profile(
         &self,
+        client: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -140,7 +161,7 @@ impl Progression {
     ) -> Result<bilibi_people_skills::ProfileDetail> {
         let detail = self
             .skills
-            .get_profile(scope, company, id)
+            .get_profile_on(client, scope, company, id)
             .await
             .map_err(|e| match e {
                 bilibi_people_skills::SkillsError::NotFound => ProgressionError::ProfileUnavailable,

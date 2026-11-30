@@ -338,7 +338,6 @@ pub struct NewAssignment {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Claims {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     events: Arc<bilibi_events::Events>,
@@ -350,8 +349,8 @@ impl Claims {
 
     /// The company's allowed claim currencies, in operator order
     /// (`people.claims.currencies`; default none).
-    pub async fn currencies(&self, scope: &Scope, company_id: i64) -> Result<Vec<String>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn currencies(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<String>> {
+        let client = db.get().await.map_err(Error::from)?;
         company(&**client, scope, company_id).await?;
         self.company_currencies(&**client, scope, company_id).await
     }
@@ -361,18 +360,19 @@ impl Claims {
     /// uppercase, each once. An empty list closes new policies and claims.
     pub async fn put_currencies(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         codes: &[String],
     ) -> Result<Vec<String>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         company(&**client, scope, company_id).await?;
         let codes = normalize_currencies(codes)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.put_currencies"),
             )
             .await?;
@@ -394,8 +394,13 @@ impl Claims {
     // Catalog
 
     /// The company's categories, by name.
-    pub async fn categories(&self, scope: &Scope, company_id: i64) -> Result<Vec<Category>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn categories(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Category>> {
+        let client = db.get().await.map_err(Error::from)?;
         company(&**client, scope, company_id).await?;
         catalog::categories(&**client, scope.tenant(), company_id).await
     }
@@ -404,17 +409,18 @@ impl Claims {
     /// or name and a taken code are `Invalid` field errors.
     pub async fn create_category(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewCategory,
     ) -> Result<Category> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let valid = catalog::validate_category(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.create_category"),
             )
             .await?;
@@ -430,17 +436,18 @@ impl Claims {
     /// inactive category closes its claim types to new claims.
     pub async fn set_category_active(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         category_id: i64,
         active: bool,
     ) -> Result<Category> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.set_category_active"),
             )
             .await?;
@@ -459,10 +466,24 @@ impl Claims {
     }
 
     /// The company's claim types, by name.
-    pub async fn claim_types(&self, scope: &Scope, company_id: i64) -> Result<Vec<ClaimType>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        company(&**client, scope, company_id).await?;
-        catalog::claim_types(&**client, scope.tenant(), company_id).await
+    pub async fn claim_types(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<ClaimType>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.claim_types_on(&**client, scope, company_id).await
+    }
+
+    pub async fn claim_types_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<ClaimType>> {
+        company(client, scope, company_id).await?;
+        catalog::claim_types(client, scope.tenant(), company_id).await
     }
 
     /// Adds a claim type (`people.claims.manage`) to one of the company's
@@ -470,17 +491,18 @@ impl Claims {
     /// unknown receipt rule or eligibility and a taken code are `Invalid`.
     pub async fn create_claim_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewClaimType,
     ) -> Result<ClaimType> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let valid = catalog::validate_claim_type(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.create_claim_type"),
             )
             .await?;
@@ -501,17 +523,18 @@ impl Claims {
     /// Activates or deactivates a claim type (`people.claims.manage`).
     pub async fn set_claim_type_active(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         claim_type_id: i64,
         active: bool,
     ) -> Result<ClaimType> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.set_claim_type_active"),
             )
             .await?;
@@ -533,8 +556,8 @@ impl Claims {
     // Policies
 
     /// The company's policies, by claim type and newest period first.
-    pub async fn policies(&self, scope: &Scope, company_id: i64) -> Result<Vec<Policy>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn policies(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Policy>> {
+        let client = db.get().await.map_err(Error::from)?;
         company(&**client, scope, company_id).await?;
         policies::list(&**client, scope.tenant(), company_id).await
     }
@@ -551,17 +574,18 @@ impl Claims {
     /// overlap another policy of the type (`OverlappingPolicy`).
     pub async fn create_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewPolicy,
     ) -> Result<Policy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         company(&**client, scope, company_id).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.create_policy"),
             )
             .await?;
@@ -598,19 +622,17 @@ impl Claims {
     /// policy is `RequestsAfterEnd`.
     pub async fn end_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         policy_id: i64,
         effective_to: Date,
     ) -> Result<Policy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let mut tx = self
             .mutations
-            .begin(
-                &mut client,
-                scope.mutation_context("people.claims.end_policy"),
-            )
+            .begin(client, scope.mutation_context("people.claims.end_policy"))
             .await?;
         writable(tx.sql(), scope, company_id).await?;
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
@@ -659,12 +681,13 @@ impl Claims {
     /// without it every open type appears.
     pub async fn open_claim_types(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         on_date: Option<Date>,
         employee_id: Option<i64>,
     ) -> Result<Vec<OpenClaimType>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         company(&**client, scope, company_id).await?;
         let on_date = match on_date {
             Some(date) => date,
@@ -703,47 +726,67 @@ impl Claims {
     /// `NotLinked`.
     pub async fn self_service_employee(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<SelfEmployee> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.self_employee(&**client, scope, company_id).await
+        let client = db.get().await.map_err(Error::from)?;
+        self.self_service_employee_on(&**client, scope, company_id)
+            .await
+    }
+
+    async fn self_service_employee_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<SelfEmployee> {
+        self.self_employee(client, scope, company_id).await
     }
 
     /// Claim types open today for the actor's own linked employee
     /// (`people.claims.submit`); see [`Claims::open_claim_types`].
     pub async fn self_open_claim_types(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<OpenClaimType>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        let employee = self.self_employee(&**client, scope, company_id).await?;
-        let on_date = self.company_today(&**client, scope, company_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        self.self_open_claim_types_on(&**client, scope, company_id)
+            .await
+    }
+
+    async fn self_open_claim_types_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<OpenClaimType>> {
+        let employee = self.self_employee(client, scope, company_id).await?;
+        let on_date = self.company_today(client, scope, company_id).await?;
         let assigned = assignments::assigned_type_ids(
-            &**client,
+            client,
             scope.tenant(),
             company_id,
             employee.id,
             on_date,
         )
         .await?;
-        policies::open_types(
-            &**client,
-            scope.tenant(),
-            company_id,
-            on_date,
-            Some(&assigned),
-        )
-        .await
+        policies::open_types(client, scope.tenant(), company_id, on_date, Some(&assigned)).await
     }
 
     // Assignments
 
     /// The company's assignments, by name, each with the claim types it
     /// opens and the employees it covers.
-    pub async fn assignments(&self, scope: &Scope, company_id: i64) -> Result<Vec<Assignment>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn assignments(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Assignment>> {
+        let client = db.get().await.map_err(Error::from)?;
         company(&**client, scope, company_id).await?;
         assignments::list(&**client, scope.tenant(), company_id).await
     }
@@ -752,17 +795,18 @@ impl Claims {
     /// are set with [`Claims::set_assignment_members`].
     pub async fn create_assignment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewAssignment,
     ) -> Result<Assignment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let valid = assignments::validate(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.create_assignment"),
             )
             .await?;
@@ -779,17 +823,18 @@ impl Claims {
     /// `Invalid` for an end before the start.
     pub async fn end_assignment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         assignment_id: i64,
         effective_to: Date,
     ) -> Result<Assignment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.end_assignment"),
             )
             .await?;
@@ -821,13 +866,14 @@ impl Claims {
     /// again when a claim is submitted.
     pub async fn set_assignment_members(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         assignment_id: i64,
         claim_type_ids: &[i64],
         employee_ids: &[i64],
     ) -> Result<AssignmentMembers> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let claim_type_ids = unique_ids(claim_type_ids).ok_or(ClaimsError::ClaimTypeNotFound)?;
         let employee_ids = unique_ids(employee_ids).ok_or(ClaimsError::EmployeeNotFound)?;
@@ -845,7 +891,7 @@ impl Claims {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.set_assignment_members"),
             )
             .await?;
@@ -880,10 +926,11 @@ impl Claims {
     /// names them.
     pub async fn assignable_employees(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<AssignableEmployee>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.employee_options(&**client, scope, company_id, None)
             .await

@@ -6,7 +6,7 @@
 //! pages (PL3, PL4).
 use crate::{Leave, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::{json, Value};
@@ -58,7 +58,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Leave {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
@@ -71,13 +70,12 @@ inventory::submit! {
         }, Service {
             id: crate::web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::policy_web::SERVICE,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(
-                Arc::new(crate::policy_web::PoliciesPage::new(services.get("base/database.pool")?, services.get(SERVICE)?)),
+                Arc::new(crate::policy_web::PoliciesPage::new(services.get(SERVICE)?)),
             ))),
         }, Service {
             id: crate::worker::SERVICE,

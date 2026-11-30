@@ -14,14 +14,23 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(&url)?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if mode == "seed" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -38,6 +47,7 @@ async fn main() -> Result<()> {
             for capability in [RULES_MANAGE, ALLOWANCES_MANAGE] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         1,
                         capability,
@@ -50,6 +60,7 @@ async fn main() -> Result<()> {
             // The contractor is linked to Company 002 and proves the tab is withheld independently.
             grants
                 .set_direct(
+                    db,
                     &admin,
                     7,
                     RULES_MANAGE,
@@ -60,6 +71,7 @@ async fn main() -> Result<()> {
                 .await?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     7,
                     ALLOWANCES_MANAGE,
@@ -71,6 +83,7 @@ async fn main() -> Result<()> {
             for capability in [RULES_MANAGE, ALLOWANCES_MANAGE] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         1,
                         capability,
@@ -82,7 +95,7 @@ async fn main() -> Result<()> {
         "archive-company-two" => {
             services
                 .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-                .archive_company(&admin, 2, Some("PA3 archived-company browser proof"))
+                .archive_company(db, &admin, 2, Some("PA3 archived-company browser proof"))
                 .await
                 .map_err(|_| Error::Invalid)?;
         }

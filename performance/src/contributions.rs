@@ -1,7 +1,7 @@
 //! Bilimbi Performance.Contributions and performance web routes.
 use crate::{Performance, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use std::sync::Arc;
 
@@ -29,7 +29,6 @@ inventory::submit! { Module {
     dependencies: &["base/authz", "base/database", "base/module_registry", "base/menu", "base/ui", "base/settings", "base/system", "base/datetime", "base/tenancy", "core/company", "people/organisation", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-performance-001-performance", include_str!("../migrations/001-performance.sql"))],
     services: &[Service {id: SERVICE, factory: |services| Ok(Arc::new(Performance {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
         mutations: services.get::<MutationBoundary>("base/database.mutations")?,
         workforce: services.get(bilibi_people_workforce::SERVICE)?,
         organisation: services.get(bilibi_people_organisation::SERVICE)?,

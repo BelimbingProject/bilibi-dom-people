@@ -12,26 +12,27 @@ fn kept<T>(value: std::result::Result<T, bilibi_people_claims::ClaimsError>) -> 
     })
 }
 async fn prepare(ctx: &mut crate::Context) -> Result<()> {
+    let db = &mut ctx.db;
     let claims = ctx.services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     ctx.services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             &ctx.admin,
             3,
             bilibi_people_claims::SUBMIT,
             Some(Direct::Allow(bilibi_authz::Reach::All)),
         )
         .await?;
-    let client = ctx.db.get().await?;
+    let client = db.get().await?;
     let staff = ctx
         .services
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 3, "claim-rule-source".into())
         .await?;
-    drop(client);
     let category = kept(
         claims
-            .create_category(
+            .create_category(db,
                 &ctx.manager,
                 1,
                 &NewCategory {
@@ -43,7 +44,7 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     let kind = kept(
         claims
-            .create_claim_type(
+            .create_claim_type(db,
                 &ctx.manager,
                 1,
                 &NewClaimType {
@@ -58,7 +59,7 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     kept(
         claims
-            .create_policy(
+            .create_policy(db,
                 &ctx.manager,
                 1,
                 &NewPolicy {
@@ -76,7 +77,7 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     let claim = kept(
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 1,
                 &NewRequest {
@@ -93,7 +94,7 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     kept(
         claims
-            .approve_request(
+            .approve_request(db,
                 &ctx.manager,
                 1,
                 claim.id,
@@ -110,11 +111,11 @@ walkthrough_command!("rules-source", |url, _argument| async move {
     let mut ctx = crate::workforce::prepare(url).await?;
     bilibi_walkthrough_fixture::set_instance_role(&ctx.db, "development").await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::seeds::run(&ctx.db, &modules, ctx.services.catalog()?, &ctx.services).await?;
+    bilibi_database::seeds::run(&mut ctx.db, &modules, ctx.services.catalog()?, &ctx.services).await?;
     let claims = ctx.services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     kept(
         claims
-            .put_currencies(&ctx.manager, 1, &["MYR".into()])
+            .put_currencies(&mut ctx.db, &ctx.manager, 1, &["MYR".into()])
             .await,
     )?;
     prepare(&mut ctx).await

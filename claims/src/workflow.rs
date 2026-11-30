@@ -4,6 +4,7 @@ use crate::{
     ClaimsError, FieldError, NewRequest, QueueClaim, Reimbursement, Rejection, Request,
     RequestEvent, Result, Tx, APPROVE, REIMBURSE, SUBMIT,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_events::NewEvent;
 use bilibi_tenancy::Scope;
@@ -16,8 +17,13 @@ pub const REQUEST_REIMBURSED: &str = "people/claims.request_reimbursed";
 
 impl Claims {
     /// Self-service: resolve the signed-in employee on every read.
-    pub async fn self_requests(&self, scope: &Scope, company_id: i64) -> Result<Vec<Request>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn self_requests(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Request>> {
+        let client = db.get().await.map_err(Error::from)?;
 
         let me = self
             .workforce
@@ -28,11 +34,12 @@ impl Claims {
     /// Other employees' claims require APPROVE; any employment status is visible.
     pub async fn employee_requests(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<Vec<Request>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
         let employees = self
             .workforce
@@ -45,23 +52,25 @@ impl Claims {
     }
     pub async fn request_events(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         request_id: i64,
     ) -> Result<Vec<RequestEvent>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
         self.history_of(&**client, scope, company_id, employee_id, request_id)
             .await
     }
     pub async fn self_request_events(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
     ) -> Result<Vec<RequestEvent>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
 
         let me = self
             .workforce
@@ -87,16 +96,17 @@ impl Claims {
     /// Submit under Company → Employment locks, including the account-link reproof.
     pub async fn submit_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         input: &NewRequest,
     ) -> Result<Request> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, SUBMIT).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.submit_request"),
             )
             .await?;
@@ -188,16 +198,17 @@ impl Claims {
 
     pub async fn withdraw_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
     ) -> Result<Request> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, SUBMIT).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.withdraw_request"),
             )
             .await?;
@@ -236,36 +247,46 @@ impl Claims {
 
     pub async fn approve_request(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
         input: &Approval,
     ) -> Result<Request> {
-        self.decide(scope, company_id, request_id, Decision::Approve(input))
+        self.decide(db, scope, company_id, request_id, Decision::Approve(input))
             .await
     }
     pub async fn reject_request(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
         input: &Rejection,
     ) -> Result<Request> {
-        self.decide(scope, company_id, request_id, Decision::Reject(input))
+        self.decide(db, scope, company_id, request_id, Decision::Reject(input))
             .await
     }
     pub async fn reimburse_request(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
         input: &Reimbursement,
     ) -> Result<Request> {
-        self.decide(scope, company_id, request_id, Decision::Reimburse(input))
-            .await
+        self.decide(
+            db,
+            scope,
+            company_id,
+            request_id,
+            Decision::Reimburse(input),
+        )
+        .await
     }
     async fn decide(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
@@ -276,11 +297,11 @@ impl Claims {
             Decision::Reject(_) => (APPROVE, "submitted", "people.claims.reject_request"),
             Decision::Reimburse(_) => (REIMBURSE, "approved", "people.claims.reimburse_request"),
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, capability).await?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(action))
+            .begin(client, scope.mutation_context(action))
             .await?;
         let saved = self
             .decide_in(&mut tx, scope, company_id, id, decision)
@@ -373,6 +394,30 @@ impl Claims {
     /// team visibility always requires APPROVE, independently of payment rights.
     pub async fn requests(
         &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        team: bool,
+        status: &str,
+        employee_id: Option<i64>,
+        request_id: Option<i64>,
+    ) -> Result<Vec<QueueClaim>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.requests_on(
+            &**client,
+            scope,
+            company_id,
+            team,
+            status,
+            employee_id,
+            request_id,
+        )
+        .await
+    }
+
+    pub(super) async fn requests_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
         team: bool,
@@ -386,12 +431,11 @@ impl Claims {
                 "is invalid",
             )]));
         }
-        let client = self.db.get().await.map_err(Error::from)?;
         let employee = if team {
-            authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+            authorization::authorize(client, scope, company_id, APPROVE).await?;
             employee_id
         } else {
-            let me = self.self_employee(&**client, scope, company_id).await?;
+            let me = self.self_employee(client, scope, company_id).await?;
             if employee_id.is_some_and(|id| id != me.id) {
                 return Err(ClaimsError::NotFound);
             }
@@ -404,11 +448,12 @@ impl Claims {
             .iter()
             .map(requests::read)
             .collect::<bilibi_database::Result<Vec<_>>>()?;
-        self.decorate(&**client, scope, company_id, requests).await
+        self.decorate(client, scope, company_id, requests).await
     }
     /// Employees a reviewer may select independently of the bounded queue.
     pub async fn request_employees(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         status: &str,
@@ -419,7 +464,7 @@ impl Claims {
                 "is invalid",
             )]));
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
         let employee_ids: Vec<i64> = client
             .query(
@@ -457,9 +502,8 @@ impl Claims {
                     .map_err(|_| ClaimsError::EmployeeNotFound)?,
             );
         }
-        let client = self.db.get().await.map_err(Error::from)?;
-        let types = catalog::claim_types(&**client, scope.tenant(), company).await?;
-        let categories = catalog::categories(&**client, scope.tenant(), company).await?;
+        let types = catalog::claim_types(client, scope.tenant(), company).await?;
+        let categories = catalog::categories(client, scope.tenant(), company).await?;
         requests
             .into_iter()
             .map(|request| {
@@ -488,13 +532,26 @@ impl Claims {
     /// Payroll configuration read: live source types incurred in the inclusive period.
     pub async fn requested_claim_type_ids(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
         to: Date,
     ) -> Result<Vec<i64>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        company(&**client, scope, company_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        self.requested_claim_type_ids_on(&**client, scope, company_id, from, to)
+            .await
+    }
+
+    pub async fn requested_claim_type_ids_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<i64>> {
+        company(client, scope, company_id).await?;
         Ok(client.query("SELECT DISTINCT claim_type_id FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND status NOT IN ('withdrawn','rejected') AND incurred_on BETWEEN $3::text::date AND $4::text::date ORDER BY claim_type_id", &[&scope.tenant(),&company_id,&from.to_string(),&to.to_string()]).await.map_err(Error::from)?.iter().map(|r|r.get(0)).collect())
     }
 }

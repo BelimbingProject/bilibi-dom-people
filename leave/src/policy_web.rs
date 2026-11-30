@@ -52,12 +52,11 @@ const WEEKDAYS: [&str; 7] = [
 
 pub(super) struct PoliciesPage(Arc<Core>);
 struct Core {
-    db: Arc<Db>,
     leave: Arc<Leave>,
 }
 impl PoliciesPage {
-    pub(super) fn new(db: Arc<Db>, leave: Arc<Leave>) -> Self {
-        Self(Arc::new(Core { db, leave }))
+    pub(super) fn new(leave: Arc<Leave>) -> Self {
+        Self(Arc::new(Core { leave }))
     }
 }
 impl Page<Scope, Error> for PoliciesPage {
@@ -68,7 +67,7 @@ impl Page<Scope, Error> for PoliciesPage {
         Box::pin(async move {
             let mut state = Policies::new(self.0.clone(), request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -283,8 +282,8 @@ impl Policies {
             flash: None,
         })
     }
-    async fn access(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn access(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -325,24 +324,24 @@ impl Policies {
         };
         self.carried = 0;
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.access(scope).await?;
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.access(db, scope).await?;
         let Some(company_id) = self.company().map(|c| c.id) else {
             return Ok(());
         };
         // Stage the read: an unavailable workforce never leaves a partial page.
         let result = async {
             let leave = &self.core.leave;
-            let rules = leave.rules(scope, company_id).await?;
-            let requests = leave.request_rules(scope, company_id).await?;
-            let types = leave.list_types(scope, company_id).await?;
-            let policies = leave.list_policies(scope, company_id).await?;
-            let today = leave.today(scope, company_id).await?;
+            let rules = leave.rules(db, scope, company_id).await?;
+            let requests = leave.request_rules(db, scope, company_id).await?;
+            let types = leave.list_types(db, scope, company_id).await?;
+            let policies = leave.list_policies(db, scope, company_id).await?;
+            let today = leave.today(db, scope, company_id).await?;
             let year = rules.leave_year(today);
             let carried = leave
-                .carried_forward_count(scope, company_id, year - 1)
+                .carried_forward_count(db, scope, company_id, year - 1)
                 .await?;
-            let skipped = leave.carry_forward_skipped(scope, company_id).await?;
+            let skipped = leave.carry_forward_skipped(db, scope, company_id).await?;
             crate::Result::Ok((rules, requests, types, policies, year, carried, skipped))
         }
         .await;
@@ -381,9 +380,9 @@ impl Policies {
         };
         self.flash = Some((StatusKind::Error, message));
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
         let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
-        self.access(scope).await?;
+        self.access(db, scope).await?;
         match kind {
             "clear-flash" => {
                 if self.flash.as_ref().is_some_and(|(k, _)| {
@@ -416,7 +415,7 @@ impl Policies {
                     self.pending = None;
                     self.forms.clear();
                     self.clear_records();
-                    self.load(scope).await?;
+                    self.load(db, scope).await?;
                 }
                 return Ok(());
             }
@@ -429,7 +428,7 @@ impl Policies {
             self.flash = Some((StatusKind::Error, FORBIDDEN.into()));
             return Ok(());
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         if authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE)
             .await
             .is_err()
@@ -438,7 +437,6 @@ impl Policies {
             self.flash = Some((StatusKind::Error, FORBIDDEN.into()));
             return Ok(());
         }
-        drop(client);
         // Forms have a small fixed vocabulary. Keep overlong strings intact so
         // the facade refuses them rather than treating a dropped cap as empty.
         let keys = [
@@ -529,10 +527,10 @@ impl Policies {
                 match self.pending.take() {
                     Some(Pending::Grant { company, year }) if company == company_id => {
                         let values = HashMap::from([("leave_year".into(), year.to_string())]);
-                        self.write(scope, company, "grant", &values).await;
+                        self.write(db, scope, company, "grant", &values).await;
                     }
                     Some(Pending::Carry { company, year }) if company == company_id => {
-                        match self.core.leave.enqueue_carry_forward(scope, company, year).await {
+                        match self.core.leave.enqueue_carry_forward(db, scope, company, year).await {
                             Ok(_) => self.flash = Some((StatusKind::Success, "Carry-forward queued. Balances update once it runs; running it again changes nothing.".into())),
                             Err(e) => self.error(e, "Carry-forward could not be queued for that year."),
                         }
@@ -546,7 +544,7 @@ impl Policies {
                         match self
                             .core
                             .leave
-                            .set_type_status(scope, company, id, status)
+                            .set_type_status(db, scope, company, id, status)
                             .await
                         {
                             Ok(_) => {
@@ -561,12 +559,12 @@ impl Policies {
                             Some((StatusKind::Error, "Choose an action to confirm.".into()))
                     }
                 }
-                self.load(scope).await?;
+                self.load(db, scope).await?;
             }
             "save_year" | "save_request_rules" | "create_type" | "add_policy" => {
                 self.forms.insert(kind.into(), values.clone());
-                self.write(scope, company_id, kind, &values).await;
-                self.load(scope).await?;
+                self.write(db, scope, company_id, kind, &values).await;
+                self.load(db, scope).await?;
             }
             _ => return Err(Error::Invalid),
         }
@@ -574,6 +572,7 @@ impl Policies {
     }
     async fn write(
         &mut self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         kind: &str,
@@ -583,7 +582,7 @@ impl Policies {
         let (outcome, success, fallback) = match kind {
             "save_year" => (
                 leave
-                    .put_rules(scope, company, integer(v, "year_start_month"))
+                    .put_rules(db, scope, company, integer(v, "year_start_month"))
                     .await
                     .map(|_| ()),
                 "Leave year saved.".into(),
@@ -596,6 +595,7 @@ impl Policies {
                 (
                     leave
                         .put_request_rules(
+                            db,
                             scope,
                             company,
                             &RequestRules {
@@ -612,6 +612,7 @@ impl Policies {
             "create_type" => (
                 leave
                     .create_type(
+                        db,
                         scope,
                         company,
                         &NewLeaveType {
@@ -656,6 +657,7 @@ impl Policies {
                 let result = match policy {
                     Ok(policy) => leave
                         .add_policy(
+                            db,
                             scope,
                             company,
                             integer64(v, "policy[leave_type_id]"),
@@ -669,7 +671,7 @@ impl Policies {
             }
             "grant" => {
                 let result = leave
-                    .grant_entitlements(scope, company, integer(v, "leave_year"))
+                    .grant_entitlements(db, scope, company, integer(v, "leave_year"))
                     .await;
                 let success = result.as_ref().map(|c| format!("{} entitlements granted; {} were already granted; {} skipped because the year is carried forward.",c.granted,c.existing,c.closed)).unwrap_or_default();
                 (
@@ -1147,8 +1149,8 @@ impl LiveState<Scope, Error> for Policies {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
-                LiveInput::Refresh => self.load(request.scope).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Refresh => self.load(request.db, request.scope).await?,
                 LiveInput::Params(query) => {
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));
@@ -1164,7 +1166,7 @@ impl LiveState<Scope, Error> for Policies {
                         table.state = ListState::parse(query, Arc::new(table.state.spec().clone()))
                             .map_err(|_| Error::Internal)?;
                     }
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                 }
             }
             Ok(LiveBody {

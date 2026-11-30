@@ -133,7 +133,8 @@ impl WriteHandler for Write {
                     _ => LearningAudience::Hr,
                 };
                 let row = training
-                    .learning_request(
+                    .learning_request_on(
+                        client.sql_client().await?,
                         scope,
                         input.company_id,
                         input.request_id.ok_or(Error::Invalid)?,

@@ -6,7 +6,7 @@ use crate::{
     SELF_VIEW,
 };
 mod render;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_skills::{Profile, Skills};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -73,7 +73,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = self.state(request.operation, request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -188,7 +188,7 @@ impl State {
         }
         Ok(())
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.unavailable = None;
         self.standing = None;
         self.rows.clear();
@@ -222,20 +222,22 @@ impl State {
             return Ok(());
         }
         self.company = Some(company);
-        let client = self.progression.db.get().await?;
+        let client = db.get().await?;
         self.clock = self
             .display
             .display(&**client, scope, scope.current_company(), "en")
             .await?;
-        drop(client);
         if self.my {
-            self.can_progression = self.progression.allowed(scope, company, SELF_VIEW).await;
+            self.can_progression = self
+                .progression
+                .allowed(db, scope, company, SELF_VIEW)
+                .await;
             self.can_performance = self
                 .progression
-                .allowed(scope, company, bilibi_people_performance::SELF_VIEW)
+                .allowed(db, scope, company, bilibi_people_performance::SELF_VIEW)
                 .await;
             if self.can_progression {
-                match self.progression.explain(scope, company).await {
+                match self.progression.explain(db, scope, company).await {
                     Ok(standing) => {
                         for e in &standing.explanations {
                             self.ensure_table(
@@ -255,11 +257,12 @@ impl State {
         } else {
             self.can_manage = self
                 .progression
-                .allowed(scope, company, POLICY_MANAGE)
+                .allowed(db, scope, company, POLICY_MANAGE)
                 .await;
             match self
                 .progression
                 .policies(
+                    db,
                     scope,
                     company,
                     PageOptions {
@@ -290,7 +293,7 @@ impl State {
                 // performance criteria is still possible without catalog access.
                 self.profiles = self
                     .skills
-                    .list_profiles(scope, company)
+                    .list_profiles(db, scope, company)
                     .await
                     .unwrap_or_default()
                     .into_iter()
@@ -315,7 +318,12 @@ impl State {
     fn fail(&mut self, error: ProgressionError) {
         self.flash = Some((StatusKind::Error, message(&error)));
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if let Some(table) = event.strip_prefix("grid-") {
             if let Some(columns) = self.tables.get_mut(table) {
@@ -332,11 +340,11 @@ impl State {
                     && self.unavailable.is_none()
                     && self
                         .progression
-                        .allowed(scope, company.get(), POLICY_MANAGE)
+                        .allowed(db, scope, company.get(), POLICY_MANAGE)
                         .await
                     && self
                         .progression
-                        .allowed(scope, company.get(), POLICY_VIEW)
+                        .allowed(db, scope, company.get(), POLICY_VIEW)
                         .await
             } else {
                 false
@@ -380,7 +388,11 @@ impl State {
                 // The client chooses neither company nor record at confirmation.
                 if let Some(policy) = self.pending.take() {
                     let company = scope.current_company().ok_or(Error::Invalid)?.get();
-                    match self.progression.publish(scope, company, policy.id).await {
+                    match self
+                        .progression
+                        .publish(db, scope, company, policy.id)
+                        .await
+                    {
                         Ok(_) => {
                             self.flash = Some((StatusKind::Success, "Policy published.".into()))
                         }
@@ -394,7 +406,7 @@ impl State {
                     .map_err(bilibi_database::Error::refused)?;
                 let company = scope.current_company().ok_or(Error::Invalid)?.get();
                 match self.draft_input() {
-                    Ok(input) => match self.progression.draft(scope, company, &input).await {
+                    Ok(input) => match self.progression.draft(db, scope, company, &input).await {
                         Ok(_) => {
                             self.values.clear();
                             self.values
@@ -476,17 +488,17 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             if matches!(request.input, LiveInput::Event(_)) {
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             match request.input {
                 LiveInput::Params(query) => {
                     self.pending = None;
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                 }
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Refresh => {}
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: if self.my {

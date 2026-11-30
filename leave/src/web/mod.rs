@@ -5,7 +5,7 @@ mod my;
 mod record;
 
 use crate::{Leave, LeaveError};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -17,22 +17,16 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/leave.pages";
 struct Core {
-    db: Db,
     leave: Arc<Leave>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
-        db: Db,
         leave: Arc<Leave>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
-        Self(Arc::new(Core {
-            db,
-            leave,
-            contracts,
-        }))
+        Self(Arc::new(Core { leave, contracts }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -51,19 +45,19 @@ impl Page<Scope, Error> for Pages {
                 "my" => {
                     let mut page = my::My::new(self.0.clone())?;
                     page.workspace = request.framed;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     page.render()?
                 }
                 "requests" => {
                     let mut page = approvals::Approvals::new(self.0.clone(), request.query)?;
                     page.workspace = request.framed;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     page.render()?
                 }
                 "record" => {
                     let mut page =
                         record::Record::new(self.0.clone(), request.path, request.query)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 _ => return Err(Error::NotFound),
@@ -301,6 +295,7 @@ fn request_link(company: i64, id: i64, label: String, workspace: bool) -> Result
 impl Core {
     async fn write(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
         event: &str,
@@ -309,6 +304,7 @@ impl Core {
     ) -> crate::Result<Value> {
         self.contracts
             .submit(
+                db,
                 &bilibi_agent_api::page::Call {
                     scope,
                     credential,

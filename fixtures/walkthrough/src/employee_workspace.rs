@@ -2,7 +2,7 @@ use super::*;
 
 // Employee Workspace (PE1): owns its proof records and leaves a linked Person
 // without employment for the Add employment dialog's browser interaction.
-async fn employee_workspace_proof(
+async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     services: &Services,
     grants: &Grants,
     client: &tokio_postgres::Client,
@@ -39,7 +39,7 @@ async fn employee_workspace_proof(
         "admin.affiliation.list",
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 MANAGER,
                 key,
@@ -49,7 +49,7 @@ async fn employee_workspace_proof(
             )
             .await?;
     }
-    let rows = success(workspace.employees(manager, COMPANY).await)?;
+    let rows = success(workspace.employees(db, manager, COMPANY).await)?;
     prove(
         rows.iter().any(|e| e.status == "pending"),
         "directory includes pending employment",
@@ -60,14 +60,14 @@ async fn employee_workspace_proof(
     )?;
     prove(
         matches!(
-            workspace.employees(viewer, COMPANY).await,
+            workspace.employees(db, viewer, COMPANY).await,
             Err(WorkspaceError::Workforce(WorkforceError::Unauthorized))
         ),
         "viewer cannot read employees",
     )?;
     prove(
         matches!(
-            workspace.employees(manager, OTHER_TENANT_COMPANY).await,
+            workspace.employees(db, manager, OTHER_TENANT_COMPANY).await,
             Err(WorkspaceError::Workforce(WorkforceError::NotFound))
                 | Err(WorkspaceError::Workforce(WorkforceError::Unauthorized))
         ),
@@ -80,7 +80,7 @@ async fn employee_workspace_proof(
     };
     let stored = success(
         workspace
-            .put_work_profile(manager, COMPANY, manager_employee, &profile)
+            .put_work_profile(db, manager, COMPANY, manager_employee, &profile)
             .await,
     )?;
     prove(
@@ -93,13 +93,13 @@ async fn employee_workspace_proof(
     };
     success(
         workspace
-            .put_work_profile(manager, COMPANY, manager_employee, &updated)
+            .put_work_profile(db, manager, COMPANY, manager_employee, &updated)
             .await,
     )?;
     prove(
         success(
             workspace
-                .work_profile(manager, COMPANY, manager_employee)
+                .work_profile(db, manager, COMPANY, manager_employee)
                 .await,
         )?
         .is_some_and(|p| p.notes == updated.notes),
@@ -108,7 +108,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .put_work_profile(
+                .put_work_profile(db,
                     manager,
                     COMPANY,
                     manager_employee,
@@ -125,7 +125,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .put_work_profile(manager, COMPANY, i64::MAX, &profile)
+                .put_work_profile(db, manager, COMPANY, i64::MAX, &profile)
                 .await,
             Err(WorkspaceError::Workforce(WorkforceError::NotFound))
         ),
@@ -133,7 +133,7 @@ async fn employee_workspace_proof(
     )?;
     success(
         workspace
-            .put_access(
+            .put_access(db,
                 manager,
                 COMPANY,
                 staff_employee,
@@ -145,13 +145,13 @@ async fn employee_workspace_proof(
             .await,
     )?;
     prove(
-        success(workspace.access(manager, COMPANY, staff_employee).await)?
+        success(workspace.access(db, manager, COMPANY, staff_employee).await)?
             .is_some_and(|a| a.portal_enabled),
         "portal eligibility saved",
     )?;
     let request = success(
         workspace
-            .request_change(
+            .request_change(db,
                 manager,
                 COMPANY,
                 staff_employee,
@@ -169,7 +169,7 @@ async fn employee_workspace_proof(
     )?;
     let reviewed = success(
         workspace
-            .review_change(manager, COMPANY, staff_employee, request.id, "approved")
+            .review_change(db, manager, COMPANY, staff_employee, request.id, "approved")
             .await,
     )?;
     prove(
@@ -180,7 +180,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .review_change(manager, COMPANY, staff_employee, request.id, "rejected")
+                .review_change(db, manager, COMPANY, staff_employee, request.id, "rejected")
                 .await,
             Err(WorkspaceError::AlreadyReviewed)
         ),
@@ -189,7 +189,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .review_change(manager, COMPANY, staff_employee, request.id, "pending")
+                .review_change(db, manager, COMPANY, staff_employee, request.id, "pending")
                 .await,
             Err(WorkspaceError::InvalidReview)
         ),
@@ -198,7 +198,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .request_change(
+                .request_change(db,
                     manager,
                     COMPANY,
                     staff_employee,
@@ -218,30 +218,30 @@ async fn employee_workspace_proof(
         search: None,
         status: Some("active".into()),
     };
-    let saved = success(workspace.save_view(manager, COMPANY, &view).await)?;
+    let saved = success(workspace.save_view(db, manager, COMPANY, &view).await)?;
     prove(
         matches!(
-            workspace.save_view(manager, COMPANY, &view).await,
+            workspace.save_view(db, manager, COMPANY, &view).await,
             Err(WorkspaceError::Workforce(WorkforceError::Invalid(_)))
         ),
         "duplicate saved-view name refused",
     )?;
     prove(
-        !success(workspace.saved_views(admin, COMPANY).await)?
+        !success(workspace.saved_views(db, admin, COMPANY).await)?
             .iter()
             .any(|v| v.id == saved.id),
         "another account cannot list saved view",
     )?;
     prove(
         matches!(
-            workspace.delete_view(admin, COMPANY, saved.id).await,
+            workspace.delete_view(db, admin, COMPANY, saved.id).await,
             Err(WorkspaceError::Workforce(WorkforceError::NotFound))
         ),
         "another account cannot delete saved view",
     )?;
     let disposable = success(
         workspace
-            .save_view(
+            .save_view(db,
                 manager,
                 COMPANY,
                 &NewSavedView {
@@ -251,15 +251,15 @@ async fn employee_workspace_proof(
             )
             .await,
     )?;
-    success(workspace.delete_view(manager, COMPANY, disposable.id).await)?;
+    success(workspace.delete_view(db, manager, COMPANY, disposable.id).await)?;
     prove(
-        !success(workspace.saved_views(manager, COMPANY).await)?
+        !success(workspace.saved_views(db, manager, COMPANY).await)?
             .iter()
             .any(|v| v.id == disposable.id),
         "own view removed",
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             VIEW,
@@ -269,7 +269,7 @@ async fn employee_workspace_proof(
     prove(
         matches!(
             workspace
-                .save_view(
+                .save_view(db,
                     manager,
                     COMPANY,
                     &NewSavedView {
@@ -283,7 +283,7 @@ async fn employee_workspace_proof(
         "grant revoked with old scope refuses next write",
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             VIEW,
@@ -302,7 +302,7 @@ async fn employee_workspace_proof(
         .await?;
     prove(
         matches!(
-            workspace.save_view(manager, OTHER_COMPANY, &view).await,
+            workspace.save_view(db, manager, OTHER_COMPANY, &view).await,
             Err(WorkspaceError::Workforce(WorkforceError::CompanyArchived))
         ),
         "archived company refuses saved view",
@@ -315,7 +315,7 @@ async fn employee_workspace_proof(
         .await?;
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let person = persons
-        .create(
+        .create(db,
             admin,
             &PersonInput {
                 name: "PE1 New Employee".into(),
@@ -329,6 +329,7 @@ async fn employee_workspace_proof(
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
     affiliations
         .create(
+            db,
             admin,
             &AffiliationInput {
                 person_id: person.id,
@@ -342,7 +343,7 @@ async fn employee_workspace_proof(
         .await?;
     // The request is a proposal: the employee name is still the Core-owned name.
     prove(
-        success(workspace.employee(manager, COMPANY, staff_employee).await)?
+        success(workspace.employee(db, manager, COMPANY, staff_employee).await)?
             .employee
             .display_name
             != "Proposed person name",
@@ -353,7 +354,7 @@ async fn employee_workspace_proof(
     // Leave a reader-only account for the running app after proving the
     // ungranted reader refusal above; personal views still need only VIEW.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             VIEWER,
             VIEW,
@@ -365,7 +366,7 @@ async fn employee_workspace_proof(
     // The fixture viewer has no affiliation (hence no own-company axis).
     // Give explicit company reach while keeping every People write denied.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             VIEWER,
             "admin.company.tenant-wide.manage",
@@ -375,13 +376,13 @@ async fn employee_workspace_proof(
         )
         .await?;
     prove(
-        !success(workspace.employees(viewer, COMPANY).await)?.is_empty(),
+        !success(workspace.employees(db, viewer, COMPANY).await)?.is_empty(),
         "reader can list employees after a view grant",
     )?;
     prove(
         matches!(
             workspace
-                .put_access(viewer, COMPANY, staff_employee, &Access::default())
+                .put_access(db, viewer, COMPANY, staff_employee, &Access::default())
                 .await,
             Err(WorkspaceError::Workforce(WorkforceError::Unauthorized))
         ),
@@ -389,7 +390,7 @@ async fn employee_workspace_proof(
     )?;
     let reader_view = success(
         workspace
-            .save_view(
+            .save_view(db,
                 viewer,
                 COMPANY,
                 &NewSavedView {
@@ -400,7 +401,7 @@ async fn employee_workspace_proof(
             .await,
     )?;
     prove(
-        !success(workspace.saved_views(manager, COMPANY).await)?
+        !success(workspace.saved_views(db, manager, COMPANY).await)?
             .iter()
             .any(|v| v.id == reader_view.id),
         "reader personal view is isolated from manager",
@@ -413,9 +414,10 @@ walkthrough_step!(
     "employee_workspace",
     after = ["assessments"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // Employee Workspace (PE1): independent proof block below.
         employee_workspace_proof(
+            &mut ctx.db,
             &ctx.services,
             ctx.services.get::<Grants>("base/authz.grants")?.as_ref(),
             &client,

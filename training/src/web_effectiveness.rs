@@ -1,7 +1,7 @@
 //! Bilimbi Training.Web.EffectivenessLive: HOD answers, frozen HR summaries and policy.
 use crate::{web_evaluation::*, *};
 use askama::Template;
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -40,7 +40,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = Effectiveness::new(self.0.clone(), req.query)?;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -168,8 +170,8 @@ impl Effectiveness {
             }
         }
     }
-    async fn load(&mut self, scope: &Scope) -> DbResult<()> {
-        let client = self.training.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> DbResult<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(
             &**client,
             scope,
@@ -205,28 +207,28 @@ impl Effectiveness {
                 .insert("company_id".into(), company.to_string());
             self.policy_access = self
                 .training
-                .allowed(scope, company, EVALUATION_POLICY_MANAGE)
+                .allowed(db, scope, company, EVALUATION_POLICY_MANAGE)
                 .await;
             self.summary_access = self
                 .training
-                .allowed(scope, company, EFFECTIVENESS_SUMMARY_VIEW)
+                .allowed(db, scope, company, EFFECTIVENESS_SUMMARY_VIEW)
                 .await;
             self.reminder_access = self
                 .training
-                .allowed(scope, company, EVALUATION_REMINDERS_MANAGE)
+                .allowed(db, scope, company, EVALUATION_REMINDERS_MANAGE)
                 .await;
             if self.policy_access {
-                match self.training.evaluation_settings(scope, company).await {
+                match self.training.evaluation_settings(db, scope, company).await {
                     Ok(s) => self.settings = s,
                     Err(e) => self.error = Some(e.to_string()),
                 }
-                match self.training.evaluation_policies(scope, company).await {
+                match self.training.evaluation_policies(db, scope, company).await {
                     Ok(p) => self.policies = p,
                     Err(e) => self.error = Some(e.to_string()),
                 }
                 self.period_start = self
                     .training
-                    .effectiveness_period_start(scope, company)
+                    .effectiveness_period_start(db, scope, company)
                     .await
                     .ok()
                     .flatten();
@@ -237,7 +239,11 @@ impl Effectiveness {
                 }
             }
             if self.summary_access {
-                match self.training.effectiveness_summary(scope, company).await {
+                match self
+                    .training
+                    .effectiveness_summary(db, scope, company)
+                    .await
+                {
                     Ok(s) => self.summaries = s,
                     Err(e) => self.error = Some(e.to_string()),
                 }
@@ -250,11 +256,11 @@ impl Effectiveness {
                 "No company is available. Ask an operator to check your company access.".into(),
             );
         }
-        self.reviews.load(&self.training, scope, company).await;
+        self.reviews.load(db, &self.training, scope, company).await;
         Ok(())
     }
-    async fn today(&self, scope: &Scope, company: i64) -> crate::Result<Date> {
-        let client = self.training.db.get().await.map_err(Error::from)?;
+    async fn today(&self, db: &Db, scope: &Scope, company: i64) -> crate::Result<Date> {
+        let client = db.get().await.map_err(Error::from)?;
         let zone = self.training.zone(&**client, scope, company).await?;
         Ok(Timestamp::now()
             .to_zoned(
@@ -262,7 +268,12 @@ impl Effectiveness {
             )
             .date())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> DbResult<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> DbResult<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if event == "clear-flash" {
             if self
@@ -275,7 +286,11 @@ impl Effectiveness {
             return Ok(());
         }
         if self.reviews.handles(event) {
-            if let Some(message) = self.reviews.event(&self.training, scope, payload).await? {
+            if let Some(message) = self
+                .reviews
+                .event(db, &self.training, scope, payload)
+                .await?
+            {
                 self.flash = Some(message);
             }
             return Ok(());
@@ -325,9 +340,9 @@ impl Effectiveness {
         };
         if !self
             .training
-            .allowed(scope, company, EFFECTIVENESS_VIEW)
+            .allowed(db, scope, company, EFFECTIVENESS_VIEW)
             .await
-            || !self.training.allowed(scope, company, cap).await
+            || !self.training.allowed(db, scope, company, cap).await
         {
             self.reset();
             self.fail(refusal);
@@ -375,7 +390,7 @@ impl Effectiveness {
                 };
                 let result = self
                     .training
-                    .put_evaluation_settings(scope, company, &settings)
+                    .put_evaluation_settings(db, scope, company, &settings)
                     .await;
                 if self.finish(result, "Evaluation settings saved.") {
                     self.settings_draft.clear();
@@ -409,7 +424,7 @@ impl Effectiveness {
                 if let Some(PendingAction::Policy(policy)) = self.pending.take() {
                     let result = self
                         .training
-                        .publish_evaluation_policy(scope, company, &policy)
+                        .publish_evaluation_policy(db, scope, company, &policy)
                         .await;
                     if !self.finish(result, "Policy version published.") {
                         self.policy_open = true;
@@ -437,7 +452,13 @@ impl Effectiveness {
                     PendingAction::Prepare(session) => {
                         let result = self
                             .training
-                            .prepare_evaluation_reviews(scope, company, session, Timestamp::now())
+                            .prepare_evaluation_reviews(
+                                db,
+                                scope,
+                                company,
+                                session,
+                                Timestamp::now(),
+                            )
                             .await;
                         let message = match &result {
                             Ok(r) if r.unknown > 0 => format!(
@@ -449,10 +470,10 @@ impl Effectiveness {
                         self.finish(result, &message);
                     }
                     PendingAction::Reminders => {
-                        let result = match self.today(scope, company).await {
+                        let result = match self.today(db, scope, company).await {
                             Ok(today) => {
                                 self.training
-                                    .evaluation_reminders(scope, company, today)
+                                    .evaluation_reminders(db, scope, company, today)
                                     .await
                             }
                             Err(e) => Err(e),
@@ -460,10 +481,10 @@ impl Effectiveness {
                         self.finish(result, "Due reminder worklist refreshed.");
                     }
                     PendingAction::Freeze => {
-                        let result = match self.today(scope, company).await {
+                        let result = match self.today(db, scope, company).await {
                             Ok(today) => {
                                 self.training
-                                    .freeze_effectiveness_summaries(scope, company, today)
+                                    .freeze_effectiveness_summaries(db, scope, company, today)
                                     .await
                             }
                             Err(e) => Err(e),
@@ -903,7 +924,7 @@ impl Effectiveness {
 impl LiveState<Scope, Error> for Effectiveness {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             match req.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -912,9 +933,9 @@ impl LiveState<Scope, Error> for Effectiveness {
                     self.reviews = Reviews::new(EvaluationKind::Effectiveness, query)?;
                     self.reset();
                 }
-                LiveInput::Event(payload) => self.event(req.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             let mut query = self.list.to_params();
             query.extend(self.reviews.list.to_params());
             if let Some(company) = self.company {

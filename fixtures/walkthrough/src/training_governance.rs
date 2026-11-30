@@ -86,7 +86,7 @@ fn item(request_id: Option<i64>) -> NewLearningPlanItem {
         evaluation_approach: "Observe the result".into(),
     }
 }
-async fn pending(
+async fn pending(db: &mut bilibi_database::Db,
     training: &Training,
     staff: &Scope,
     manager: &Scope,
@@ -96,14 +96,14 @@ async fn pending(
     let row = saved(
         "create request",
         training
-            .create_learning_request(staff, COMPANY, &request(cost))
+            .create_learning_request(db, staff, COMPANY, &request(cost))
             .await,
     )?;
     for (scope, action) in [(staff, "submit"), (manager, "recommend"), (admin, "review")] {
         saved(
             action,
             training
-                .decide_learning_request(
+                .decide_learning_request(db,
                     scope,
                     COMPANY,
                     row.id,
@@ -117,6 +117,8 @@ async fn pending(
 }
 
 pub async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -136,14 +138,14 @@ pub async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     users
-        .link_person(
+        .link_person(db,
             admin,
             STAFF,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -167,7 +169,7 @@ pub async fn run(
             BUDGETS_MANAGE,
         ] {
             grants
-                .set_direct(
+                .set_direct(db,
                     admin,
                     user,
                     capability,
@@ -186,61 +188,61 @@ pub async fn run(
         .await?;
     refused(
         "viewer budget access",
-        training.learning_budgets(&viewer, COMPANY).await,
+        training.learning_budgets(db, &viewer, COMPANY).await,
         TrainingError::Unauthorized,
     )?;
     refused(
         "malformed currencies",
         training
-            .put_learning_currencies(admin, COMPANY, &["bad".into()])
+            .put_learning_currencies(db, admin, COMPANY, &["bad".into()])
             .await,
         TrainingError::InvalidCurrencies,
     )?;
     let currencies = saved(
         "currencies deduplicate",
         training
-            .put_learning_currencies(admin, COMPANY, &["ABC".into(), "ABC".into()])
+            .put_learning_currencies(db, admin, COMPANY, &["ABC".into(), "ABC".into()])
             .await,
     )?;
     proof("one enabled currency", currencies == ["ABC"])?;
     let allocation = saved(
         "initial allocation",
         training
-            .create_budget_policy(admin, COMPANY, &budget("100.0000"))
+            .create_budget_policy(db, admin, COMPANY, &budget("100.0000"))
             .await,
     )?;
     refused(
         "overlapping policy",
         training
-            .create_budget_policy(admin, COMPANY, &budget("100"))
+            .create_budget_policy(db, admin, COMPANY, &budget("100"))
             .await,
         TrainingError::OverlappingPolicy,
     )?;
     refused(
         "more than four decimal places",
         training
-            .create_learning_request(&staff, COMPANY, &request("0.00001"))
+            .create_learning_request(db, &staff, COMPANY, &request("0.00001"))
             .await,
         TrainingError::InvalidLearningValues,
     )?;
     refused(
         "money upper bound",
         training
-            .create_learning_request(&staff, COMPANY, &request("100000000000000"))
+            .create_learning_request(db, &staff, COMPANY, &request("100000000000000"))
             .await,
         TrainingError::InvalidLearningValues,
     )?;
     refused(
         "negative cost",
         training
-            .create_learning_request(&staff, COMPANY, &request("-1"))
+            .create_learning_request(db, &staff, COMPANY, &request("-1"))
             .await,
         TrainingError::InvalidLearningValues,
     )?;
     let draft = saved(
         "staff draft",
         training
-            .create_learning_request(&staff, COMPANY, &request("40.0000"))
+            .create_learning_request(db, &staff, COMPANY, &request("40.0000"))
             .await,
     )?;
     for (scope, audience) in [
@@ -251,7 +253,7 @@ pub async fn run(
             "draft hidden from register",
             saved(
                 "register",
-                training.learning_requests(scope, COMPANY, audience).await,
+                training.learning_requests(db, scope, COMPANY, audience).await,
             )?
             .iter()
             .all(|r| r.id != draft.id),
@@ -261,7 +263,7 @@ pub async fn run(
             saved(
                 "histories",
                 training
-                    .learning_histories(
+                    .learning_histories(db,
                         scope,
                         COMPANY,
                         LearningKind::Request,
@@ -276,60 +278,60 @@ pub async fn run(
     refused(
         "blank decision reason",
         training
-            .decide_learning_request(&staff, COMPANY, draft.id, "submit", "  ")
+            .decide_learning_request(db, &staff, COMPANY, draft.id, "submit", "  ")
             .await,
         TrainingError::ReasonRequired,
     )?;
     refused(
         "skip stages",
         training
-            .decide_learning_request(admin, COMPANY, draft.id, "approve", "Skip")
+            .decide_learning_request(db, admin, COMPANY, draft.id, "approve", "Skip")
             .await,
         TrainingError::InvalidTransition,
     )?;
     saved(
         "submit",
         training
-            .decide_learning_request(&staff, COMPANY, draft.id, "submit", "Ready")
+            .decide_learning_request(db, &staff, COMPANY, draft.id, "submit", "Ready")
             .await,
     )?;
     refused(
         "non-owner cancellation",
         training
-            .decide_learning_request(manager, COMPANY, draft.id, "cancel", "Cancel")
+            .decide_learning_request(db, manager, COMPANY, draft.id, "cancel", "Cancel")
             .await,
         TrainingError::NotOwner,
     )?;
     refused(
         "not in own team",
         training
-            .decide_learning_request(&staff, COMPANY, draft.id, "recommend", "Recommend")
+            .decide_learning_request(db, &staff, COMPANY, draft.id, "recommend", "Recommend")
             .await,
         TrainingError::OutsideTeam,
     )?;
     saved(
         "manager recommendation",
         training
-            .decide_learning_request(manager, COMPANY, draft.id, "recommend", "Relevant")
+            .decide_learning_request(db, manager, COMPANY, draft.id, "recommend", "Relevant")
             .await,
     )?;
     refused(
         "author self review",
         training
-            .decide_learning_request(&staff, COMPANY, draft.id, "review", "Review")
+            .decide_learning_request(db, &staff, COMPANY, draft.id, "review", "Review")
             .await,
         TrainingError::SelfApproval,
     )?;
     // A second account linked to the subject is also refused, regardless of author ID.
     users
-        .link_person(
+        .link_person(db,
             admin,
             VIEWER,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         VIEWER,
@@ -340,7 +342,7 @@ pub async fn run(
     .await
     .map_err(|_| Error::Internal)?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             VIEWER,
             REQUESTS_REVIEW,
@@ -355,27 +357,27 @@ pub async fn run(
     refused(
         "subject self review through another account",
         training
-            .decide_learning_request(&subject_account, COMPANY, draft.id, "review", "Review")
+            .decide_learning_request(db, &subject_account, COMPANY, draft.id, "review", "Review")
             .await,
         TrainingError::SelfApproval,
     )?;
     users
-        .unlink(admin, VIEWER)
+        .unlink(db, admin, VIEWER)
         .await
         .map_err(|_| Error::Internal)?;
     grants
-        .set_direct(admin, VIEWER, REQUESTS_REVIEW, None)
+        .set_direct(db, admin, VIEWER, REQUESTS_REVIEW, None)
         .await?;
     saved(
         "HR review",
         training
-            .decide_learning_request(admin, COMPANY, draft.id, "review", "Suitable")
+            .decide_learning_request(db, admin, COMPANY, draft.id, "review", "Suitable")
             .await,
     )?;
     let approved = saved(
         "approval snapshots policy and cost",
         training
-            .decide_learning_request(admin, COMPANY, draft.id, "approve", "Funded")
+            .decide_learning_request(db, admin, COMPANY, draft.id, "approve", "Funded")
             .await,
     )?;
     proof(
@@ -386,14 +388,14 @@ pub async fn run(
     refused(
         "terminal request",
         training
-            .decide_learning_request(&staff, COMPANY, draft.id, "cancel", "Cancel")
+            .decide_learning_request(db, &staff, COMPANY, draft.id, "cancel", "Cancel")
             .await,
         TrainingError::InvalidTransition,
     )?;
     let histories = saved(
         "submitted request histories",
         training
-            .learning_histories(
+            .learning_histories(db,
                 admin,
                 COMPANY,
                 LearningKind::Request,
@@ -411,7 +413,7 @@ pub async fn run(
     refused(
         "allocation below commitments",
         training
-            .supersede_budget_policy(admin, COMPANY, allocation.id, &budget("39.9999"))
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("39.9999"))
             .await,
         TrainingError::BudgetBelowCommitments,
     )?;
@@ -420,29 +422,38 @@ pub async fn run(
     refused(
         "corrected period excludes commitment",
         training
-            .supersede_budget_policy(admin, COMPANY, allocation.id, &narrowed)
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &narrowed)
             .await,
         TrainingError::CommitmentsOutsidePeriod,
     )?;
     let corrected = saved(
         "correct budget",
         training
-            .supersede_budget_policy(admin, COMPANY, allocation.id, &budget("100"))
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("100"))
             .await,
     )?;
     refused(
         "superseded budget",
         training
-            .supersede_budget_policy(admin, COMPANY, allocation.id, &budget("100"))
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("100"))
             .await,
         TrainingError::SupersededBudget,
     )?;
-    let p1 = pending(&training, &staff, manager, admin, "40").await?;
-    let p2 = pending(&training, &staff, manager, admin, "40").await?;
-    let (first, second) = tokio::join!(
-        training.decide_learning_request(admin, COMPANY, p1.id, "approve", "Funded"),
-        training.decide_learning_request(admin, COMPANY, p2.id, "approve", "Funded")
-    );
+    let p1 = pending(db, &training, &staff, manager, admin, "40").await?;
+    let p2 = pending(db, &training, &staff, manager, admin, "40").await?;
+    let first_request = {
+        let training = training.clone();
+        let admin = admin.clone();
+        let id = p1.id;
+        move |mut unit| async move { training.decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded").await }
+    };
+    let second_request = {
+        let training = training.clone();
+        let admin = admin.clone();
+        let id = p2.id;
+        move |mut unit| async move { training.decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded").await }
+    };
+    let (first, second) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let accepted = match (first, second) {
         (Ok(row), Err(TrainingError::BudgetExceeded))
         | (Err(TrainingError::BudgetExceeded), Ok(row)) => row,
@@ -457,7 +468,7 @@ pub async fn run(
     )?;
     let totals = saved(
         "budget totals",
-        training.learning_budgets(admin, COMPANY).await,
+        training.learning_budgets(db, admin, COMPANY).await,
     )?;
     proof(
         "allocated committed remaining",
@@ -471,31 +482,31 @@ pub async fn run(
     let cancel = saved(
         "cancellable draft",
         training
-            .create_learning_request(&staff, COMPANY, &request("1"))
+            .create_learning_request(db, &staff, COMPANY, &request("1"))
             .await,
     )?;
     saved(
         "cancel draft",
         training
-            .decide_learning_request(&staff, COMPANY, cancel.id, "cancel", "No longer needed")
+            .decide_learning_request(db, &staff, COMPANY, cancel.id, "cancel", "No longer needed")
             .await,
     )?;
     let rejected = saved(
         "rejection draft",
         training
-            .create_learning_request(&staff, COMPANY, &request("1"))
+            .create_learning_request(db, &staff, COMPANY, &request("1"))
             .await,
     )?;
     saved(
         "submit for rejection",
         training
-            .decide_learning_request(&staff, COMPANY, rejected.id, "submit", "Ready")
+            .decide_learning_request(db, &staff, COMPANY, rejected.id, "submit", "Ready")
             .await,
     )?;
     saved(
         "reject at HOD",
         training
-            .decide_learning_request(
+            .decide_learning_request(db,
                 manager,
                 COMPANY,
                 rejected.id,
@@ -508,21 +519,21 @@ pub async fn run(
     refused(
         "empty plan",
         training
-            .create_learning_plan(manager, COMPANY, &plan(), &[])
+            .create_learning_plan(db, manager, COMPANY, &plan(), &[])
             .await,
         TrainingError::ItemsRequired,
     )?;
     refused(
         "unapproved linked request",
         training
-            .create_learning_plan(manager, COMPANY, &plan(), &[item(Some(rejected.id))])
+            .create_learning_plan(db, manager, COMPANY, &plan(), &[item(Some(rejected.id))])
             .await,
         TrainingError::RequestUnapproved,
     )?;
     let team_plan = saved(
         "create team plan",
         training
-            .create_learning_plan(
+            .create_learning_plan(db,
                 manager,
                 COMPANY,
                 &plan(),
@@ -536,7 +547,7 @@ pub async fn run(
         saved(
             "HR plans",
             training
-                .learning_plans(admin, COMPANY, LearningAudience::Hr)
+                .learning_plans(db, admin, COMPANY, LearningAudience::Hr)
                 .await,
         )?
         .iter()
@@ -545,32 +556,32 @@ pub async fn run(
     saved(
         "submit plan",
         training
-            .decide_learning_plan(manager, COMPANY, team_plan.id, "submit", "Ready")
+            .decide_learning_plan(db, manager, COMPANY, team_plan.id, "submit", "Ready")
             .await,
     )?;
     refused(
         "plan author self approval",
         training
-            .decide_learning_plan(manager, COMPANY, team_plan.id, "approve", "Approved")
+            .decide_learning_plan(db, manager, COMPANY, team_plan.id, "approve", "Approved")
             .await,
         TrainingError::SelfApproval,
     )?;
     saved(
         "approve plan",
         training
-            .decide_learning_plan(admin, COMPANY, team_plan.id, "approve", "Approved")
+            .decide_learning_plan(db, admin, COMPANY, team_plan.id, "approve", "Approved")
             .await,
     )?;
     let amendment = saved(
         "amend plan",
         training
-            .amend_learning_plan(manager, COMPANY, team_plan.id, &plan(), &[item(None)])
+            .amend_learning_plan(db, manager, COMPANY, team_plan.id, &plan(), &[item(None)])
             .await,
     )?;
     let rival = saved(
         "competing amendment",
         training
-            .amend_learning_plan(manager, COMPANY, team_plan.id, &plan(), &[item(None)])
+            .amend_learning_plan(db, manager, COMPANY, team_plan.id, &plan(), &[item(None)])
             .await,
     )?;
     proof(
@@ -581,27 +592,27 @@ pub async fn run(
         saved(
             "submit amendment",
             training
-                .decide_learning_plan(manager, COMPANY, id, "submit", "Amend")
+                .decide_learning_plan(db, manager, COMPANY, id, "submit", "Amend")
                 .await,
         )?;
     }
     saved(
         "approve amendment",
         training
-            .decide_learning_plan(admin, COMPANY, amendment.id, "approve", "Replace")
+            .decide_learning_plan(db, admin, COMPANY, amendment.id, "approve", "Replace")
             .await,
     )?;
     refused(
         "rival amendment cannot supersede twice",
         training
-            .decide_learning_plan(admin, COMPANY, rival.id, "approve", "Replace")
+            .decide_learning_plan(db, admin, COMPANY, rival.id, "approve", "Replace")
             .await,
         TrainingError::SupersededPlan,
     )?;
     let plans = saved(
         "plan history versions",
         training
-            .learning_plans(manager, COMPANY, LearningAudience::Team)
+            .learning_plans(db, manager, COMPANY, LearningAudience::Team)
             .await,
     )?;
     proof(
@@ -616,7 +627,7 @@ pub async fn run(
     let history = saved(
         "supersession history",
         training
-            .learning_histories(
+            .learning_histories(db,
                 admin,
                 COMPANY,
                 LearningKind::Plan,
@@ -634,11 +645,11 @@ pub async fn run(
     let revoked = saved(
         "draft before grant revocation",
         training
-            .create_learning_request(&staff, COMPANY, &request("1"))
+            .create_learning_request(db, &staff, COMPANY, &request("1"))
             .await,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             STAFF,
             REQUESTS_SUBMIT,
@@ -648,12 +659,12 @@ pub async fn run(
     refused(
         "stale scope loses revoked grant",
         training
-            .decide_learning_request(&staff, COMPANY, revoked.id, "submit", "Ready")
+            .decide_learning_request(db, &staff, COMPANY, revoked.id, "submit", "Ready")
             .await,
         TrainingError::Unauthorized,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             STAFF,
             REQUESTS_SUBMIT,
@@ -663,12 +674,12 @@ pub async fn run(
         )
         .await?;
     users
-        .unlink(admin, STAFF)
+        .unlink(db, admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     // Keep company reach so the refusal specifically proves the current employment link.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             STAFF,
             "admin.company.tenant-wide.manage",
@@ -680,7 +691,7 @@ pub async fn run(
     refused(
         "unlinked account cannot act for former employee",
         training
-            .decide_learning_request(&staff, COMPANY, revoked.id, "submit", "Ready")
+            .decide_learning_request(db, &staff, COMPANY, revoked.id, "submit", "Ready")
             .await,
         TrainingError::EmployeeUnavailable,
     )?;
@@ -743,9 +754,11 @@ walkthrough_step!(
     "training_governance",
     after = ["participation"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // PT3: requests, team plans, immutable budgets and audience-filtered decisions.
         crate::training_governance::run(
+            &ctx.pool,
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

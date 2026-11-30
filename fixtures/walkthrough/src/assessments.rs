@@ -71,10 +71,10 @@ async fn sql_refuses(client: &Client, label: &str, sql: &str, id: i64) -> Result
         }
     }
 }
-async fn finalized(skills: &Skills, reviewer: &Scope, input: Assessment) -> Result<Assessment> {
+async fn finalized(db: &mut bilibi_database::Db, skills: &Skills, reviewer: &Scope, input: Assessment) -> Result<Assessment> {
     saved(
         skills
-            .review_assessment(
+            .review_assessment(db,
                 reviewer,
                 super::COMPANY,
                 input.id,
@@ -85,12 +85,14 @@ async fn finalized(skills: &Skills, reviewer: &Scope, input: Assessment) -> Resu
     )?;
     saved(
         skills
-            .finalize_assessment(reviewer, super::COMPANY, input.id)
+            .finalize_assessment(db, reviewer, super::COMPANY, input.id)
             .await,
     )
 }
 
-pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) -> Result<()> {
+pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db, services: &Services, client: &Client, c: Context<'_>) -> Result<()> {
     let company = super::COMPANY;
     let skills = services.get::<Skills>(bilibi_people_skills::SERVICE)?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
@@ -106,7 +108,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         SELF_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 c.admin,
                 super::MANAGER,
                 capability,
@@ -125,7 +127,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         SELF_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 c.admin,
                 super::STAFF,
                 capability,
@@ -138,7 +140,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     // An unlinked viewer needs the company axis to reach this company at
     // all; this does not grant company-wide reach over Skills employees.
     grants
-        .set_direct(
+        .set_direct(db,
             c.admin,
             super::VIEWER,
             bilibi_company::TENANT_WIDE,
@@ -148,7 +150,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             c.admin,
             super::VIEWER,
             ASSESSMENTS_SUBMIT,
@@ -158,7 +160,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             c.admin,
             super::VIEWER,
             ASSESSMENTS_VIEW,
@@ -173,7 +175,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         c.admin,
         super::STAFF,
@@ -186,7 +188,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     let staff = auth
         .authenticate(client, super::TENANT, super::STAFF, "walkthrough".into())
         .await?;
-    let catalog = saved(skills.list_skills(c.admin, company).await)?;
+    let catalog = saved(skills.list_skills(db, c.admin, company).await)?;
     let skill = catalog
         .iter()
         .find(|s| s.code == "welding")
@@ -197,7 +199,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .ok_or(Error::Internal)?;
     let profile = saved(
         skills
-            .requirements(c.admin, company, None, date(2026, 10, 1))
+            .requirements(db, c.admin, company, None, date(2026, 10, 1))
             .await,
     )?
     .ok_or(Error::Internal)?;
@@ -206,7 +208,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .iter()
         .find(|i| i.skill_id == skill.id)
         .ok_or(Error::Internal)?;
-    let policy = saved(skills.policy(c.admin, company).await)?;
+    let policy = saved(skills.policy(db, c.admin, company).await)?;
     let base = AssessmentInput {
         employee_id: c.staff_employee,
         skill_id: skill.id,
@@ -218,13 +220,13 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     };
     refuses(
         "viewer without the catalog's assessment submit reach",
-        skills.submit_assessment(c.viewer, company, &base).await,
+        skills.submit_assessment(db, c.viewer, company, &base).await,
         |e| matches!(e, SkillsError::OutOfReach),
     )?;
     refuses(
         "manager cannot assess self",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -239,7 +241,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "empty evidence",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -253,7 +255,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "future assessment",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -267,7 +269,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "validity precedes assessment",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -281,7 +283,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "a level absent from the pinned scale",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -295,7 +297,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "no requirement before the profile starts",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -309,7 +311,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "missing skill",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -323,11 +325,11 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "foreign company subject",
         skills
-            .submit_assessment(c.manager, super::OTHER_COMPANY, &base)
+            .submit_assessment(db, c.manager, super::OTHER_COMPANY, &base)
             .await,
         |e| matches!(e, SkillsError::NotFound),
     )?;
-    let a = saved(skills.submit_assessment(c.manager, company, &base).await)?;
+    let a = saved(skills.submit_assessment(db, c.manager, company, &base).await)?;
     check(
         "the requirement, scale, weight, mandatory flag, gap, band and priority are snapshotted",
         a.profile_id == profile.profile.id
@@ -343,7 +345,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     let replay = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -356,12 +358,12 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     check(
         "same request key and five facts replay without another decision",
         replay.id == a.id
-            && saved(skills.assessment_decisions(c.admin, company, a.id).await)?.len() == 1,
+            && saved(skills.assessment_decisions(db, c.admin, company, a.id).await)?.len() == 1,
     )?;
     refuses(
         "same key with changed level",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -374,7 +376,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     saved(
         skills
-            .put_policy(
+            .put_policy(db,
                 c.admin,
                 company,
                 &PolicyChanges {
@@ -387,7 +389,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     let list = saved(
         skills
-            .list_assessments(c.admin, company, &AssessmentFilters::default())
+            .list_assessments(db, c.admin, company, &AssessmentFilters::default())
             .await,
     )?;
     check(
@@ -398,45 +400,45 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     check(
         "pending work does not create a score",
-        saved(skills.standing(&staff, company).await)?
+        saved(skills.standing(db, &staff, company).await)?
             .scores
             .is_empty(),
     )?;
     refuses(
         "assessor cannot verify",
         skills
-            .review_assessment(c.manager, company, a.id, ReviewDecision::Verify, None)
+            .review_assessment(db, c.manager, company, a.id, ReviewDecision::Verify, None)
             .await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
     refuses(
         "subject cannot verify even with manage",
         skills
-            .review_assessment(&staff, company, a.id, ReviewDecision::Verify, None)
+            .review_assessment(db, &staff, company, a.id, ReviewDecision::Verify, None)
             .await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
     refuses(
         "return without a note",
         skills
-            .review_assessment(c.admin, company, a.id, ReviewDecision::Return, Some(" "))
+            .review_assessment(db, c.admin, company, a.id, ReviewDecision::Return, Some(" "))
             .await,
         |e| matches!(e, SkillsError::NoteRequired),
     )?;
     refuses(
         "pending work cannot be finalized",
-        skills.finalize_assessment(c.admin, company, a.id).await,
+        skills.finalize_assessment(db, c.admin, company, a.id).await,
         |e| matches!(e, SkillsError::NotVerified),
     )?;
     check(
         "review queue omits the assessor and subject",
-        saved(skills.assessment_queue(c.manager, company).await)?
+        saved(skills.assessment_queue(db, c.manager, company).await)?
             .review
             .is_empty()
-            && saved(skills.assessment_queue(&staff, company).await)?
+            && saved(skills.assessment_queue(db, &staff, company).await)?
                 .review
                 .is_empty()
-            && saved(skills.assessment_queue(c.admin, company).await)?
+            && saved(skills.assessment_queue(db, c.admin, company).await)?
                 .review
                 .iter()
                 .any(|v| v.assessment.id == a.id),
@@ -445,7 +447,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     sql_refuses(client,"assessment facts immutable","UPDATE people_skill_assessments SET evidence='changed',status='verified',reviewed_by_user_id=4,reviewed_at=now() WHERE id=$1",a.id).await?;
     saved(
         skills
-            .review_assessment(
+            .review_assessment(db,
                 c.admin,
                 company,
                 a.id,
@@ -456,19 +458,19 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     refuses(
         "assessor cannot finalize",
-        skills.finalize_assessment(c.manager, company, a.id).await,
+        skills.finalize_assessment(db, c.manager, company, a.id).await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
     refuses(
         "subject cannot finalize",
-        skills.finalize_assessment(&staff, company, a.id).await,
+        skills.finalize_assessment(db, &staff, company, a.id).await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
     sql_refuses(client,"assessor finalization enforced in SQL","UPDATE people_skill_assessments SET status='finalized',finalized_by_user_id=assessor_user_id,finalized_at=now() WHERE id=$1",a.id).await?;
-    saved(skills.finalize_assessment(c.admin, company, a.id).await)?;
+    saved(skills.finalize_assessment(db, c.admin, company, a.id).await)?;
     check(
         "finalization creates a matching score and three ledger decisions",
-        saved(skills.standing(&staff, company).await)?
+        saved(skills.standing(db, &staff, company).await)?
             .scores
             .iter()
             .any(|s| {
@@ -476,18 +478,18 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
                     && s.assessment_profile_version == profile.profile.version
                     && s.assessment_scale_id == a.scale_id
             })
-            && saved(skills.assessment_decisions(c.admin, company, a.id).await)?.len() == 3,
+            && saved(skills.assessment_decisions(db, c.admin, company, a.id).await)?.len() == 3,
     )?;
     check(
         "gaps include finalized work in the manager's chain",
-        saved(skills.gaps(c.manager, company).await)?
+        saved(skills.gaps(db, c.manager, company).await)?
             .iter()
             .any(|s| s.score.assessment_id == a.id),
     )?;
     refuses(
         "coverage needs company-wide manage",
         skills
-            .coverage(c.manager, company, date(2026, 10, 22))
+            .coverage(db, c.manager, company, date(2026, 10, 22))
             .await,
         |e| matches!(e, SkillsError::OutOfReach),
     )?;
@@ -498,14 +500,14 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         request_key: "pk2-correction-returned".into(),
         ..base.clone()
     };
-    let b = saved(skills.submit_assessment(c.manager, company, &b_input).await)?;
+    let b = saved(skills.submit_assessment(db, c.manager, company, &b_input).await)?;
     check(
         "two-level gap has the major band",
         b.result_band == "major_gap",
     )?;
     saved(
         skills
-            .review_assessment(
+            .review_assessment(db,
                 c.admin,
                 company,
                 b.id,
@@ -516,7 +518,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     check(
         "returned correction leaves the finalized score intact",
-        saved(skills.standing(&staff, company).await)?.scores[0]
+        saved(skills.standing(db, &staff, company).await)?.scores[0]
             .score
             .assessment_id
             == a.id,
@@ -524,7 +526,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "returned work can only be corrected by its original assessor",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.admin,
                 company,
                 &AssessmentInput {
@@ -543,11 +545,11 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         request_key: "pk2-chain-correction".into(),
         ..base.clone()
     };
-    let correction = saved(skills.submit_assessment(c.manager, company, &c_input).await)?;
+    let correction = saved(skills.submit_assessment(db, c.manager, company, &c_input).await)?;
     refuses(
         "one successor per assessment",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -561,7 +563,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "pending work cannot be corrected",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -573,8 +575,8 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             .await,
         |e| matches!(e, SkillsError::NotSupersedable),
     )?;
-    let corrected = finalized(&skills, c.admin, correction).await?;
-    let own = saved(skills.standing(&staff, company).await)?;
+    let corrected = finalized(db, &skills, c.admin, correction).await?;
+    let own = saved(skills.standing(db, &staff, company).await)?;
     check(
         "finalized correction excludes every ancestor through a returned node, even when backdated",
         own.scores[0].score.assessment_id == corrected.id
@@ -583,7 +585,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     let older = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -594,17 +596,17 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    finalized(&skills, c.admin, older).await?;
+    finalized(db, &skills, c.admin, older).await?;
     check(
         "finalizing older independent work does not replace the latest score",
-        saved(skills.standing(&staff, company).await)?.scores[0]
+        saved(skills.standing(db, &staff, company).await)?.scores[0]
             .score
             .assessment_id
             == corrected.id,
     )?;
     let same_day = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -616,10 +618,10 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    let same_day = finalized(&skills, c.admin, same_day).await?;
+    let same_day = finalized(db, &skills, c.admin, same_day).await?;
     check(
         "ties on assessment date use the newer id",
-        saved(skills.standing(&staff, company).await)?.scores[0]
+        saved(skills.standing(db, &staff, company).await)?.scores[0]
             .score
             .assessment_id
             == same_day.id,
@@ -630,7 +632,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     let expired = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -644,21 +646,21 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    let expired = finalized(&skills, c.admin, expired).await?;
+    let expired = finalized(db, &skills, c.admin, expired).await?;
     check(
         "explicit validity is the next due date and one-level gap is minor",
         expired.next_due_on == Some(date(2026, 2, 28)) && expired.result_band == "minor_gap",
     )?;
     check(
         "standing distinguishes expired scores",
-        saved(skills.standing(&staff, company).await)?
+        saved(skills.standing(db, &staff, company).await)?
             .scores
             .iter()
             .any(|s| s.score.assessment_id == expired.id && s.state == "expired"),
     )?;
     let month_end = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -675,7 +677,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     saved(
         skills
-            .put_policy(
+            .put_policy(db,
                 c.admin,
                 company,
                 &PolicyChanges {
@@ -687,7 +689,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     let clamped = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -707,7 +709,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "manage does not allow self assessment",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 &staff,
                 company,
                 &AssessmentInput {
@@ -722,7 +724,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
     let person = persons
-        .create(
+        .create(db,
             c.admin,
             &PersonInput {
                 name: "Assessment Report".into(),
@@ -735,6 +737,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .map_err(|_| Error::Internal)?;
     let affiliation = affiliations
         .create(
+            db,
             c.admin,
             &AffiliationInput {
                 person_id: person.id,
@@ -747,7 +750,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         )
         .await?;
     let report = workforce
-        .create_employment(
+        .create_employment(db,
             c.admin,
             company,
             &NewEmployment {
@@ -768,7 +771,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         })?;
     let indirect = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -781,17 +784,17 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    finalized(&skills, c.admin, indirect).await?;
+    finalized(db, &skills, c.admin, indirect).await?;
     check(
         "assessable reaches indirect reports and never self",
-        saved(skills.assessable(c.manager, company).await)?
+        saved(skills.assessable(db, c.manager, company).await)?
             .iter()
             .any(|e| e.id == report.id)
-            && !saved(skills.assessable(c.manager, company).await)?
+            && !saved(skills.assessable(db, c.manager, company).await)?
                 .iter()
                 .any(|e| e.id == c.manager_employee),
     )?;
-    let coverage = saved(skills.coverage(c.admin, company, date(2026, 10, 22)).await)?;
+    let coverage = saved(skills.coverage(db, c.admin, company, date(2026, 10, 22)).await)?;
     check(
         "coverage counts competent working holders against backup minimum",
         coverage
@@ -800,7 +803,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     check(
         "coverage validity is inclusive on its last day",
-        saved(skills.coverage(c.admin, company, date(2026, 10, 23)).await)?
+        saved(skills.coverage(db, c.admin, company, date(2026, 10, 23)).await)?
             .iter()
             .any(|c| c.skill_id == skill.id && c.holders == 1 && !c.covered),
     )?;
@@ -812,17 +815,26 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         valid_until: Some(date(2026, 10, 22)),
         ..base.clone()
     };
-    let (one, two) = tokio::join!(
-        skills.submit_assessment(c.manager, company, &concurrent_input),
-        skills.submit_assessment(c.manager, company, &concurrent_input)
-    );
+    let first_request = {
+        let skills = skills.clone();
+        let manager = c.manager.clone();
+        let input = concurrent_input.clone();
+        move |mut unit| async move { skills.submit_assessment(&mut unit, &manager, company, &input).await }
+    };
+    let second_request = {
+        let skills = skills.clone();
+        let manager = c.manager.clone();
+        let input = concurrent_input.clone();
+        move |mut unit| async move { skills.submit_assessment(&mut unit, &manager, company, &input).await }
+    };
+    let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let concurrent = saved(one)?;
     check(
         "concurrent retries return one assessment and one submitted decision",
         saved(two)?.id == concurrent.id
             && saved(
                 skills
-                    .assessment_decisions(c.admin, company, concurrent.id)
+                    .assessment_decisions(db, c.admin, company, concurrent.id)
                     .await,
             )?
             .len()
@@ -830,10 +842,11 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     )?;
     // Relinking changes subject independence even for an old authenticated scope.
     users
-        .unlink(c.admin, super::STAFF)
+        .unlink(db, c.admin, super::STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     crate::give_staff_desk(
+        db,
         &users,
         c.admin,
         super::STAFF,
@@ -845,15 +858,15 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "old scope after relink to the assessed employee",
         skills
-            .review_assessment(&staff, company, concurrent.id, ReviewDecision::Verify, None)
+            .review_assessment(db, &staff, company, concurrent.id, ReviewDecision::Verify, None)
             .await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
     users
-        .unlink(c.admin, super::STAFF)
+        .unlink(db, c.admin, super::STAFF)
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         c.admin,
         super::STAFF,
@@ -865,7 +878,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     .map_err(|_| Error::Internal)?;
     saved(
         skills
-            .review_assessment(
+            .review_assessment(db,
                 c.admin,
                 company,
                 concurrent.id,
@@ -874,10 +887,19 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    let (one, two) = tokio::join!(
-        skills.finalize_assessment(c.admin, company, concurrent.id),
-        skills.finalize_assessment(c.admin, company, concurrent.id)
-    );
+    let first_request = {
+        let skills = skills.clone();
+        let admin = c.admin.clone();
+        let id = concurrent.id;
+        move |mut unit| async move { skills.finalize_assessment(&mut unit, &admin, company, id).await }
+    };
+    let second_request = {
+        let skills = skills.clone();
+        let admin = c.admin.clone();
+        let id = concurrent.id;
+        move |mut unit| async move { skills.finalize_assessment(&mut unit, &admin, company, id).await }
+    };
+    let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     check(
         "concurrent finalization commits exactly one decision",
         matches!(
@@ -885,14 +907,14 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             (Ok(_), Err(SkillsError::NotVerified)) | (Err(SkillsError::NotVerified), Ok(_))
         ) && saved(
             skills
-                .assessment_decisions(c.admin, company, concurrent.id)
+                .assessment_decisions(db, c.admin, company, concurrent.id)
                 .await,
         )?
         .len()
             == 3,
     )?;
     let new_status = workforce
-        .update_employment(
+        .update_employment(db,
             c.admin,
             company,
             report.id,
@@ -903,7 +925,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         )
         .await
         .map_err(|_| Error::Internal)?;
-    let coverage = saved(skills.coverage(c.admin, company, date(2026, 10, 22)).await)?;
+    let coverage = saved(skills.coverage(db, c.admin, company, date(2026, 10, 22)).await)?;
     check(
         "coverage excludes nonworking holders",
         coverage
@@ -911,7 +933,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             .any(|c| c.skill_id == skill.id && c.holders == 1 && !c.covered),
     )?;
     workforce
-        .update_employment(
+        .update_employment(db,
             c.admin,
             company,
             report.id,
@@ -923,7 +945,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .await
         .map_err(|_| Error::Internal)?;
     let changed = workforce
-        .update_employment(
+        .update_employment(db,
             c.admin,
             company,
             c.staff_employee,
@@ -937,13 +959,13 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "nonworking subject still cannot review own work",
         skills
-            .review_assessment(&staff, company, month_end.id, ReviewDecision::Verify, None)
+            .review_assessment(db, &staff, company, month_end.id, ReviewDecision::Verify, None)
             .await,
         |e| matches!(e, SkillsError::SelfApproval),
     )?;
-    finalized(&skills, c.admin, month_end).await?;
+    finalized(db, &skills, c.admin, month_end).await?;
     workforce
-        .update_employment(
+        .update_employment(db,
             c.admin,
             company,
             c.staff_employee,
@@ -956,7 +978,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         .map_err(|_| Error::Internal)?;
     let exceeds = saved(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -976,21 +998,21 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
             )
             .await,
     )?;
-    let exceeds = finalized(&skills, c.admin, exceeds).await?;
+    let exceeds = finalized(db, &skills, c.admin, exceeds).await?;
     check(
         "level above its requirement has the exceeds band",
         exceeds.result_band == "exceeds" && exceeds.gap == 0,
     )?;
     check(
         "standing reports a score past its validity date as expired",
-        saved(skills.standing(&staff, company).await)?
+        saved(skills.standing(db, &staff, company).await)?
             .scores
             .iter()
             .any(|s| s.score.assessment_id == exceeds.id && s.state == "expired"),
     )?;
     // Revoked grants and unlinked accounts are checked against this same Scope.
     grants
-        .set_direct(
+        .set_direct(db,
             c.admin,
             super::MANAGER,
             ASSESSMENTS_SUBMIT,
@@ -1000,7 +1022,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "revoked grant with old scope",
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 c.manager,
                 company,
                 &AssessmentInput {
@@ -1012,7 +1034,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         |e| matches!(e, SkillsError::Unauthorized),
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             c.admin,
             super::MANAGER,
             ASSESSMENTS_SUBMIT,
@@ -1022,15 +1044,15 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         )
         .await?;
     users
-        .unlink(c.admin, super::STAFF)
+        .unlink(db, c.admin, super::STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     refuses(
         "old scope after account unlink",
-        skills.standing(&staff, company).await,
+        skills.standing(db, &staff, company).await,
         |e| matches!(e, SkillsError::Unavailable),
     )?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         c.admin,
         super::STAFF,
@@ -1045,21 +1067,21 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
         "out-of-reach reader sees no assessments or gaps",
         saved(
             skills
-                .list_assessments(c.viewer, company, &AssessmentFilters::default())
+                .list_assessments(db, c.viewer, company, &AssessmentFilters::default())
                 .await,
         )?
         .is_empty()
-            && saved(skills.gaps(c.viewer, company).await)?.is_empty(),
+            && saved(skills.gaps(db, c.viewer, company).await)?.is_empty(),
     )?;
     refuses(
         "decision trail hides out-of-reach records",
-        skills.assessment_decisions(c.viewer, company, a.id).await,
+        skills.assessment_decisions(db, c.viewer, company, a.id).await,
         |e| matches!(e, SkillsError::NotFound),
     )?;
     refuses(
         "other-tenant company",
         skills
-            .list_assessments(
+            .list_assessments(db,
                 c.admin,
                 super::OTHER_TENANT_COMPANY,
                 &AssessmentFilters::default(),
@@ -1104,7 +1126,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     // Own the archive-proof company: other slices still need Company 002.
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let archive_company = match companies
-        .create_company(
+        .create_company(db,
             c.admin,
             &bilibi_company::NewCompany {
                 name: "PK2 archive proof".into(),
@@ -1128,11 +1150,11 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     };
     saved(
         skills
-            .put_policy(c.admin, archive_company, &policy_write)
+            .put_policy(db, c.admin, archive_company, &policy_write)
             .await,
     )?;
     companies
-        .archive_company(c.admin, archive_company, Some("PK2 archived-company proof"))
+        .archive_company(db, c.admin, archive_company, Some("PK2 archived-company proof"))
         .await
         .map_err(|error| {
             eprintln!("PK2 archive: {error:?}");
@@ -1141,7 +1163,7 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
     refuses(
         "archived company refuses the next write",
         skills
-            .put_policy(c.admin, archive_company, &policy_write)
+            .put_policy(db, c.admin, archive_company, &policy_write)
             .await,
         |e| {
             matches!(
@@ -1162,9 +1184,11 @@ pub(crate) async fn run(services: &Services, client: &Client, c: Context<'_>) ->
 }
 
 walkthrough_step!("assessments", after = ["references"], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // Skills assessments (PK2): its own proof block at the end.
     crate::assessments::run(
+        &ctx.pool,
+        &mut ctx.db,
         &ctx.services,
         &client,
         crate::assessments::Context {

@@ -1,7 +1,7 @@
 //! Bilimbi Training.Web.CoursesLive and SessionsLive: catalog and company calendar.
 use crate::*;
 use askama::Template;
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -70,7 +70,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = Catalog::new(self.0.clone(), req.operation, req.query)?;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -244,8 +246,8 @@ impl Catalog {
     fn fail(&mut self, text: impl Into<String>) {
         self.flash = Some((StatusKind::Error, text.into()));
     }
-    async fn load(&mut self, scope: &Scope) -> DbResult<()> {
-        let client = self.training.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> DbResult<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(
             &**client,
             scope,
@@ -285,7 +287,7 @@ impl Catalog {
             .insert("company_id".into(), company.to_string());
         self.can_manage = self
             .training
-            .allowed(scope, company, self.write_cap())
+            .allowed(db, scope, company, self.write_cap())
             .await;
         self.clock = Some(
             bilibi_datetime::DisplayPolicy::new(self.training.settings.clone())
@@ -300,11 +302,11 @@ impl Catalog {
         drop(client);
         let result = if self.courses_page {
             self.training
-                .courses(scope, company)
+                .courses(db, scope, company)
                 .await
                 .map(|rows| self.courses = rows)
         } else {
-            self.load_sessions(scope, company).await
+            self.load_sessions(db, scope, company).await
         };
         if let Err(error) = result {
             self.error = Some(error.to_string());
@@ -330,7 +332,12 @@ impl Catalog {
         }
         Ok(())
     }
-    async fn load_sessions(&mut self, scope: &Scope, company: i64) -> crate::Result<()> {
+    async fn load_sessions(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> crate::Result<()> {
         self.month = self
             .list
             .filters
@@ -348,19 +355,27 @@ impl Catalog {
             .map_err(|_| TrainingError::InvalidCalendarRange)?;
         let (from, until, zone) = self
             .training
-            .company_day_bounds(scope, company, self.month, until)
+            .company_day_bounds(db, scope, company, self.month, until)
             .await?;
         // The bounds and grid must use the same zone if settings change mid-read.
         self.zone = zone;
-        self.sessions = self.training.calendar(scope, company, from, until).await?;
-        self.events = self.training.events(scope, company).await?;
+        self.sessions = self
+            .training
+            .calendar(db, scope, company, from, until)
+            .await?;
+        self.events = self.training.events(db, scope, company).await?;
         if self.can_manage {
-            self.choices = self.training.event_courses(scope, company).await?;
+            self.choices = self.training.event_courses(db, scope, company).await?;
         }
         self.session_list.filters.clone_from(&self.list.filters);
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> DbResult<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> DbResult<()> {
         let event = posted(payload, "type");
         match event.as_str() {
             "clear-flash" => {
@@ -420,7 +435,7 @@ impl Catalog {
         if !self.can_manage
             || !self
                 .training
-                .allowed(scope, company, self.write_cap())
+                .allowed(db, scope, company, self.write_cap())
                 .await
         {
             self.commits.clear_saved();
@@ -443,6 +458,7 @@ impl Catalog {
                 let result = self
                     .training
                     .create_course(
+                        db,
                         scope,
                         company,
                         &NewCourse {
@@ -459,6 +475,7 @@ impl Catalog {
                 let result = self
                     .training
                     .create_event(
+                        db,
                         scope,
                         company,
                         &NewEvent {
@@ -475,6 +492,7 @@ impl Catalog {
                 let result = self
                     .training
                     .create_session(
+                        db,
                         scope,
                         company,
                         &NewSession {
@@ -508,6 +526,7 @@ impl Catalog {
                     let outcome = match self
                         .training
                         .update_course_versioned(
+                            db,
                             scope,
                             company,
                             id,
@@ -550,7 +569,7 @@ impl Catalog {
                         if self.courses.iter().any(|c| c.id == id) {
                             let result = self
                                 .training
-                                .set_course_active(scope, company, id, active)
+                                .set_course_active(db, scope, company, id, active)
                                 .await;
                             self.finish(result, "Course updated.");
                         }
@@ -1105,7 +1124,7 @@ impl Catalog {
 impl LiveState<Scope, Error> for Catalog {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             match req.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -1125,9 +1144,9 @@ impl LiveState<Scope, Error> for Catalog {
                         .map_err(|_| Error::Internal)?;
                     self.modal = None;
                 }
-                LiveInput::Event(payload) => self.event(req.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             let mut query = self.list.to_params();
             if !self.courses_page {
                 if let Some(page) = self.session_list.to_params().get("session_page") {

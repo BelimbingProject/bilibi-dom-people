@@ -1,7 +1,8 @@
 //! PY1 executable proof: actual owner facades, transactions and PostgreSQL guards.
 use super::{ADMIN, COMPANY, MANAGER, OTHER_TENANT_COMPANY, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::{pool};
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -70,9 +71,12 @@ pub async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -86,7 +90,7 @@ pub async fn run(url: &str) -> Result<()> {
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth
         .authenticate(&**c, TENANT, ADMIN, "payroll proof".into())
         .await?;
@@ -104,7 +108,7 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_people_claims::SUBMIT,
     ]) {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 MANAGER,
                 key,
@@ -114,19 +118,19 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?;
     }
-    let initial = must("read empty setup", payroll.setup(&manager, COMPANY).await)?;
+    let initial = must("read empty setup", payroll.setup(db, &manager, COMPANY).await)?;
     check(
         "settings default empty",
         initial.country.is_empty() && initial.currencies.is_empty(),
     )?;
     denied(
         "viewer cannot read setup",
-        payroll.setup(&viewer, COMPANY).await,
+        payroll.setup(db, &viewer, COMPANY).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     denied(
         "foreign company refused",
-        payroll.setup(&manager, OTHER_TENANT_COMPANY).await,
+        payroll.setup(db, &manager, OTHER_TENANT_COMPANY).await,
         |e| matches!(e, Refusal::NotFound | Refusal::Unauthorized),
     )?;
     let impersonated = auth
@@ -142,21 +146,21 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "impersonated write refused",
         payroll
-            .put_settings(&impersonated, COMPANY, "proof", &["XAA".into()])
+            .put_settings(db, &impersonated, COMPANY, "proof", &["XAA".into()])
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     denied(
         "invalid settings refused",
         payroll
-            .put_settings(&manager, COMPANY, "proof", &["xaa".into()])
+            .put_settings(db, &manager, COMPANY, "proof", &["xaa".into()])
             .await,
         |e| matches!(e, Refusal::InvalidSettings),
     )?;
     must(
         "configure company",
         payroll
-            .put_settings(
+            .put_settings(db,
                 &manager,
                 COMPANY,
                 "proof-jurisdiction",
@@ -183,13 +187,13 @@ pub async fn run(url: &str) -> Result<()> {
     let classification = must(
         "classification",
         payroll
-            .create_classification(&manager, COMPANY, &class)
+            .create_classification(db, &manager, COMPANY, &class)
             .await,
     )?;
     denied(
         "classification overlap",
         payroll
-            .create_classification(&manager, COMPANY, &class)
+            .create_classification(db, &manager, COMPANY, &class)
             .await,
         |e| matches!(e, Refusal::OverlappingVersion),
     )?;
@@ -201,7 +205,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "reversed dates",
         payroll
-            .create_classification(&manager, COMPANY, &bad_dates)
+            .create_classification(db, &manager, COMPANY, &bad_dates)
             .await,
         |e| matches!(e, Refusal::Invalid(_)),
     )?;
@@ -216,19 +220,19 @@ pub async fn run(url: &str) -> Result<()> {
     };
     let item = must(
         "exact item",
-        payroll.create_item(&manager, COMPANY, &new_item).await,
+        payroll.create_item(db, &manager, COMPANY, &new_item).await,
     )?;
     check("six places round-trip", item.amount == "12.345678")?;
     denied(
         "item overlap",
-        payroll.create_item(&manager, COMPANY, &new_item).await,
+        payroll.create_item(db, &manager, COMPANY, &new_item).await,
         |e| matches!(e, Refusal::OverlappingVersion),
     )?;
     for amount in ["-1", "0.0000001", "100000000000000"] {
         denied(
             "invalid exact amount",
             payroll
-                .create_item(
+                .create_item(db,
                     &manager,
                     COMPANY,
                     &NewItem {
@@ -244,7 +248,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "item outside classification",
         payroll
-            .create_item(
+            .create_item(db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -259,7 +263,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unconfigured currency",
         payroll
-            .create_item(
+            .create_item(db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -274,7 +278,7 @@ pub async fn run(url: &str) -> Result<()> {
     let other_item = must(
         "second currency item",
         payroll
-            .create_item(
+            .create_item(db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -294,12 +298,12 @@ pub async fn run(url: &str) -> Result<()> {
     };
     let period = must(
         "pay period",
-        payroll.create_period(&manager, COMPANY, &window).await,
+        payroll.create_period(db, &manager, COMPANY, &window).await,
     )?;
     denied(
         "overlapping period",
         payroll
-            .create_period(
+            .create_period(db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -313,7 +317,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "early payment date",
         payroll
-            .create_period(
+            .create_period(db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -328,7 +332,7 @@ pub async fn run(url: &str) -> Result<()> {
     let next_period = must(
         "adjacent period",
         payroll
-            .create_period(
+            .create_period(db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -341,7 +345,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     )?;
     let mapped_type = leave
-        .create_type(
+        .create_type(db,
             &manager,
             COMPANY,
             &NewLeaveType::new("py1_mapped", "Mapped leave proof", "day"),
@@ -354,7 +358,7 @@ pub async fn run(url: &str) -> Result<()> {
     let mut inactive = NewLeaveType::new("py1_requested", "Archived leave proof", "day");
     inactive.balance_required = false;
     let requested_type = leave
-        .create_type(&manager, COMPANY, &inactive)
+        .create_type(db, &manager, COMPANY, &inactive)
         .await
         .map_err(|_| Error::Internal)?;
     let mut request_date = today;
@@ -366,7 +370,7 @@ pub async fn run(url: &str) -> Result<()> {
         request_date = request_date.yesterday().map_err(|_| Error::Invalid)?;
     }
     leave
-        .submit_request(
+        .submit_request(db,
             &manager,
             COMPANY,
             &bilibi_people_leave::NewRequest::new(requested_type.id, request_date, "py1-request"),
@@ -377,11 +381,11 @@ pub async fn run(url: &str) -> Result<()> {
             Error::Internal
         })?;
     leave
-        .set_type_status(&manager, COMPANY, requested_type.id, "archived")
+        .set_type_status(db, &manager, COMPANY, requested_type.id, "archived")
         .await
         .map_err(|_| Error::Internal)?;
     let category = claims
-        .create_category(
+        .create_category(db,
             &manager,
             COMPANY,
             &NewCategory {
@@ -392,7 +396,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
-        .create_claim_type(
+        .create_claim_type(db,
             &manager,
             COMPANY,
             &NewClaimType {
@@ -406,11 +410,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .put_currencies(&manager, COMPANY, &["XAA".into()])
+        .put_currencies(db, &manager, COMPANY, &["XAA".into()])
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .create_policy(
+        .create_policy(db,
             &manager,
             COMPANY,
             &bilibi_people_claims::NewPolicy {
@@ -427,7 +431,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .submit_request(
+        .submit_request(db,
             &manager,
             COMPANY,
             &bilibi_people_claims::NewRequest {
@@ -446,7 +450,7 @@ pub async fn run(url: &str) -> Result<()> {
             Error::Internal
         })?;
     claims
-        .set_claim_type_active(&manager, COMPANY, claim_type.id, false)
+        .set_claim_type_active(db, &manager, COMPANY, claim_type.id, false)
         .await
         .map_err(|_| Error::Internal)?;
     let mapping = NewMapping {
@@ -458,17 +462,17 @@ pub async fn run(url: &str) -> Result<()> {
     };
     must(
         "Leave mapping",
-        payroll.create_mapping(&manager, COMPANY, &mapping).await,
+        payroll.create_mapping(db, &manager, COMPANY, &mapping).await,
     )?;
     denied(
         "same currency mapping overlap",
-        payroll.create_mapping(&manager, COMPANY, &mapping).await,
+        payroll.create_mapping(db, &manager, COMPANY, &mapping).await,
         |e| matches!(e, Refusal::OverlappingVersion),
     )?;
     must(
         "same source in second currency",
         payroll
-            .create_mapping(
+            .create_mapping(db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -481,7 +485,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unknown source",
         payroll
-            .create_mapping(
+            .create_mapping(db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -493,7 +497,7 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, Refusal::InvalidMapping),
     )?;
     let mapped_claim = claims
-        .create_claim_type(
+        .create_claim_type(db,
             &manager,
             COMPANY,
             &NewClaimType {
@@ -509,7 +513,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "Claims mapping",
         payroll
-            .create_mapping(
+            .create_mapping(db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -523,7 +527,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "mapping outside item interval",
         payroll
-            .create_mapping(
+            .create_mapping(db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -544,7 +548,7 @@ pub async fn run(url: &str) -> Result<()> {
         effective_until: None,
     };
     attendance
-        .create_allowance_rule(&manager, COMPANY, &new_rule)
+        .create_allowance_rule(db, &manager, COMPANY, &new_rule)
         .await
         .map_err(|_| Error::Internal)?;
     let attendance_mapping = NewAttendanceAllowanceMapping {
@@ -556,20 +560,20 @@ pub async fn run(url: &str) -> Result<()> {
     let saved_attendance = must(
         "Attendance mapping",
         payroll
-            .create_attendance_allowance_mapping(&manager, COMPANY, &attendance_mapping)
+            .create_attendance_allowance_mapping(db, &manager, COMPANY, &attendance_mapping)
             .await,
     )?;
     denied(
         "Attendance overlap",
         payroll
-            .create_attendance_allowance_mapping(&manager, COMPANY, &attendance_mapping)
+            .create_attendance_allowance_mapping(db, &manager, COMPANY, &attendance_mapping)
             .await,
         |e| matches!(e, Refusal::OverlappingVersion),
     )?;
     denied(
         "Attendance currency mismatch",
         payroll
-            .create_attendance_allowance_mapping(
+            .create_attendance_allowance_mapping(db,
                 &manager,
                 COMPANY,
                 &NewAttendanceAllowanceMapping {
@@ -583,7 +587,7 @@ pub async fn run(url: &str) -> Result<()> {
     let preview = must(
         "Attendance choices",
         payroll
-            .attendance_allowances(&manager, COMPANY, start)
+            .attendance_allowances(db, &manager, COMPANY, start)
             .await,
     )?;
     check(
@@ -593,7 +597,7 @@ pub async fn run(url: &str) -> Result<()> {
     let run = must(
         "freeze setup",
         payroll
-            .freeze_setup(&manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, period.id, "XAA")
             .await,
     )?;
     let unmapped = run.snapshot["unmapped_sources"]
@@ -628,14 +632,14 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "duplicate run",
         payroll
-            .create_run(&manager, COMPANY, period.id, "XAA")
+            .create_run(db, &manager, COMPANY, period.id, "XAA")
             .await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
     denied(
         "unknown run currency",
         payroll
-            .freeze_setup(&manager, COMPANY, period.id, "XCC")
+            .freeze_setup(db, &manager, COMPANY, period.id, "XCC")
             .await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
@@ -656,7 +660,7 @@ pub async fn run(url: &str) -> Result<()> {
     sql_denied(&c,"cross-company item parent refused","INSERT INTO people_payroll_items (tenant_id,company_id,created_by_actor_id,code,name,classification_id,currency,amount,effective_from) SELECT tenant_id,company_id+999999,created_by_actor_id,'py1-foreign','Foreign proof',id,'XAA',1,effective_from FROM people_payroll_classifications WHERE id=$1",classification.id).await?;
     let locked = must(
         "lock run",
-        payroll.lock_run(&manager, COMPANY, run.id).await,
+        payroll.lock_run(db, &manager, COMPANY, run.id).await,
     )?;
     check(
         "sealed creator and locker",
@@ -666,7 +670,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     denied(
         "repeat lock refused",
-        payroll.lock_run(&manager, COMPANY, run.id).await,
+        payroll.lock_run(db, &manager, COMPANY, run.id).await,
         |e| matches!(e, Refusal::Locked),
     )?;
     for (label,sql,id) in [
@@ -680,7 +684,7 @@ pub async fn run(url: &str) -> Result<()> {
         ("locked run cannot delete","DELETE FROM people_payroll_setup_snapshots WHERE id=$1",run.id),
     ] {sql_denied(&c,label,sql,id).await?;}
     attendance
-        .create_allowance_rule(
+        .create_allowance_rule(db,
             &manager,
             COMPANY,
             &NewAllowanceRule {
@@ -694,7 +698,7 @@ pub async fn run(url: &str) -> Result<()> {
     let future_run = must(
         "freeze later changed rule",
         payroll
-            .freeze_setup(&manager, COMPANY, next_period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, next_period.id, "XAA")
             .await,
     )?;
     check(
@@ -719,14 +723,14 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "settings change after freeze",
         payroll
-            .put_settings(&manager, COMPANY, "changed-jurisdiction", &["XBB".into()])
+            .put_settings(db, &manager, COMPANY, "changed-jurisdiction", &["XBB".into()])
             .await,
     )?;
     let successor_start = future_end.tomorrow().map_err(|_| Error::Invalid)?;
     let successor_class = must(
         "adjacent classification version",
         payroll
-            .create_classification(
+            .create_classification(db,
                 &manager,
                 COMPANY,
                 &NewClassification {
@@ -740,7 +744,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "adjacent pay item version",
         payroll
-            .create_item(
+            .create_item(db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -755,7 +759,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let after = must(
         "reread frozen setup",
-        payroll.setup(&manager, COMPANY).await,
+        payroll.setup(db, &manager, COMPANY).await,
     )?;
     let same = after
         .runs
@@ -767,7 +771,7 @@ pub async fn run(url: &str) -> Result<()> {
         same.snapshot == run.snapshot && same.country == "proof-jurisdiction",
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             MANAGE,
@@ -776,11 +780,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     denied(
         "revoked grant refuses next write",
-        payroll.lock_run(&manager, COMPANY, future_run.id).await,
+        payroll.lock_run(db, &manager, COMPANY, future_run.id).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             MANAGE,
@@ -791,7 +795,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let archived = match companies
-        .create_company(
+        .create_company(db,
             &admin,
             &bilibi_company::NewCompany {
                 name: "Payroll archived company proof".into(),
@@ -805,7 +809,7 @@ pub async fn run(url: &str) -> Result<()> {
         _ => return Err(Error::Internal),
     };
     companies
-        .archive_company(&admin, archived.id, None)
+        .archive_company(db, &admin, archived.id, None)
         .await
         .map_err(|e| {
             eprintln!("archive proof company: {e}");
@@ -814,7 +818,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "archived company refuses writes",
         payroll
-            .put_settings(&admin, archived.id, "proof", &["XAA".into()])
+            .put_settings(db, &admin, archived.id, "proof", &["XAA".into()])
             .await,
         |e| matches!(e, Refusal::CompanyArchived),
     )?;
@@ -823,10 +827,19 @@ pub async fn run(url: &str) -> Result<()> {
         code: "py1-race".into(),
         ..class
     };
-    let (a, b) = tokio::join!(
-        payroll.create_classification(&manager, COMPANY, &race),
-        payroll.create_classification(&manager, COMPANY, &race)
-    );
+    let first_request = {
+        let payroll = payroll.clone();
+        let manager = manager.clone();
+        let race = race.clone();
+        move |mut unit| async move { payroll.create_classification(&mut unit, &manager, COMPANY, &race).await }
+    };
+    let second_request = {
+        let payroll = payroll.clone();
+        let manager = manager.clone();
+        let race = race.clone();
+        move |mut unit| async move { payroll.create_classification(&mut unit, &manager, COMPANY, &race).await }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     check(
         "concurrent overlapping writers serialize",
         matches!(

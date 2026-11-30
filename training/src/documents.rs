@@ -5,29 +5,77 @@ use crate::{
     RECORDS_VIEW, RETENTION_MANAGE,
 };
 use bilibi_artifacts::{self as artifacts, Operation, Owner, Reference};
-use bilibi_database::{Change, Error};
+use bilibi_database::{Change, Db, Error};
 use bilibi_party_ids::OrganisationId;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::{ProofClient, ProofFuture, Scope};
 use serde_json::json;
 
+enum PassportLock {
+    Company,
+    Employment(&'static str),
+}
+
 pub(crate) struct DocumentOwner {
+    passport_lock: Option<PassportLock>,
     workforce: std::sync::Arc<bilibi_people_workforce::Workforce>,
 }
 impl Training {
     pub(crate) fn document_owner(&self) -> DocumentOwner {
         DocumentOwner {
+            passport_lock: None,
             workforce: self.workforce.clone(),
         }
+    }
+    pub(crate) fn passport_document_owner(
+        &self,
+        capability: Option<&'static str>,
+    ) -> DocumentOwner {
+        let mut owner = self.document_owner();
+        owner.passport_lock =
+            Some(capability.map_or(PassportLock::Company, PassportLock::Employment));
+        owner
     }
 }
 impl Owner for DocumentOwner {
     fn owner_id(&self) -> &'static str {
         "people/training"
     }
+    fn lock_access<'a>(
+        &'a self,
+        tx: &'a bilibi_database::MutationTransaction<'_>,
+        scope: &'a Scope,
+        company: OrganisationId,
+    ) -> ProofFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(lock) = &self.passport_lock else {
+                return Ok(());
+            };
+            writable(tx.sql(), scope, company.get())
+                .await
+                .map_err(|error| match error {
+                    TrainingError::NotFound => Error::NotFound,
+                    TrainingError::CompanyUnavailable | TrainingError::Unauthorized => {
+                        Error::Forbidden
+                    }
+                    TrainingError::Failed(error) => error,
+                    _ => Error::Internal,
+                })?;
+            if let PassportLock::Employment(capability) = lock {
+                self.workforce
+                    .lock_self_employee(tx, scope, company.get(), capability)
+                    .await
+                    .map_err(|error| match error {
+                        bilibi_people_workforce::WorkforceError::Failed(error) => error,
+                        _ => Error::Forbidden,
+                    })?;
+            }
+            Ok(())
+        })
+    }
     fn authorize<'a>(
         &'a self,
-        client: &'a dyn ProofClient,
+        client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         operation: Operation,
@@ -135,6 +183,7 @@ async fn permit(
 impl artifacts::PdfOwner for DocumentOwner {
     fn render_pdf<'a>(
         &'a self,
+        _client: &'a dyn bilibi_tenancy::ReadClient,
         _scope: &'a Scope,
         _company: OrganisationId,
         reference: &'a Reference,
@@ -205,12 +254,13 @@ impl Training {
     /// and recovery; never perform untracked filesystem cleanup.
     pub async fn attach(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         fact_id: i64,
         bytes: &[u8],
     ) -> Result<Evidence> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, EVIDENCE_MANAGE)
             .await?;
         require_fact(&**client, scope, company_id, fact_id).await?;
@@ -222,7 +272,7 @@ impl Training {
             .artifacts
             .for_owner(scope, company, &self.document_owner())
             .put(
-                &mut client,
+                client,
                 Reference {
                     subject: fact_id.to_string(),
                     kind: "evidence".into(),
@@ -233,10 +283,7 @@ impl Training {
             .await?;
         let mut tx = self
             .mutations
-            .begin(
-                &mut client,
-                scope.mutation_context("people.training.attach"),
-            )
+            .begin(client, scope.mutation_context("people.training.attach"))
             .await?;
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
@@ -257,11 +304,12 @@ impl Training {
     /// Durable provenance remains listed after Base purges expired bytes.
     pub async fn evidence(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         fact_id: i64,
     ) -> Result<Vec<Evidence>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_VIEW)
             .await?;
         if fact_id <= 0 {
@@ -273,11 +321,12 @@ impl Training {
     /// Every read re-proves the actor, company, fact and artifact lifecycle.
     pub async fn read_evidence(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         artifact_id: &str,
     ) -> Result<artifacts::Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_VIEW)
             .await?;
         Ok(self
@@ -287,11 +336,16 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .read(&mut client, artifact_id)
+            .read(client, artifact_id)
             .await?)
     }
-    pub async fn purge(&self, scope: &Scope, company_id: i64) -> Result<artifacts::Recovery> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn purge(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<artifacts::Recovery> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
             .await?;
         Ok(self
@@ -301,15 +355,16 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .purge_expired(&mut client)
+            .purge_expired(client)
             .await?)
     }
     pub async fn purge_holds(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<artifacts::PurgeHold>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
             .await?;
         Ok(self
@@ -324,11 +379,12 @@ impl Training {
     }
     pub async fn retry_purge(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         artifact_id: &str,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
             .await?;
         Ok(self
@@ -338,7 +394,7 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .retry_purge(&mut client, artifact_id)
+            .retry_purge(client, artifact_id)
             .await?)
     }
 }

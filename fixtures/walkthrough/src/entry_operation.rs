@@ -38,8 +38,8 @@ fn backend(error: bilibi_agent_api::Error) -> Error {
     eprintln!("unexpected operation failure: {error}");
     Error::Invalid
 }
-async fn preview(plans: &Plans, browser: &Browser<'_>, ops: &[PlannedOperation]) -> Result<Value> {
-    let plan = plans.preview(browser, ops).await.map_err(backend)?;
+async fn preview(db: &mut bilibi_database::Db, plans: &Plans, browser: &Browser<'_>, ops: &[PlannedOperation]) -> Result<Value> {
+    let plan = plans.preview(db, browser, ops).await.map_err(backend)?;
     println!(
         "entry review: valid={} facts={}",
         plan["valid"], plan["results"]
@@ -60,8 +60,9 @@ fn same(step: &str, got: (i64, i64), expected: (i64, i64)) -> Result<()> {
     }
 }
 pub(super) async fn run(
+    pool: &bilibi_database_pool::Pool,
     services: &Services,
-    db: &Db,
+    db: &mut Db,
     admin: &Scope,
     company: i64,
     employee: i64,
@@ -74,17 +75,17 @@ pub(super) async fn run(
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
     let browser = Browser {
         users: &users,
         token: &login.token,
     };
-    let mut client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let scope = users.sessions.check(&**client, &login.token).await?;
     let leave_type = leave
-        .create_type(
+        .create_type(db,
             &scope,
             company,
             &NewLeaveType::new("entry_proof", "Entry proof", "hour"),
@@ -108,10 +109,10 @@ pub(super) async fn run(
     let input = json!({"company_id":company,"employee_id":employee,"leave_type_id":leave_type.id,"entry_type":"opening","quantity":"5.25","occurred_on":"2026-07-01","source":"pl5-proof","entry_key":"opening","note":"  Opening proof  "});
     println!(
         "direct write: {:?}",
-        registry.call(&mut **client, &scope, KEY, &input).await
+        registry.read(db,  &scope, KEY, &input).await
     );
     let ops = [op(input.clone())];
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     same(
         "preview has no entry writes",
         state(db, "pl5-proof").await?,
@@ -120,20 +121,20 @@ pub(super) async fn run(
     println!(
         "opening commit: {}",
         plans
-            .commit(&scope, &browser, &ops)
+            .commit(db, &scope, &browser, &ops)
             .await
             .map_err(backend)?
     );
     same("opening", state(db, "pl5-proof").await?, (1, 1))?;
     println!(
         "same write replay: {:?}",
-        plans.commit(&scope, &browser, &ops).await
+        plans.commit(db, &scope, &browser, &ops).await
     );
-    let _review = preview(&plans, &browser, &ops).await?;
+    let _review = preview(db, &plans, &browser, &ops).await?;
     println!(
         "identical entry retry: {}",
         plans
-            .commit(&scope, &browser, &ops)
+            .commit(db, &scope, &browser, &ops)
             .await
             .map_err(backend)?
     );
@@ -147,11 +148,11 @@ pub(super) async fn run(
     adjustment["quantity"] = json!("-0.50");
     adjustment["entry_key"] = json!("adjustment");
     let adjust = [op(adjustment)];
-    let _review = preview(&plans, &browser, &adjust).await?;
+    let _review = preview(db, &plans, &browser, &adjust).await?;
     println!(
         "adjustment commit: {}",
         plans
-            .commit(&scope, &browser, &adjust)
+            .commit(db, &scope, &browser, &adjust)
             .await
             .map_err(backend)?
     );
@@ -176,7 +177,7 @@ pub(super) async fn run(
     ] {
         let mut bad = input.clone();
         bad[field] = value;
-        let review = preview(&plans, &browser, &[op(bad)]).await?;
+        let review = preview(db, &plans, &browser, &[op(bad)]).await?;
         if review["valid"] != false {
             return Err(Error::Invalid);
         }
@@ -188,10 +189,10 @@ pub(super) async fn run(
     let mut second = first.clone();
     second["quantity"] = json!("8.25");
     let batch = [op(first), op(second)];
-    let _review = preview(&plans, &browser, &batch).await?;
+    let _review = preview(db, &plans, &browser, &batch).await?;
     println!(
         "second operation fails: {:?}",
-        plans.commit(&scope, &browser, &batch).await
+        plans.commit(db, &scope, &browser, &batch).await
     );
     same(
         "whole plan rolls back",
@@ -202,20 +203,33 @@ pub(super) async fn run(
     let mut race = input.clone();
     race["entry_key"] = json!("race");
     let race_ops = [op(race)];
-    let _first_review = preview(&plans, &browser, &race_ops).await?;
+    let _first_review = preview(db, &plans, &browser, &race_ops).await?;
     let second_login = users
-        .login("manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(db, "manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Unauthorized)?;
     let second_browser = Browser {
         users: &users,
         token: &second_login.token,
     };
-    let _second_review = preview(&plans, &second_browser, &race_ops).await?;
-    let (a_result, b_result) = tokio::join!(
-        plans.commit(&scope, &browser, &race_ops),
-        plans.commit(&scope, &second_browser, &race_ops),
-    );
+    let _second_review = preview(db, &plans, &second_browser, &race_ops).await?;
+    let first_request = {
+        let plans = plans.clone();
+        let scope = scope.clone();
+        let users = users.clone();
+        let token = login.token.clone();
+        let ops = race_ops.clone();
+        move |mut unit| async move { plans.commit(&mut unit, &scope, &Browser { users: &users, token: &token }, &ops).await }
+    };
+    let second_request = {
+        let plans = plans.clone();
+        let scope = scope.clone();
+        let users = users.clone();
+        let token = second_login.token.clone();
+        let ops = race_ops.clone();
+        move |mut unit| async move { plans.commit(&mut unit, &scope, &Browser { users: &users, token: &token }, &ops).await }
+    };
+    let (a_result, b_result) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     println!(
         "competing plans: first={} second={}",
         a_result.is_ok(),
@@ -232,9 +246,9 @@ pub(super) async fn run(
     let mut fresh = input.clone();
     fresh["entry_key"] = json!("revoked");
     let fresh_ops = [op(fresh)];
-    let _review = preview(&plans, &browser, &fresh_ops).await?;
+    let _review = preview(db, &plans, &browser, &fresh_ops).await?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             scope.user(),
             POLICIES_MANAGE,
@@ -243,10 +257,10 @@ pub(super) async fn run(
         .await?;
     println!(
         "permission revoked after review: {:?}",
-        plans.commit(&scope, &browser, &fresh_ops).await
+        plans.commit(db, &scope, &browser, &fresh_ops).await
     );
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             scope.user(),
             POLICIES_MANAGE,
@@ -255,17 +269,17 @@ pub(super) async fn run(
             )),
         )
         .await?;
-    let _review = preview(&plans, &browser, &fresh_ops).await?;
+    let _review = preview(db, &plans, &browser, &fresh_ops).await?;
     leave
-        .set_type_status(&scope, company, leave_type.id, "archived")
+        .set_type_status(db, &scope, company, leave_type.id, "archived")
         .await
         .map_err(|_| Error::Invalid)?;
     println!(
         "type archived after review: {:?}",
-        plans.commit(&scope, &browser, &fresh_ops).await
+        plans.commit(db, &scope, &browser, &fresh_ops).await
     );
     leave
-        .set_type_status(&scope, company, leave_type.id, "active")
+        .set_type_status(db, &scope, company, leave_type.id, "active")
         .await
         .map_err(|_| Error::Invalid)?;
     same(
@@ -275,17 +289,18 @@ pub(super) async fn run(
     )?;
     let second_scope = users.sessions.check(&**client, &second_login.token).await?;
     users
-        .logout(&second_login.token, &second_scope.csrf)
+        .logout(db, &second_login.token, &second_scope.csrf)
         .await?;
-    users.logout(&login.token, &scope.csrf).await?;
+    users.logout(db, &login.token, &scope.csrf).await?;
     Ok(())
 }
 
 walkthrough_step!("entry_operation", after = ["leave"], |ctx| async move {
     // Reviewed Leave entry operation (slice PL5): separate proof block.
     crate::entry_operation::run(
+        &ctx.pool,
         &ctx.services,
-        &ctx.db,
+        &mut ctx.db,
         &ctx.admin,
         crate::COMPANY,
         ctx.staff_employment.id,

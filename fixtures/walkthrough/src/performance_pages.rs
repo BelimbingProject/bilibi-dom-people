@@ -23,7 +23,7 @@ fn saved<T>(value: pm::Result<T>) -> Result<T> {
         Error::Internal
     })
 }
-async fn mount(
+async fn mount(db: &mut bilibi_database::Db,
     page: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -31,7 +31,7 @@ async fn mount(
 ) -> Result<Mounted> {
     let empty = HashMap::new();
     page.0
-        .mount(PageRequest {
+        .mount(PageRequest { db,
             operation,
             scope: Some(scope),
             path: &empty,
@@ -42,27 +42,27 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)
 }
-async fn event(state: &mut Mounted, scope: &Scope, payload: Value) -> Result<LiveBody> {
+async fn event(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope, payload: Value) -> Result<LiveBody> {
     state
-        .update(LiveRequest {
+        .update(LiveRequest { db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&payload),
         })
         .await
 }
-async fn refresh(state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn refresh(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
     state
-        .update(LiveRequest {
+        .update(LiveRequest { db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Refresh,
         })
         .await
 }
-async fn confirm(state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn confirm(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
     // Forged record/company values must never replace the server's selection.
-    event(state,scope,json!({"type":"confirm_publication","value":"99999999","company_id":"100","record[target]":"tampered"})).await
+    event(db, state, scope, json!({"type":"confirm_publication","value":"99999999","company_id":"100","record[target]":"tampered"})).await
 }
 fn form(event_name: &str, pairs: &[(&str, String)]) -> Value {
     let mut value = json!({"type":event_name});
@@ -75,9 +75,8 @@ fn form(event_name: &str, pairs: &[(&str, String)]) -> Value {
 pub async fn run(url: &str) -> Result<()> {
     super::performance::run_with_pages(url, true).await
 }
-pub(super) async fn verify(services: &Services) -> Result<()> {
-    let db = services.get::<Db>("base/database.pool")?;
-    let client = db.get().await?;
+pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) -> Result<()> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let manager = auth
         .authenticate(&**client, 1, 1, "walkthrough".into())
@@ -105,21 +104,23 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         ("evidence", vec!["performance-observations"]),
     ] {
         let mut state = mount(
+            db,
             &page,
             &manager,
             "reviews",
             &HashMap::from([("tab".into(), tab.into())]),
         )
         .await?;
-        let body = refresh(&mut state, &manager).await?;
+        let body = refresh(db, &mut state, &manager).await?;
         require(
             tables.iter().all(|id| body.html.contains(id))
                 && !body.html.contains("Performance is unavailable"),
             &format!("{tab} task renders its FlexTables"),
         )?;
     }
-    let mut state = mount(&page, &manager, "reviews", &query).await?;
+    let mut state = mount(db, &page, &manager, "reviews", &query).await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"filter_0","filters[perPage]":"10"}),
@@ -130,6 +131,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         "URL page-size state",
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"page_0","page":"9999999999999999"}),
@@ -156,40 +158,40 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
             ("interpretation", "Fixture interpretation".into()),
         ],
     );
-    let body = event(&mut state, &manager, definition.clone()).await?;
+    let body = event(db, &mut state, &manager, definition.clone()).await?;
     require(
         body.html.contains("performance-publication")
-            && !saved(performance.planning_records(&manager, 1).await)?
+            && !saved(performance.planning_records(db, &manager, 1).await)?
                 .definitions
                 .iter()
                 .any(|r| r.code == "pm2_ui_measure"),
         "draft waits for confirmation",
     )?;
-    event(&mut state, &manager, json!({"type":"cancel_publication"})).await?;
-    confirm(&mut state, &manager).await?;
+    event(db, &mut state, &manager, json!({"type":"cancel_publication"})).await?;
+    confirm(db, &mut state, &manager).await?;
     require(
-        !saved(performance.planning_records(&manager, 1).await)?
+        !saved(performance.planning_records(db, &manager, 1).await)?
             .definitions
             .iter()
             .any(|r| r.code == "pm2_ui_measure"),
         "cancelled confirmation cannot write",
     )?;
-    event(&mut state, &manager, definition.clone()).await?;
+    event(db, &mut state, &manager, definition.clone()).await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             1,
             pm::KPIS_SUBMIT,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let body = confirm(&mut state, &manager).await?;
+    let body = confirm(db, &mut state, &manager).await?;
     require(
         body.html.contains("You cannot do that for this company."),
         "grant revoked after confirmation refuses the next event",
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             1,
             pm::KPIS_SUBMIT,
@@ -198,14 +200,14 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
             )),
         )
         .await?;
-    event(&mut state, &manager, definition).await?;
-    let body = confirm(&mut state, &manager).await?;
+    event(db, &mut state, &manager, definition).await?;
+    let body = confirm(db, &mut state, &manager).await?;
     require(
         body.html.contains("Record saved."),
         "confirmed measurement writes successfully",
     )?;
-    confirm(&mut state, &manager).await?;
-    let planning = saved(performance.planning_records(&manager, 1).await)?;
+    confirm(db, &mut state, &manager).await?;
+    let planning = saved(performance.planning_records(db, &manager, 1).await)?;
     require(
         planning
             .definitions
@@ -220,10 +222,11 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         .iter()
         .find(|r| r.code == "pm2_ui_measure")
         .ok_or(Error::Internal)?;
-    let choices = saved(performance.planning_choices(&manager, 1).await)?;
+    let choices = saved(performance.planning_choices(db, &manager, 1).await)?;
     let employee = choices.employees.first().ok_or(Error::Internal)?.id;
     let description = choices.descriptions.first().ok_or(Error::Internal)?.id;
     event(
+        db,
         &mut state,
         &manager,
         form(
@@ -239,39 +242,40 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         ),
     )
     .await?;
-    let body = confirm(&mut state, &manager).await?;
+    let body = confirm(db, &mut state, &manager).await?;
     require(
         body.html.contains("Record saved."),
         "target proposal through page",
     )?;
-    let targets = saved(performance.planning_records(&manager, 1).await)?.targets;
+    let targets = saved(performance.planning_records(db, &manager, 1).await)?.targets;
     let target = targets
         .iter()
         .find(|r| r.target == "PM2 page target")
         .ok_or(Error::Internal)?
         .id;
-    let mut approver = mount(&page, &admin, "reviews", &query).await?;
+    let mut approver = mount(db, &page, &admin, "reviews", &query).await?;
     let mut review = form(
         "review_target",
         &[("note", "PM2 independent rationale".into())],
     );
     review["record_id"] = json!(target.to_string());
-    event(&mut approver, &admin, review).await?;
+    event(db, &mut approver, &admin, review).await?;
     require(
-        confirm(&mut approver, &admin)
+        confirm(db, &mut approver, &admin)
             .await?
             .html
             .contains("Record saved."),
         "independent target review through page",
     )?;
     event(
+        db,
         &mut approver,
         &admin,
         json!({"type":"request_publish_target","value":target.to_string()}),
     )
     .await?;
     require(
-        confirm(&mut approver, &admin)
+        confirm(db, &mut approver, &admin)
             .await?
             .html
             .contains("Record saved."),
@@ -282,6 +286,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         .trim_end()
         .to_owned();
     event(
+        db,
         &mut state,
         &manager,
         form(
@@ -298,13 +303,13 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )
     .await?;
     require(
-        confirm(&mut state, &manager)
+        confirm(db, &mut state, &manager)
             .await?
             .html
             .contains("Record saved."),
         "evidence longer than 1 KiB is retained",
     )?;
-    let observation = saved(performance.planning_records(&manager, 1).await)?
+    let observation = saved(performance.planning_records(db, &manager, 1).await)?
         .observations
         .into_iter()
         .find(|r| r.evidence == long_evidence)
@@ -323,9 +328,9 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     );
     review["record[observation_ids][]"] = json!([observation.id.to_string()]);
     review["record[target_ids][]"] = json!([target.to_string()]);
-    event(&mut state, &manager, review).await?;
+    event(db, &mut state, &manager, review).await?;
     require(
-        confirm(&mut state, &manager)
+        confirm(db, &mut state, &manager)
             .await?
             .html
             .contains("Record saved."),
@@ -333,7 +338,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )?;
     let reviews = saved(
         performance
-            .reviews(&manager, 1, pm::PageOptions::default())
+            .reviews(db, &manager, 1, pm::PageOptions::default())
             .await,
     )?;
     let review = reviews
@@ -343,33 +348,35 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         .ok_or(Error::Internal)?
         .id;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"request_release","value":review.to_string()}),
     )
     .await?;
     require(
-        confirm(&mut state, &manager)
+        confirm(db, &mut state, &manager)
             .await?
             .html
             .contains("The author and the employee cannot approve their own record."),
         "author release refused without a fatal live error",
     )?;
     event(
+        db,
         &mut approver,
         &admin,
         json!({"type":"request_release","value":review.to_string()}),
     )
     .await?;
     require(
-        confirm(&mut approver, &admin)
+        confirm(db, &mut approver, &admin)
             .await?
             .html
             .contains("Record saved."),
         "independent review release through page",
     )?;
-    let mut own = mount(&page, &staff, "my", &query).await?;
-    let body = refresh(&mut own, &staff).await?;
+    let mut own = mount(db, &page, &staff, "my", &query).await?;
+    let body = refresh(db, &mut own, &staff).await?;
     require(
         body.html.contains("PM2 page target")
             && body.html.contains("PM2 page outcome")
@@ -382,31 +389,32 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     );
     response["record_id"] = json!(review.to_string());
     require(
-        event(&mut own, &staff, response)
+        event(db, &mut own, &staff, response)
             .await?
             .html
             .contains("performance-publication")
-            && confirm(&mut own, &staff)
+            && confirm(db, &mut own, &staff)
                 .await?
                 .html
                 .contains("Response recorded."),
         "employee response through page",
     )?;
-    let detail = saved(performance.review(&manager, 1, review).await)?;
+    let detail = saved(performance.review(db, &manager, 1, review).await)?;
     require(
         detail.responses.len() == 1 && detail.responses[0].response == "PM2 response from page",
         "response retained on the released version",
     )?;
     let mut kpis = mount(
+        db,
         &page,
         &manager,
         "reviews",
         &HashMap::from([("tab".into(), "kpis".into())]),
     )
     .await?;
-    event(&mut kpis, &manager, form("create_definition", &[])).await?;
+    event(db, &mut kpis, &manager, form("create_definition", &[])).await?;
     require(
-        confirm(&mut kpis, &manager)
+        confirm(db, &mut kpis, &manager)
             .await?
             .html
             .contains("performance-form-errors"),
@@ -414,6 +422,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )?;
 
     let mut descriptions = mount(
+        db,
         &page,
         &manager,
         "reviews",
@@ -423,6 +432,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     let position = choices.positions.first().ok_or(Error::Internal)?;
     let profile = choices.profiles.first().ok_or(Error::Internal)?;
     event(
+        db,
         &mut descriptions,
         &manager,
         form(
@@ -447,25 +457,26 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )
     .await?;
     require(
-        confirm(&mut descriptions, &manager)
+        confirm(db, &mut descriptions, &manager)
             .await?
             .html
             .contains("Record saved."),
         "description draft pins the selected profile version",
     )?;
-    let draft_description = saved(performance.planning_records(&manager, 1).await)?
+    let draft_description = saved(performance.planning_records(db, &manager, 1).await)?
         .descriptions
         .into_iter()
         .find(|r| r.code == "pm2_ui_description")
         .ok_or(Error::Internal)?;
     event(
+        db,
         &mut descriptions,
         &manager,
         json!({"type":"request_publish_description", "value":draft_description.id.to_string()}),
     )
     .await?;
     require(
-        confirm(&mut descriptions, &manager)
+        confirm(db, &mut descriptions, &manager)
             .await?
             .html
             .contains("A published description already covers these dates."),
@@ -473,6 +484,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )?;
 
     event(
+        db,
         &mut kpis,
         &manager,
         form(
@@ -487,13 +499,14 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )
     .await?;
     require(
-        confirm(&mut kpis, &manager)
+        confirm(db, &mut kpis, &manager)
             .await?
             .html
             .contains("Record saved."),
         "target amendment starts a new proposal cycle through the page",
     )?;
     let mut evidence = mount(
+        db,
         &page,
         &manager,
         "reviews",
@@ -501,6 +514,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )
     .await?;
     event(
+        db,
         &mut evidence,
         &manager,
         form(
@@ -515,13 +529,13 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )
     .await?;
     require(
-        confirm(&mut evidence, &manager)
+        confirm(db, &mut evidence, &manager)
             .await?
             .html
             .contains("Record saved."),
         "evidence correction preserves its original subject and window",
     )?;
-    let corrected_observation = saved(performance.planning_records(&manager, 1).await)?
+    let corrected_observation = saved(performance.planning_records(db, &manager, 1).await)?
         .observations
         .into_iter()
         .find(|r| r.supersedes_id == Some(observation.id))
@@ -539,9 +553,9 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     );
     correction["record[observation_ids][]"] = json!([corrected_observation.id.to_string()]);
     correction["record[target_ids][]"] = json!([target.to_string()]);
-    event(&mut state, &manager, correction).await?;
+    event(db, &mut state, &manager, correction).await?;
     require(
-        confirm(&mut state, &manager)
+        confirm(db, &mut state, &manager)
             .await?
             .html
             .contains("Record saved."),
@@ -549,7 +563,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     )?;
     let corrected_review = saved(
         performance
-            .reviews(&manager, 1, pm::PageOptions::default())
+            .reviews(db, &manager, 1, pm::PageOptions::default())
             .await,
     )?
     .rows
@@ -557,19 +571,20 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     .find(|r| r.supersedes_id == Some(review))
     .ok_or(Error::Internal)?;
     event(
+        db,
         &mut approver,
         &admin,
         json!({"type":"request_release", "value":corrected_review.id.to_string()}),
     )
     .await?;
     require(
-        confirm(&mut approver, &admin)
+        confirm(db, &mut approver, &admin)
             .await?
             .html
             .contains("Record saved."),
         "corrected review requires independent release again",
     )?;
-    let original = saved(performance.review(&manager, 1, review).await)?;
+    let original = saved(performance.review(db, &manager, 1, review).await)?;
     require(
         original.review.rationale == "PM2 pinned evidence"
             && original.responses.len() == 1
@@ -579,25 +594,25 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
 
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let staff_person = staff.actor().person().ok_or(Error::Internal)?;
-    refresh(&mut own, &staff).await?;
-    users.unlink(&admin, 3).await.map_err(|_| Error::Internal)?;
+    refresh(db, &mut own, &staff).await?;
+    users.unlink(db, &admin, 3).await.map_err(|_| Error::Internal)?;
     let mut unlinked_response = form(
         "save_response",
         &[("response", "Former link must refuse".into())],
     );
     unlinked_response["record_id"] = json!(corrected_review.id.to_string());
-    event(&mut own, &staff, unlinked_response).await?;
-    users.unlink(&admin, 3).await.map_err(|_| Error::Internal)?;
-    let body = confirm(&mut own, &staff).await?;
+    event(db, &mut own, &staff, unlinked_response).await?;
+    users.unlink(db, &admin, 3).await.map_err(|_| Error::Internal)?;
+    let body = confirm(db, &mut own, &staff).await?;
     require(
         body.html
             .contains("Your performance records are unavailable")
-            && saved(performance.review(&manager, 1, corrected_review.id).await)?
+            && saved(performance.review(db, &manager, 1, corrected_review.id).await)?
                 .responses
                 .is_empty(),
         "an unlinked account's mounted response form refuses the old employee",
     )?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         3,
@@ -611,7 +626,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     // or write grants. An unlinked account deliberately sees the unavailable state.
     let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
     let person = persons
-        .create(
+        .create(db,
             &admin,
             &bilibi_person::PersonInput {
                 name: "PM2 Viewer".into(),
@@ -626,6 +641,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         services.get::<bilibi_affiliation::AffiliationService>(bilibi_affiliation::SERVICE)?;
     let viewer_affiliation = affiliations
         .create(
+            db,
             &admin,
             &bilibi_affiliation::AffiliationInput {
                 person_id: person.id,
@@ -640,6 +656,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
         )
         .await?;
     crate::give_staff_desk(
+        db,
         &users,
         &admin,
         2,
@@ -651,7 +668,7 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
 
     // Keep a view-only account available for the browser proof as well.
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             2,
             pm::VIEW,
@@ -663,13 +680,13 @@ pub(super) async fn verify(services: &Services) -> Result<()> {
     let viewer = auth
         .authenticate(&**client, 1, 2, "walkthrough".into())
         .await?;
-    let mut readonly = mount(&page, &viewer, "reviews", &query).await?;
-    let body = refresh(&mut readonly, &viewer).await?;
+    let mut readonly = mount(db, &page, &viewer, "reviews", &query).await?;
+    let body = refresh(db, &mut readonly, &viewer).await?;
     require(
         body.html.contains("Review drafting is read-only") && !body.html.contains("create_review"),
         "view-only reader sees the reference's withheld controls",
     )?;
-    let body = event(&mut readonly, &viewer, form("create_definition", &[])).await?;
+    let body = event(db, &mut readonly, &viewer, form("create_definition", &[])).await?;
     require(
         body.html.contains("You cannot do that for this company."),
         "forged write from the view-only page is refused",

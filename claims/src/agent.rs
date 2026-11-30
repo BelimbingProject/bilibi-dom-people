@@ -149,6 +149,7 @@ impl WriteHandler for Write {
         Box::pin(async move {
             let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
             let claims = facade()?;
+            let connection = client.sql_client().await?;
             // Use the supplied client for company reach and grant decisions.
             bilibi_people_workforce::authorization::authorize_company_proof(
                 client,
@@ -163,11 +164,11 @@ impl WriteHandler for Write {
                 Action::Submit => {
                     let request = input.request()?;
                     let me = claims
-                        .self_service_employee(scope, input.company_id)
+                        .self_service_employee_on(connection, scope, input.company_id)
                         .await
                         .map_err(refusal)?;
                     let types = claims
-                        .self_open_claim_types(scope, input.company_id)
+                        .self_open_claim_types_on(connection, scope, input.company_id)
                         .await
                         .map_err(refusal)?;
                     if !types
@@ -181,7 +182,7 @@ impl WriteHandler for Write {
                 Action::Handoff => {
                     let currency = input.currency.as_deref().ok_or(Error::Invalid)?;
                     let waiting = claims
-                        .handoff_waiting(scope, input.company_id)
+                        .handoff_waiting_on(connection, scope, input.company_id)
                         .await
                         .map_err(refusal)?;
                     json!(waiting
@@ -191,7 +192,7 @@ impl WriteHandler for Write {
                 }
                 Action::PayBatch => {
                     let batches = claims
-                        .handoff_batches(scope, input.company_id)
+                        .handoff_batches_on(connection, scope, input.company_id)
                         .await
                         .map_err(refusal)?;
                     json!(batches
@@ -202,7 +203,15 @@ impl WriteHandler for Write {
                 _ => {
                     let team = !matches!(self.0, Action::Withdraw);
                     let rows = claims
-                        .requests(scope, input.company_id, team, "", None, Some(input.id()?))
+                        .requests_on(
+                            connection,
+                            scope,
+                            input.company_id,
+                            team,
+                            "",
+                            None,
+                            Some(input.id()?),
+                        )
                         .await
                         .map_err(refusal)?;
                     let row = rows.first().ok_or(Error::NotFound)?;

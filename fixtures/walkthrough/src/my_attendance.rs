@@ -6,10 +6,13 @@ use crate::attendance::decimal;
 /// `mode` also changes the policy while a browser page stays open, to prove current authority.
 async fn run(url: &str, mode: &str) -> Result<()> {
     use bilibi_people_attendance::{NewAdjustment, RosterValue, ROSTER_MANAGE};
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -21,14 +24,14 @@ async fn run(url: &str, mode: &str) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
         .authenticate(&**c, TENANT, ADMIN, "walkthrough".into())
         .await?;
     if mode == "unlink" {
         services
             .get::<UserService>("core/user.accounts")?
-            .unlink(&admin, MANAGER)
+            .unlink(db, &admin, MANAGER)
             .await
             .map_err(|_| Error::Internal)?;
         return Ok(());
@@ -58,14 +61,14 @@ async fn run(url: &str, mode: &str) -> Result<()> {
             .map_err(|_| Error::Internal)?;
         let users = services.get::<UserService>("core/user.accounts")?;
         users
-            .link_person(
+            .link_person(db,
                 &admin,
                 user,
                 PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
             )
             .await
             .map_err(|_| Error::Internal)?;
-        crate::give_staff_desk(
+        crate::give_staff_desk(db,
             &users,
             &admin,
             user,
@@ -79,7 +82,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
     }
     if mode == "revoke" || mode == "restore" {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 MANAGER,
                 SELF_VIEW,
@@ -100,7 +103,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         (MANAGER, ROSTER_MANAGE),
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 user,
                 key,
@@ -115,7 +118,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await?;
     let required = mode == "location";
     attendance
-        .put_rules(
+        .put_rules(db,
             &manager,
             COMPANY,
             &RuleChanges {
@@ -140,7 +143,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .employee_id;
     let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
     let shift = attendance
-        .create_shift_template(
+        .create_shift_template(db,
             &manager,
             COMPANY,
             &NewShiftTemplate {
@@ -157,7 +160,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_add(jiff::Span::new().days(1))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .plan_roster_entry(
+        .plan_roster_entry(db,
             &manager,
             COMPANY,
             employee,
@@ -167,16 +170,16 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     attendance
-        .plan_roster_entry(&manager, COMPANY, employee, tomorrow, RosterValue::Rest)
+        .plan_roster_entry(db, &manager, COMPANY, employee, tomorrow, RosterValue::Rest)
         .await
         .map_err(|_| Error::Internal)?;
     attendance
-        .publish_roster(&manager, COMPANY, today, tomorrow)
+        .publish_roster(db, &manager, COMPANY, today, tomorrow)
         .await
         .map_err(|_| Error::Internal)?;
     // This replacement remains a draft, so the browser must still show the published rest day.
     attendance
-        .plan_roster_entry(
+        .plan_roster_entry(db,
             &manager,
             COMPANY,
             employee,
@@ -189,7 +192,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_add(jiff::Span::new().days(14))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .plan_roster_entry(
+        .plan_roster_entry(db,
             &manager,
             COMPANY,
             employee,
@@ -199,7 +202,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     attendance
-        .publish_roster(&manager, COMPANY, far, far)
+        .publish_roster(db, &manager, COMPANY, far, far)
         .await
         .map_err(|_| Error::Internal)?;
     // Timestamp arithmetic uses duration units; calendar days belong to Date above.
@@ -208,7 +211,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
             .checked_sub(jiff::Span::new().hours(days * 24))
             .map_err(|_| Error::Invalid)?;
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 employee,
@@ -221,7 +224,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_sub(jiff::Span::new().hours(1))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .submit_adjustment(
+        .submit_adjustment(db,
             &manager,
             COMPANY,
             &NewAdjustment {
@@ -237,7 +240,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     attendance
-        .create_clocking_location(
+        .create_clocking_location(db,
             &manager,
             COMPANY,
             &NewClockingLocation {

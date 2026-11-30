@@ -5,7 +5,7 @@ pub(crate) mod my;
 mod rosters;
 
 use crate::{Attendance, AttendanceError};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -17,13 +17,12 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/attendance.pages";
 struct Core {
-    db: Db,
     attendance: Arc<Attendance>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { db, attendance }))
+    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
+        Self(Arc::new(Core { attendance }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -40,12 +39,12 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "rosters" => {
                     let mut page = rosters::Rosters::new(self.0.clone(), request.query)?;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     page.render()?
                 }
                 "approvals" => {
                     let mut page = approvals::Approvals::new(self.0.clone(), request.query)?;
-                    page.load(scope, true).await?;
+                    page.load(request.db, scope, true).await?;
                     page.render()?
                 }
                 _ => return Err(Error::NotFound),

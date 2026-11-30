@@ -2,7 +2,7 @@
 use super::{refusal, render, row, text, Core, Flash, Table};
 use crate::{AttendanceError, PendingAdjustment, ADJUSTMENTS_APPROVE};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -75,8 +75,8 @@ impl Approvals {
             )?,
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope, rows_changed: bool) -> Result<()> {
-        let client = self.core.db.get().await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -106,7 +106,7 @@ impl Approvals {
             Some(company) => {
                 self.core
                     .attendance
-                    .pending_adjustments(scope, company.id)
+                    .pending_adjustments(db, scope, company.id)
                     .await
             }
             None => Err(AttendanceError::Unauthorized),
@@ -131,13 +131,13 @@ impl Approvals {
         }
         Ok(())
     }
-    async fn authorized(&mut self, scope: &Scope) -> Result<Option<i64>> {
+    async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.company_id else {
             self.flash.error(NO_PERMISSION);
             self.pending = None;
             return Ok(None);
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         match authorization::authorize_company(&**client, scope, company, ADJUSTMENTS_APPROVE).await
         {
             Ok(c) if !c.archived => Ok(Some(company)),
@@ -154,14 +154,19 @@ impl Approvals {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type").as_str() {
             "clear-flash" => self.flash.clear(payload),
             "approvals_grid" => self.table.event(payload)?,
             "dismiss_decision" => self.pending = None,
             "select_company" => {
                 let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 if self.companies.iter().any(|c| Some(c.id) == chosen) {
                     self.company_id = chosen;
                     self.pending = None;
@@ -170,7 +175,7 @@ impl Approvals {
                 return Ok(true);
             }
             "decision_note" => {
-                if self.authorized(scope).await?.is_none() {
+                if self.authorized(db, scope).await?.is_none() {
                     return Ok(true);
                 }
                 if let Some(id) =
@@ -182,7 +187,7 @@ impl Approvals {
                 }
             }
             "approve" | "reject" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 let id = params::positive_id(payload.get("request_id").and_then(Value::as_str));
@@ -198,7 +203,7 @@ impl Approvals {
                         return Ok(true);
                     }
                 };
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 if let Some(r) = self.requests.iter().find(|r| Some(r.request.id) == id) {
                     let id = r.request.id;
                     self.notes.insert(id, note.clone());
@@ -220,7 +225,7 @@ impl Approvals {
                 return Ok(true);
             }
             "confirm_decision" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 if let Some(pending) = self.pending.take() {
@@ -232,6 +237,7 @@ impl Approvals {
                         .core
                         .attendance
                         .decide_adjustment(
+                            db,
                             scope,
                             company,
                             pending.request,
@@ -407,7 +413,7 @@ impl LiveState<Scope, Error> for Approvals {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(params) => {
                     self.company_id =
                         params::positive_id(params.get("company_id").map(String::as_str));
@@ -417,7 +423,7 @@ impl LiveState<Scope, Error> for Approvals {
                 }
                 LiveInput::Refresh => true,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             let query = self
                 .company_id
                 .map(|id| HashMap::from([("company_id".into(), id.to_string())]))

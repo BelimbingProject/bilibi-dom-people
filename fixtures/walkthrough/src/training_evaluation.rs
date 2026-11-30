@@ -93,6 +93,8 @@ fn attendance(
     }
 }
 pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -115,7 +117,7 @@ pub(crate) async fn run(
             REQUESTS_SUBMIT,
         ] {
             grants
-                .set_direct(
+                .set_direct(db,
                     admin,
                     user,
                     key,
@@ -133,14 +135,14 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     users
-        .link_person(
+        .link_person(db,
             admin,
             STAFF,
             PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -153,7 +155,7 @@ pub(crate) async fn run(
     let staff = auth
         .authenticate(client, TENANT, STAFF, "walkthrough".into())
         .await?;
-    let defaults = saved(training.evaluation_settings(manager, COMPANY).await)?;
+    let defaults = saved(training.evaluation_settings(db, manager, COMPANY).await)?;
     proof(
         "only report months has a default",
         defaults.evaluation_days.is_none()
@@ -163,14 +165,14 @@ pub(crate) async fn run(
     refused(
         "unconfigured publication",
         training
-            .publish_evaluation_policy(manager, COMPANY, &policy())
+            .publish_evaluation_policy(db, manager, COMPANY, &policy())
             .await,
         TrainingError::EvaluationPolicyNotConfigured,
     )?;
     refused(
         "unconfigured report",
         training
-            .freeze_effectiveness_summaries(
+            .freeze_effectiveness_summaries(db,
                 manager,
                 COMPANY,
                 "2026-04-03".parse().map_err(|_| Error::Invalid)?,
@@ -183,7 +185,7 @@ pub(crate) async fn run(
     refused(
         "duplicate checkpoints",
         training
-            .put_evaluation_settings(manager, COMPANY, &invalid)
+            .put_evaluation_settings(db, manager, COMPANY, &invalid)
             .await,
         TrainingError::InvalidEvaluationSettings,
     )?;
@@ -192,7 +194,7 @@ pub(crate) async fn run(
     refused(
         "non-divisor reporting months",
         training
-            .put_evaluation_settings(manager, COMPANY, &invalid)
+            .put_evaluation_settings(db, manager, COMPANY, &invalid)
             .await,
         TrainingError::InvalidEvaluationSettings,
     )?;
@@ -201,17 +203,17 @@ pub(crate) async fn run(
     refused(
         "disclosure minimum below two",
         training
-            .put_evaluation_settings(manager, COMPANY, &invalid)
+            .put_evaluation_settings(db, manager, COMPANY, &invalid)
             .await,
         TrainingError::InvalidEvaluationSettings,
     )?;
     proof(
         "invalid settings write nothing",
-        saved(training.evaluation_settings(manager, COMPANY).await)? == defaults,
+        saved(training.evaluation_settings(db, manager, COMPANY).await)? == defaults,
     )?;
     saved(
         training
-            .put_evaluation_settings(manager, COMPANY, &settings())
+            .put_evaluation_settings(db, manager, COMPANY, &settings())
             .await,
     )?;
     let mut invalid_policy = policy();
@@ -219,7 +221,7 @@ pub(crate) async fn run(
     refused(
         "invalid criterion",
         training
-            .publish_evaluation_policy(manager, COMPANY, &invalid_policy)
+            .publish_evaluation_policy(db, manager, COMPANY, &invalid_policy)
             .await,
         TrainingError::InvalidCriteria,
     )?;
@@ -228,19 +230,19 @@ pub(crate) async fn run(
     refused(
         "blank publication reason",
         training
-            .publish_evaluation_policy(manager, COMPANY, &invalid_policy)
+            .publish_evaluation_policy(db, manager, COMPANY, &invalid_policy)
             .await,
         TrainingError::EvaluationReasonRequired,
     )?;
     let published = saved(
         training
-            .publish_evaluation_policy(manager, COMPANY, &policy())
+            .publish_evaluation_policy(db, manager, COMPANY, &policy())
             .await,
     )?;
     refused(
         "overlap",
         training
-            .publish_evaluation_policy(manager, COMPANY, &policy())
+            .publish_evaluation_policy(db, manager, COMPANY, &policy())
             .await,
         TrainingError::EvaluationPolicyOverlap,
     )?;
@@ -251,7 +253,7 @@ pub(crate) async fn run(
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
     let person = persons
-        .create(
+        .create(db,
             manager,
             &PersonInput {
                 name: "Evaluation learner".into(),
@@ -264,6 +266,7 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?;
     let affiliation = affiliations
         .create(
+            db,
             manager,
             &AffiliationInput {
                 person_id: person.id,
@@ -276,7 +279,7 @@ pub(crate) async fn run(
         )
         .await?;
     let second = workforce
-        .create_employment(
+        .create_employment(db,
             manager,
             COMPANY,
             &NewEmployment {
@@ -297,7 +300,7 @@ pub(crate) async fn run(
         })?;
     let course = saved(
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -310,7 +313,7 @@ pub(crate) async fn run(
     )?;
     let event = saved(
         training
-            .create_event(
+            .create_event(db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -323,7 +326,7 @@ pub(crate) async fn run(
     )?;
     let session = saved(
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &NewSession {
@@ -344,7 +347,7 @@ pub(crate) async fn run(
     ] {
         saved(
             training
-                .record(
+                .record(db,
                     manager,
                     COMPANY,
                     &attendance(session.id, id, key, AttendanceStatus::Confirmed),
@@ -355,7 +358,7 @@ pub(crate) async fn run(
     refused(
         "unfinished session",
         training
-            .prepare_evaluation_reviews(
+            .prepare_evaluation_reviews(db,
                 manager,
                 COMPANY,
                 session.id,
@@ -366,7 +369,7 @@ pub(crate) async fn run(
     )?;
     let prepared = saved(
         training
-            .prepare_evaluation_reviews(
+            .prepare_evaluation_reviews(db,
                 manager,
                 COMPANY,
                 session.id,
@@ -386,7 +389,7 @@ pub(crate) async fn run(
     )?;
     let replay = saved(
         training
-            .prepare_evaluation_reviews(
+            .prepare_evaluation_reviews(db,
                 manager,
                 COMPANY,
                 session.id,
@@ -401,7 +404,7 @@ pub(crate) async fn run(
     )?;
     let own = saved(
         training
-            .evaluation_reviews(&staff, COMPANY, EvaluationKind::Evaluation)
+            .evaluation_reviews(db, &staff, COMPANY, EvaluationKind::Evaluation)
             .await,
     )?;
     proof(
@@ -419,7 +422,7 @@ pub(crate) async fn run(
         refused(
             "exact bounded answers",
             training
-                .answer_evaluation(&staff, COMPANY, own_id, &value, "Observed")
+                .answer_evaluation(db, &staff, COMPANY, own_id, &value, "Observed")
                 .await,
             TrainingError::InvalidAnswers,
         )?;
@@ -427,7 +430,7 @@ pub(crate) async fn run(
     refused(
         "blank answer reason",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 own_id,
@@ -439,7 +442,7 @@ pub(crate) async fn run(
     )?;
     saved(
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 own_id,
@@ -451,7 +454,7 @@ pub(crate) async fn run(
     refused(
         "answer once",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 own_id,
@@ -463,7 +466,7 @@ pub(crate) async fn run(
     )?;
     let tasks = saved(
         training
-            .evaluation_reviews(manager, COMPANY, EvaluationKind::Effectiveness)
+            .evaluation_reviews(db, manager, COMPANY, EvaluationKind::Effectiveness)
             .await,
     )?;
     proof(
@@ -478,7 +481,7 @@ pub(crate) async fn run(
         };
         saved(
             training
-                .answer_evaluation(
+                .answer_evaluation(db,
                     manager,
                     COMPANY,
                     task.review.id,
@@ -497,7 +500,7 @@ pub(crate) async fn run(
     refused(
         "learner cannot answer supervisor review",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 delayed,
@@ -509,7 +512,7 @@ pub(crate) async fn run(
     )?;
     // The same sealed scope must see grant revocation immediately.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
@@ -519,7 +522,7 @@ pub(crate) async fn run(
     refused(
         "revoked grant",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 manager,
                 COMPANY,
                 delayed,
@@ -530,7 +533,7 @@ pub(crate) async fn run(
         TrainingError::Unauthorized,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
@@ -542,7 +545,7 @@ pub(crate) async fn run(
     // A latest absent revision hides all earlier confirmed obligations.
     saved(
         training
-            .record(
+            .record(db,
                 manager,
                 COMPANY,
                 &attendance(session.id, employees.1, "absent", AttendanceStatus::Absent),
@@ -552,7 +555,7 @@ pub(crate) async fn run(
     refused(
         "latest attendance absent",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 manager,
                 COMPANY,
                 delayed,
@@ -564,7 +567,7 @@ pub(crate) async fn run(
     )?;
     saved(
         training
-            .record(
+            .record(db,
                 manager,
                 COMPANY,
                 &attendance(
@@ -578,7 +581,7 @@ pub(crate) async fn run(
     )?;
     let corrected = saved(
         training
-            .prepare_evaluation_reviews(
+            .prepare_evaluation_reviews(db,
                 manager,
                 COMPANY,
                 session.id,
@@ -594,7 +597,7 @@ pub(crate) async fn run(
     )?;
     let reminders = saved(
         training
-            .evaluation_reminders(
+            .evaluation_reminders(db,
                 manager,
                 COMPANY,
                 "2026-02-08".parse().map_err(|_| Error::Invalid)?,
@@ -607,7 +610,7 @@ pub(crate) async fn run(
     )?;
     let replay = saved(
         training
-            .evaluation_reminders(
+            .evaluation_reminders(db,
                 manager,
                 COMPANY,
                 "2026-02-08".parse().map_err(|_| Error::Invalid)?,
@@ -617,14 +620,14 @@ pub(crate) async fn run(
     proof("reminders once", replay.created == 0 && replay.unknown == 2)?;
     proof(
         "first fixed reporting period",
-        saved(training.effectiveness_period_start(manager, COMPANY).await)?
+        saved(training.effectiveness_period_start(db, manager, COMPANY).await)?
             == Some("2026-01-01".into()),
     )?;
     proof(
         "strict grace boundary",
         saved(
             training
-                .freeze_effectiveness_summaries(
+                .freeze_effectiveness_summaries(db,
                     manager,
                     COMPANY,
                     "2026-04-02".parse().map_err(|_| Error::Invalid)?,
@@ -638,7 +641,7 @@ pub(crate) async fn run(
         "freeze after grace",
         saved(
             training
-                .freeze_effectiveness_summaries(
+                .freeze_effectiveness_summaries(db,
                     manager,
                     COMPANY,
                     "2026-04-03".parse().map_err(|_| Error::Invalid)?,
@@ -648,7 +651,7 @@ pub(crate) async fn run(
         .frozen
             == 1,
     )?;
-    let frozen = saved(training.effectiveness_summary(manager, COMPANY).await)?;
+    let frozen = saved(training.effectiveness_summary(db, manager, COMPANY).await)?;
     let first = frozen.first().ok_or(Error::Internal)?;
     proof(
         "cohort disclosed",
@@ -674,19 +677,19 @@ pub(crate) async fn run(
     monthly.report_months = Some(1);
     saved(
         training
-            .put_evaluation_settings(manager, COMPANY, &monthly)
+            .put_evaluation_settings(db, manager, COMPANY, &monthly)
             .await,
     )?;
     proof(
         "changed reporting length starts after last frozen period",
-        saved(training.effectiveness_period_start(manager, COMPANY).await)?
+        saved(training.effectiveness_period_start(db, manager, COMPANY).await)?
             == Some("2026-04-01".into()),
     )?;
     proof(
         "empty periods remain contiguous",
         saved(
             training
-                .freeze_effectiveness_summaries(
+                .freeze_effectiveness_summaries(db,
                     manager,
                     COMPANY,
                     "2026-07-02".parse().map_err(|_| Error::Invalid)?,
@@ -696,7 +699,7 @@ pub(crate) async fn run(
         .frozen
             == 2,
     )?;
-    let all = saved(training.effectiveness_summary(manager, COMPANY).await)?;
+    let all = saved(training.effectiveness_summary(db, manager, COMPANY).await)?;
     proof(
         "whole-cohort suppression hides all groups",
         all.len() == 3
@@ -706,7 +709,7 @@ pub(crate) async fn run(
     )?;
     saved(
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 manager,
                 COMPANY,
                 delayed,
@@ -717,13 +720,13 @@ pub(crate) async fn run(
     )?;
     proof(
         "late answers do not change frozen scores",
-        saved(training.effectiveness_summary(manager, COMPANY).await)?.last() == frozen.last(),
+        saved(training.effectiveness_summary(db, manager, COMPANY).await)?.last() == frozen.last(),
     )?;
     proof(
         "repeated freeze is a no-op",
         saved(
             training
-                .freeze_effectiveness_summaries(
+                .freeze_effectiveness_summaries(db,
                     manager,
                     COMPANY,
                     "2026-07-02".parse().map_err(|_| Error::Invalid)?,
@@ -735,13 +738,13 @@ pub(crate) async fn run(
     )?;
     let own_manager = saved(
         training
-            .evaluation_reviews(manager, COMPANY, EvaluationKind::Evaluation)
+            .evaluation_reviews(db, manager, COMPANY, EvaluationKind::Evaluation)
             .await,
     )?;
     refused(
         "other learner evaluation",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 own_manager[0].review.id,
@@ -752,13 +755,13 @@ pub(crate) async fn run(
         TrainingError::OutsideDirectTeam,
     )?;
     users
-        .unlink(admin, STAFF)
+        .unlink(db, admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     refused(
         "unlinked account",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 &staff,
                 COMPANY,
                 own_id,
@@ -768,7 +771,7 @@ pub(crate) async fn run(
             .await,
         TrainingError::AttendanceEmployeeUnavailable,
     )?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -787,7 +790,7 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     let report = workforce
-        .update_employment(
+        .update_employment(db,
             manager,
             COMPANY,
             second.id,
@@ -807,7 +810,7 @@ pub(crate) async fn run(
     refused(
         "changed reporting line",
         training
-            .answer_evaluation(
+            .answer_evaluation(db,
                 manager,
                 COMPANY,
                 second_delayed,
@@ -818,7 +821,7 @@ pub(crate) async fn run(
         TrainingError::OutsideDirectTeam,
     )?;
     workforce
-        .update_employment(
+        .update_employment(db,
             manager,
             COMPANY,
             second.id,
@@ -830,10 +833,19 @@ pub(crate) async fn run(
         .await
         .map_err(|_| Error::Internal)?;
     let race_values = json!({"outcome":null,"uncertain":null});
-    let (a, b) = tokio::join!(
-        training.answer_evaluation(manager, COMPANY, second_delayed, &race_values, "Unknown"),
-        training.answer_evaluation(manager, COMPANY, second_delayed, &race_values, "Unknown")
-    );
+    let first_request = {
+        let training = training.clone();
+        let manager = manager.clone();
+        let race_values = race_values.clone();
+        move |mut unit| async move { training.answer_evaluation(&mut unit, &manager, COMPANY, second_delayed, &race_values, "Unknown").await }
+    };
+    let second_request = {
+        let training = training.clone();
+        let manager = manager.clone();
+        let race_values = race_values.clone();
+        move |mut unit| async move { training.answer_evaluation(&mut unit, &manager, COMPANY, second_delayed, &race_values, "Unknown").await }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     proof(
         "competing answers commit once",
         matches!(
@@ -850,7 +862,7 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(
+        .update_employment(db,
             manager,
             COMPANY,
             second.id,
@@ -863,7 +875,7 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?;
     let leavers = saved(
         training
-            .prepare_evaluation_reviews(
+            .prepare_evaluation_reviews(db,
                 manager,
                 COMPANY,
                 session.id,
@@ -935,9 +947,11 @@ walkthrough_step!(
     "training_evaluation",
     after = ["training_learning_pages"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // PT4: immutable evaluation, review access and disclosure-controlled snapshots.
         crate::training_evaluation::run(
+            &ctx.pool,
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

@@ -51,10 +51,13 @@ pub(super) fn decimal(text: &str) -> AttendanceDecimal {
 
 /// The attendance core walkthrough; `url` is the database `run` prepared.
 async fn run(url: &str) -> Result<()> {
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -66,7 +69,7 @@ async fn run(url: &str) -> Result<()> {
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
@@ -74,7 +77,7 @@ async fn run(url: &str) -> Result<()> {
     // holds every key, grants the manager the rules and the staff account
     // its own view.
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             RULES_MANAGE,
@@ -84,7 +87,7 @@ async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             SELF_VIEW,
@@ -126,14 +129,14 @@ async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let users = services.get::<UserService>("core/user.accounts")?;
     users
-        .link_person(
+        .link_person(db,
             &admin,
             STAFF,
             PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         STAFF,
@@ -150,12 +153,12 @@ async fn run(url: &str) -> Result<()> {
     // Rules: the defaults, the refusals, then the company's own values.
     attendance_step(
         &format!("manager reads company {COMPANY}'s attendance rules"),
-        attendance.rules(&manager, COMPANY).await,
+        attendance.rules(db, &manager, COMPANY).await,
     );
     attendance_step(
         "viewer (without the grant) sets the time zone",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &viewer,
                 COMPANY,
                 &RuleChanges {
@@ -168,7 +171,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager sets a time zone the database does not know",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -181,7 +184,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager sets a 25-hour shift length and a 0-day window",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -195,7 +198,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager sets Asia/Kuala_Lumpur, employee clocking on, 12-hour shifts, a 14-day window",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -211,7 +214,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         &format!("manager sets company {OTHER_TENANT_COMPANY}'s rules"),
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 OTHER_TENANT_COMPANY,
                 &RuleChanges {
@@ -226,7 +229,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds shift DAY 09:00-18:00 with a 60-minute break",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -242,7 +245,7 @@ async fn run(url: &str) -> Result<()> {
     let night = attendance_step(
         "manager adds shift NIGHT 22:00-06:00 with a 30-minute break (crosses midnight)",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -266,7 +269,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds shift DAY again",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -282,7 +285,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds a shift ending when it starts, with a code starting with a dot",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -298,7 +301,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds a 2-hour shift with a 3-hour break",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -314,7 +317,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "viewer adds a shift",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &viewer,
                 COMPANY,
                 &NewShiftTemplate {
@@ -331,32 +334,32 @@ async fn run(url: &str) -> Result<()> {
         attendance_step(
             "manager retires NIGHT",
             attendance
-                .set_shift_template_status(&manager, COMPANY, night.id, "retired")
+                .set_shift_template_status(db, &manager, COMPANY, night.id, "retired")
                 .await,
         );
         attendance_step(
             "manager deletes NIGHT",
             attendance
-                .set_shift_template_status(&manager, COMPANY, night.id, "deleted")
+                .set_shift_template_status(db, &manager, COMPANY, night.id, "deleted")
                 .await,
         );
         attendance_step(
             &format!("manager retires NIGHT in company {OTHER_COMPANY}"),
             attendance
-                .set_shift_template_status(&manager, OTHER_COMPANY, night.id, "retired")
+                .set_shift_template_status(db, &manager, OTHER_COMPANY, night.id, "retired")
                 .await,
         );
     }
     attendance_step(
         "manager lists the shift templates",
-        attendance.list_shift_templates(&manager, COMPANY).await,
+        attendance.list_shift_templates(db, &manager, COMPANY).await,
     );
 
     // Clocking locations: add, refuse, retire.
     let hq = attendance_step(
         "manager adds clocking location HQ (3.139003, 101.686855) radius 200 m",
         attendance
-            .create_clocking_location(
+            .create_clocking_location(db,
                 &manager,
                 COMPANY,
                 &NewClockingLocation {
@@ -372,7 +375,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds a location at latitude 91 with a radius of 0",
         attendance
-            .create_clocking_location(
+            .create_clocking_location(db,
                 &manager,
                 COMPANY,
                 &NewClockingLocation {
@@ -388,7 +391,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager adds HQ again",
         attendance
-            .create_clocking_location(
+            .create_clocking_location(db,
                 &manager,
                 COMPANY,
                 &NewClockingLocation {
@@ -409,7 +412,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in at 2026-10-21T01:00:00Z (09:00 local), key k1",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -420,7 +423,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device replays k1 with the same facts",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -431,7 +434,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device replays k1 as a clock-out",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -442,7 +445,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff out at 2026-10-21T10:00:00Z (18:00 local), key k2",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -453,7 +456,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in at 2026-10-22T14:00:00Z (22:00 local), key k3",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -464,7 +467,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff out at 2026-10-22T22:00:00Z (06:00 local next day), key k4",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -475,7 +478,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in at 2026-10-24T00:00:00Z (08:00 local), key k5",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -486,7 +489,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff out 13 hours later at 2026-10-24T13:00:00Z (21:00 local), key k6",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -497,7 +500,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff out with no clock-in at 2026-10-25T05:00:00Z, key k7",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -508,7 +511,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in with a 161-byte key",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -519,7 +522,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in with a latitude and no longitude",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -533,7 +536,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         &format!("device clocks employee #{manager_employee} in company {OTHER_COMPANY}"),
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 OTHER_COMPANY,
                 manager_employee,
@@ -546,7 +549,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager requires a clocking location",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -559,7 +562,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in without coordinates while a location is required",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -570,7 +573,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in from (1.35, 103.82), outside every location",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -585,7 +588,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff in from (3.1391, 101.6869), 60 m from HQ",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -601,14 +604,14 @@ async fn run(url: &str) -> Result<()> {
         attendance_step(
             "manager retires HQ",
             attendance
-                .set_clocking_location_status(&manager, COMPANY, hq.id, "retired")
+                .set_clocking_location_status(db, &manager, COMPANY, hq.id, "retired")
                 .await,
         );
     }
     attendance_step(
         "device clocks staff out from the same point once HQ is retired",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -623,7 +626,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "manager stops requiring a clocking location",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -636,7 +639,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks staff out from the same point, no location required",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 staff_employee,
@@ -650,7 +653,7 @@ async fn run(url: &str) -> Result<()> {
     );
     attendance_step(
         "manager lists the clocking locations",
-        attendance.list_clocking_locations(&manager, COMPANY).await,
+        attendance.list_clocking_locations(db, &manager, COMPANY).await,
     );
 
     // An open shift older than the maximum shift length reads as an
@@ -661,7 +664,7 @@ async fn run(url: &str) -> Result<()> {
     attendance_step(
         "device clocks the manager in 13 hours ago, key m1",
         attendance
-            .record_clock(
+            .record_clock(db,
                 &manager,
                 COMPANY,
                 manager_employee,
@@ -672,7 +675,7 @@ async fn run(url: &str) -> Result<()> {
     if let Some(days) = attendance_step(
         &format!("manager lists employee #{manager_employee}'s days"),
         attendance
-            .list_days(&manager, COMPANY, manager_employee)
+            .list_days(db, &manager, COMPANY, manager_employee)
             .await,
     ) {
         print_days("the manager's days", &days);
@@ -682,35 +685,35 @@ async fn run(url: &str) -> Result<()> {
     if let Some(days) = attendance_step(
         &format!("manager lists employee #{staff_employee}'s days"),
         attendance
-            .list_days(&manager, COMPANY, staff_employee)
+            .list_days(db, &manager, COMPANY, staff_employee)
             .await,
     ) {
         print_days("Sam Staff's days (newest first)", &days);
     }
     if let Some(days) = attendance_step(
         "staff@example.test (linked to Sam Staff) reads their own days",
-        attendance.self_days(&staff, COMPANY).await,
+        attendance.self_days(db, &staff, COMPANY).await,
     ) {
         print_days("own days", &days);
     }
     attendance_step(
         "viewer (no self view grant) reads their own days",
-        attendance.self_days(&viewer, COMPANY).await,
+        attendance.self_days(db, &viewer, COMPANY).await,
     );
     attendance_step(
         "admin (every grant, no affiliation) reads their own days",
-        attendance.self_days(&admin, COMPANY).await,
+        attendance.self_days(db, &admin, COMPANY).await,
     );
     attendance_step(
         &format!("staff reads their own days in company {OTHER_COMPANY}"),
-        attendance.self_days(&staff, OTHER_COMPANY).await,
+        attendance.self_days(db, &staff, OTHER_COMPANY).await,
     );
     attendance_step(
         "manager (an employee, no self view grant) reads their own days",
-        attendance.self_days(&manager, COMPANY).await,
+        attendance.self_days(db, &manager, COMPANY).await,
     );
 
-    attendance_locks::run(&db, &services, &admin, &manager, &staff, staff_employee).await?;
+    attendance_locks::run(&pool, db, &services, &admin, &manager, &staff, staff_employee).await?;
 
     // PostgreSQL itself refuses what the facade never attempts.
     for (step, sql) in [

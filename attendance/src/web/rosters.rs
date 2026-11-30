@@ -2,7 +2,7 @@
 use super::{refusal, render, row, submit, text, Core, Flash, Table};
 use crate::{AttendanceError, Roster, RosterValue, ROSTER_MANAGE};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -86,8 +86,8 @@ impl Rosters {
     fn from(&self) -> Option<Date> {
         self.list.filters.get("from").and_then(|s| s.parse().ok())
     }
-    pub(super) async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        let client = self.core.db.get().await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -117,7 +117,7 @@ impl Rosters {
         self.roster = None;
         if let Some(company) = &self.company {
             let result = async {
-                let rules = self.core.attendance.rules(scope, company.id).await?;
+                let rules = self.core.attendance.rules(db, scope, company.id).await?;
                 let timezone =
                     jiff::tz::TimeZone::get(&rules.timezone).unwrap_or(jiff::tz::TimeZone::UTC);
                 let from = self
@@ -126,7 +126,7 @@ impl Rosters {
                 let roster = self
                     .core
                     .attendance
-                    .roster(scope, company.id, from, 7, Some(&self.list.search))
+                    .roster(db, scope, company.id, from, 7, Some(&self.list.search))
                     .await?;
                 Ok::<_, AttendanceError>((from, roster))
             }
@@ -165,13 +165,13 @@ impl Rosters {
         }
         Ok(())
     }
-    async fn authorized(&mut self, scope: &Scope) -> Result<Option<i64>> {
+    async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.company_id() else {
             self.flash.error(NO_PERMISSION);
             self.pending = None;
             return Ok(None);
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         match authorization::authorize_company(&**client, scope, company, ROSTER_MANAGE).await {
             Ok(c) if !c.archived => Ok(Some(company)),
             Ok(_) => {
@@ -187,13 +187,18 @@ impl Rosters {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type").as_str() {
             "clear-flash" => self.flash.clear(payload),
             "roster_grid" => self.table.event(payload)?,
             "dismiss_publish" => self.pending = None,
             "select_company" => {
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
                 if let Some(company) = self.companies.iter().find(|c| Some(c.id) == chosen) {
                     self.list
@@ -223,7 +228,7 @@ impl Rosters {
                 return Ok(true);
             }
             "plan" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 let employee =
@@ -248,7 +253,7 @@ impl Rosters {
                         match self
                             .core
                             .attendance
-                            .plan_roster_entry(scope, company, employee, day, value)
+                            .plan_roster_entry(db, scope, company, employee, day, value)
                             .await
                         {
                             Ok(_) => {}
@@ -272,10 +277,10 @@ impl Rosters {
                 return Ok(true);
             }
             "publish" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 if self.roster.as_ref().is_some_and(|r| r.pending > 0) {
                     if let Some(from) = self.from() {
                         self.pending = Some(Publication { company, from });
@@ -284,7 +289,7 @@ impl Rosters {
                 return Ok(true);
             }
             "confirm_publish" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 if let Some(pending) = self.pending.take() {
@@ -296,7 +301,7 @@ impl Rosters {
                         match self
                             .core
                             .attendance
-                            .publish_roster(scope, company, pending.from, to)
+                            .publish_roster(db, scope, company, pending.from, to)
                             .await
                         {
                             Ok(count) => self.flash.success(&format!(
@@ -552,7 +557,7 @@ impl LiveState<Scope, Error> for Rosters {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.pending = None;
@@ -560,7 +565,7 @@ impl LiveState<Scope, Error> for Rosters {
                 }
                 LiveInput::Refresh => true,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 rows: self.roster.as_ref().map_or(0, |r| r.employees.len()),

@@ -1,5 +1,6 @@
 //! Bilimbi `Leave.CarryForwardWorker`, as the enqueuing operator.
 use crate::{Leave, LeaveError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use serde_json::{json, Value};
@@ -26,7 +27,12 @@ pub(super) fn validate(args: Value) -> Result<Value> {
     Ok(json!({"company_id":company,"from_year":year}))
 }
 impl Handler for CarryForwardWorker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(scope) = execution.scope() else {
                 return Outcome::Cancel("not_authorized");
@@ -45,7 +51,7 @@ impl Handler for CarryForwardWorker {
             };
             match self
                 .0
-                .carry_forward_run(scope, company, year, Some(execution))
+                .carry_forward_run(db, scope, company, year, Some(execution))
                 .await
             {
                 Ok(_) => Outcome::Completed,

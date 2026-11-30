@@ -1,7 +1,8 @@
 //! PV1: run after the default People walkthrough on a disposable database.
 //! Uses mounted pages, current grants and PostgreSQL guards, never product seeds.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -23,8 +24,11 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
-    let mut client = db.get().await?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let mut client = bilibi_walkthrough_fixture::checking().await?;
     prove(
         client
             .query_opt(
@@ -37,7 +41,14 @@ async fn main() -> Result<()> {
     )?;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -147,6 +158,7 @@ async fn main() -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -159,6 +171,7 @@ async fn main() -> Result<()> {
     for (_, _, key, _) in cases {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -170,7 +183,7 @@ async fn main() -> Result<()> {
     }
     if std::env::args().nth(1).as_deref() == Some("queued-grant") {
         drop(client);
-        return revoke_queued_settings(&db, &services, &admin, &manager).await;
+        return revoke_queued_settings(&pool, db, &services, &admin, &manager).await;
     }
     let query = HashMap::from([("company_id".into(), "1".into())]);
     let mut path = query.clone();
@@ -180,6 +193,7 @@ async fn main() -> Result<()> {
         let mut state = pages
             .0
             .mount(PageRequest {
+                db,
                 operation,
                 scope: Some(&manager),
                 path: &path,
@@ -191,6 +205,7 @@ async fn main() -> Result<()> {
             .ok_or(Error::Internal)?;
         let initial = state
             .update(LiveRequest {
+                db,
                 scope: &manager,
                 credential: "PV1 proof",
                 input: LiveInput::Refresh,
@@ -204,6 +219,7 @@ async fn main() -> Result<()> {
             let open = json!({"type":"open_add"});
             let body = state
                 .update(LiveRequest {
+                    db,
                     scope: &manager,
                     credential: "PV1 proof",
                     input: LiveInput::Event(&open),
@@ -216,6 +232,7 @@ async fn main() -> Result<()> {
         }
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 capability,
@@ -224,6 +241,7 @@ async fn main() -> Result<()> {
             .await?;
         let outcome = state
             .update(LiveRequest {
+                db,
                 scope: &manager,
                 credential: "PV1 proof",
                 input: LiveInput::Event(payload),
@@ -232,6 +250,7 @@ async fn main() -> Result<()> {
         // Restore even when a proof fails, leaving the browser records usable.
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 capability,
@@ -266,6 +285,7 @@ async fn main() -> Result<()> {
         )?;
         let body = state
             .update(LiveRequest {
+                db,
                 scope: &manager,
                 credential: "PV1 proof",
                 input: LiveInput::Refresh,
@@ -319,15 +339,15 @@ async fn main() -> Result<()> {
         "overlapping leave slots refuse on the employee half-day index",
     )?;
     drop(client);
-    revoke_queued_settings(&db, &services, &admin, &manager).await?;
-    queued_owner_writes(&db, &services, &admin, &manager).await?;
-    archive_queued_write(&db, &services, &admin).await?;
+    revoke_queued_settings(&pool, db, &services, &admin, &manager).await?;
+    queued_owner_writes(&pool, db, &services, &admin, &manager).await?;
+    archive_queued_write(&pool, db, &services, &admin).await?;
     println!("PV1 sweep A complete; use the same database for Chrome captures.");
     Ok(())
 }
 
-async fn wait_for_blocked(db: &bilibi_database::Db, count: i64) -> Result<()> {
-    let client = db.get().await?;
+async fn wait_for_blocked(count: i64) -> Result<()> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
             let waiting: i64 = client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0", &[]).await?.get(0);
@@ -340,7 +360,8 @@ async fn wait_for_blocked(db: &bilibi_database::Db, count: i64) -> Result<()> {
 }
 
 async fn revoke_queued_settings(
-    db: &bilibi_database::Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -355,7 +376,7 @@ async fn revoke_queued_settings(
         .ok_or(Error::Internal)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
             &mut client,
@@ -376,12 +397,13 @@ async fn revoke_queued_settings(
         .await?;
     let writer = workforce.clone();
     let scope = manager.clone();
+    let mut work = pool.open();
     let write = tokio::spawn(async move {
         writer
-            .put_working_statuses(&scope, 1, &["terminated".into()])
+            .put_working_statuses(&mut work, &scope, 1, &["terminated".into()])
             .await
     });
-    if let Err(error) = wait_for_blocked(db, 1).await {
+    if let Err(error) = wait_for_blocked(1).await {
         write.abort();
         tx.rollback().await?;
         return Err(error);
@@ -391,6 +413,7 @@ async fn revoke_queued_settings(
     // Restore before reporting a missing guard so Chrome still has its setup.
     grants
         .set_direct(
+            db,
             admin,
             1,
             SETTINGS_MANAGE,
@@ -400,7 +423,7 @@ async fn revoke_queued_settings(
         )
         .await?;
     workforce
-        .put_working_statuses(admin, 1, &previous)
+        .put_working_statuses(db, admin, 1, &previous)
         .await
         .map_err(|_| Error::Internal)?;
     println!("PV1 queued settings outcome: {outcome:?}");
@@ -411,13 +434,14 @@ async fn revoke_queued_settings(
 }
 
 async fn archive_queued_write(
-    db: &bilibi_database::Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
 ) -> Result<()> {
     // Company 062 belongs to the Platform's disposable fixture. Hold only a
     // read lock here; Core owns the actual archive and its audit mutation.
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let row = tx
         .query_one(
@@ -431,12 +455,18 @@ async fn archive_queued_write(
     )?;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let archive_scope = admin.clone();
+    let mut archive_work = pool.open();
     let archive = tokio::spawn(async move {
         companies
-            .archive_company(&archive_scope, 62, Some("PV1 queued-write proof"))
+            .archive_company(
+                &mut archive_work,
+                &archive_scope,
+                62,
+                Some("PV1 queued-write proof"),
+            )
             .await
     });
-    if let Err(error) = wait_for_blocked(db, 1).await {
+    if let Err(error) = wait_for_blocked(1).await {
         archive.abort();
         tx.rollback().await?;
         return Err(error);
@@ -445,12 +475,13 @@ async fn archive_queued_write(
     let workforce =
         services.get::<bilibi_people_workforce::Workforce>(bilibi_people_workforce::SERVICE)?;
     let write_scope = admin.clone();
+    let mut work = pool.open();
     let write = tokio::spawn(async move {
         workforce
-            .put_working_statuses(&write_scope, 62, &["active".into()])
+            .put_working_statuses(&mut work, &write_scope, 62, &["active".into()])
             .await
     });
-    if let Err(error) = wait_for_blocked(db, 2).await {
+    if let Err(error) = wait_for_blocked(2).await {
         archive.abort();
         write.abort();
         tx.rollback().await?;
@@ -472,16 +503,18 @@ async fn archive_queued_write(
     )
 }
 
-async fn queued_refusal(
-    db: &bilibi_database::Db,
+async fn queued_refusal<F: std::future::Future<Output = bool> + Send + 'static>(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     capability: &'static str,
-    write: impl std::future::Future<Output = bool> + Send + 'static,
+    write: impl FnOnce(bilibi_database::Db) -> F,
 ) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
         .set_direct(
+            db,
             admin,
             1,
             capability,
@@ -491,7 +524,7 @@ async fn queued_refusal(
         )
         .await?;
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut client = db.get().await?;
+    let mut client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
             &mut client,
@@ -510,8 +543,8 @@ async fn queued_refusal(
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let task = tokio::spawn(write);
-    if let Err(error) = wait_for_blocked(db, 1).await {
+    let task = tokio::spawn(write(pool.open()));
+    if let Err(error) = wait_for_blocked(1).await {
         task.abort();
         tx.rollback().await?;
         return Err(error);
@@ -520,6 +553,7 @@ async fn queued_refusal(
     let refused = task.await.map_err(|_| Error::Internal)?;
     grants
         .set_direct(
+            db,
             admin,
             1,
             capability,
@@ -535,7 +569,8 @@ async fn queued_refusal(
 }
 
 async fn queued_owner_writes(
-    db: &bilibi_database::Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -545,14 +580,16 @@ async fn queued_owner_writes(
     )?;
     let scope = manager.clone();
     queued_refusal(
+        pool,
         db,
         services,
         admin,
         bilibi_people_reference_data::MANAGE,
-        async move {
+        |mut work| async move {
             matches!(
                 references
                     .create_entry(
+                        &mut work,
                         &scope,
                         1,
                         &bilibi_people_reference_data::NewEntry {
@@ -571,14 +608,16 @@ async fn queued_owner_writes(
     let leave = services.get::<bilibi_people_leave::Leave>(bilibi_people_leave::SERVICE)?;
     let scope = manager.clone();
     queued_refusal(
+        pool,
         db,
         services,
         admin,
         bilibi_people_leave::POLICIES_MANAGE,
-        async move {
+        |mut work| async move {
             matches!(
                 leave
                     .create_type(
+                        &mut work,
                         &scope,
                         1,
                         &bilibi_people_leave::NewLeaveType::new(
@@ -597,19 +636,22 @@ async fn queued_owner_writes(
         bilibi_people_employee_workspace::SERVICE,
     )?;
     let profile = workspace
-        .work_profile_record(admin, 1, 1)
+        .work_profile_record(db, admin, 1, 1)
         .await
         .map_err(|_| Error::Internal)?
         .value;
     let scope = manager.clone();
     queued_refusal(
+        pool,
         db,
         services,
         admin,
         bilibi_people_employee_workspace::MANAGE,
-        async move {
+        |mut work| async move {
             matches!(
-                workspace.put_work_profile(&scope, 1, 1, &profile).await,
+                workspace
+                    .put_work_profile(&mut work, &scope, 1, 1, &profile)
+                    .await,
                 Err(bilibi_people_employee_workspace::WorkspaceError::Workforce(
                     bilibi_people_workforce::WorkforceError::Unauthorized
                 ))

@@ -126,14 +126,20 @@ impl WriteHandler for RecordClock {
 
     fn preview<'a>(
         &'a self,
-        _client: &'a dyn OperationClient,
+        client: &'a dyn OperationClient,
         scope: &'a Scope,
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
             let (company_id, employee_id, clock) = input(value)?;
             attendance()?
-                .preview_clock_for_agent(scope, company_id, employee_id, &clock)
+                .preview_clock_for_agent(
+                    client.sql_client().await?,
+                    scope,
+                    company_id,
+                    employee_id,
+                    &clock,
+                )
                 .await
                 .map(Output::from)
                 .map_err(map_error)

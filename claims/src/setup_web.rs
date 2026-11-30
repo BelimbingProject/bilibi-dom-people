@@ -5,7 +5,7 @@ use crate::{
     NewAssignment, NewCategory, NewClaimType, NewPolicy, Policy, MANAGE,
 };
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary, WorkforceError};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -96,7 +96,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = Setup::new(self.0.clone(), request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -214,8 +214,8 @@ impl Setup {
         }
         flash
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.claims.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -241,19 +241,18 @@ impl Setup {
         self.company = company;
         self.instance =
             Some(bilibi_system::Instance::resolve(&self.claims.settings, &**client).await?);
-        drop(client);
         self.clear_records();
         if let Some(company) = company {
             self.list
                 .filters
                 .insert("company_id".into(), company.to_string());
             let loaded = async {
-                self.currencies = self.claims.currencies(scope, company).await?;
-                self.categories = self.claims.categories(scope, company).await?;
-                self.types = self.claims.claim_types(scope, company).await?;
-                self.assignments = self.claims.assignments(scope, company).await?;
-                self.policies = self.claims.policies(scope, company).await?;
-                self.employees = self.claims.assignable_employees(scope, company).await?;
+                self.currencies = self.claims.currencies(db, scope, company).await?;
+                self.categories = self.claims.categories(db, scope, company).await?;
+                self.types = self.claims.claim_types(db, scope, company).await?;
+                self.assignments = self.claims.assignments(db, scope, company).await?;
+                self.policies = self.claims.policies(db, scope, company).await?;
+                self.employees = self.claims.assignable_employees(db, scope, company).await?;
                 Ok::<_, ClaimsError>(())
             }
             .await;
@@ -266,10 +265,10 @@ impl Setup {
         }
         Ok(())
     }
-    async fn permitted(&mut self, scope: &Scope) -> Result<bool> {
+    async fn permitted(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let company = self.pending.as_ref().map(|p| p.company).or(self.company);
         let allowed = if let Some(company) = company {
-            let client = self.claims.db.get().await?;
+            let client = db.get().await?;
             match authorization::authorize(&**client, scope, company, MANAGE).await {
                 Ok(_) => true,
                 Err(WorkforceError::Failed(e)) => return Err(e),
@@ -302,7 +301,12 @@ impl Setup {
         };
         self.message(StatusKind::Error, message);
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let event = text(payload, "type");
         if event == "clear-flash" {
             if self
@@ -353,11 +357,11 @@ impl Setup {
             return Err(Error::Invalid);
         }
         // Every write-shaped intent rechecks now, before reading any posted values.
-        if !self.permitted(scope).await? {
+        if !self.permitted(db, scope).await? {
             return Ok(());
         }
         if event == "confirm_end" {
-            return self.confirm(scope).await;
+            return self.confirm(db, scope).await;
         }
         let Some(company) = self.company else {
             return Ok(());
@@ -374,13 +378,14 @@ impl Setup {
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
                 self.claims
-                    .put_currencies(scope, company, &codes)
+                    .put_currencies(db, scope, company, &codes)
                     .await
                     .map(|_| ())
             }
             "create_category" => self
                 .claims
                 .create_category(
+                    db,
                     scope,
                     company,
                     &NewCategory {
@@ -396,7 +401,7 @@ impl Setup {
                 match category {
                     Some(c) => self
                         .claims
-                        .set_category_active(scope, company, c.id, !c.active)
+                        .set_category_active(db, scope, company, c.id, !c.active)
                         .await
                         .map(|_| ()),
                     None => Err(ClaimsError::NotFound),
@@ -405,6 +410,7 @@ impl Setup {
             "create_claim_type" => self
                 .claims
                 .create_claim_type(
+                    db,
                     scope,
                     company,
                     &NewClaimType {
@@ -424,7 +430,7 @@ impl Setup {
                 match claim_type {
                     Some(t) => self
                         .claims
-                        .set_claim_type_active(scope, company, t.id, !t.active)
+                        .set_claim_type_active(db, scope, company, t.id, !t.active)
                         .await
                         .map(|_| ()),
                     None => Err(ClaimsError::NotFound),
@@ -433,7 +439,7 @@ impl Setup {
             "create_assignment" => match parse_assignment(payload) {
                 Ok(new) => self
                     .claims
-                    .create_assignment(scope, company, &new)
+                    .create_assignment(db, scope, company, &new)
                     .await
                     .map(|_| ()),
                 Err(e) => Err(e),
@@ -448,6 +454,7 @@ impl Setup {
                     (Ok(types), Ok(employees)) => self
                         .claims
                         .set_assignment_members(
+                            db,
                             scope,
                             company,
                             id(payload, "assignment_id").unwrap_or(0),
@@ -462,7 +469,7 @@ impl Setup {
             "create_policy" => match parse_policy(payload) {
                 Ok(new) => self
                     .claims
-                    .create_policy(scope, company, &new)
+                    .create_policy(db, scope, company, &new)
                     .await
                     .map(|_| ()),
                 Err(e) => Err(e),
@@ -527,19 +534,19 @@ impl Setup {
         }
         Ok(())
     }
-    async fn confirm(&mut self, scope: &Scope) -> Result<()> {
+    async fn confirm(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
         let result = match pending.kind {
             EndKind::Policy => self
                 .claims
-                .end_policy(scope, pending.company, pending.id, pending.date)
+                .end_policy(db, scope, pending.company, pending.id, pending.date)
                 .await
                 .map(|_| ()),
             EndKind::Assignment => self
                 .claims
-                .end_assignment(scope, pending.company, pending.id, pending.date)
+                .end_assignment(db, scope, pending.company, pending.id, pending.date)
                 .await
                 .map(|_| ()),
         };
@@ -1083,11 +1090,11 @@ impl LiveState<Scope, Error> for Setup {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                 }
                 LiveInput::Event(payload) => {
-                    self.load(request.scope).await?;
-                    self.event(request.scope, payload).await?;
+                    self.load(request.db, request.scope).await?;
+                    self.event(request.db, request.scope, payload).await?;
                 }
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

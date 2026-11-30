@@ -3,7 +3,7 @@
 use crate::*;
 use askama::Template;
 use bilibi_artifacts::PurgeHold;
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -112,7 +112,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = Records::new(self.0.clone(), Task::parse(req.operation)?, req.query)?;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -123,7 +125,9 @@ impl Page<Scope, Error> for Pages {
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
             let mut state = Records::new(self.0.clone(), Task::parse(req.operation)?, req.query)?;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
         })
     }
@@ -285,7 +289,7 @@ impl Records {
             uploads.clear("evidence");
         }
     }
-    async fn load(&mut self, scope: &Scope) -> DbResult<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> DbResult<()> {
         self.error.clear();
         self.warning.clear();
         self.flags.clear();
@@ -296,7 +300,7 @@ impl Records {
         self.attendance_employees.clear();
         self.passport_employees.clear();
         self.passport = None;
-        let client = self.training.db.get().await?;
+        let client = db.get().await?;
         self.companies = authorization::company_choices(
             &**client,
             scope,
@@ -338,7 +342,7 @@ impl Records {
             LEARNING_VIEW,
         ] {
             self.flags
-                .insert(cap, self.training.allowed(scope, company, cap).await);
+                .insert(cap, self.training.allowed(db, scope, company, cap).await);
         }
         self.clock = Some(
             bilibi_datetime::DisplayPolicy::new(self.training.settings.clone())
@@ -368,7 +372,7 @@ impl Records {
         drop(client);
         if self.task == Task::Records {
             if self.can(RECORDS_VIEW) {
-                match self.training.sessions(scope, company).await {
+                match self.training.sessions(db, scope, company).await {
                     Ok(rows) => self.sessions = rows,
                     Err(e) => self.error = e.to_string(),
                 }
@@ -387,12 +391,16 @@ impl Records {
                     self.list
                         .filters
                         .insert("session_id".into(), session.to_string());
-                    match self.training.history(scope, company, session).await {
+                    match self.training.history(db, scope, company, session).await {
                         Ok(rows) => self.history = rows,
                         Err(e) => self.error = e.to_string(),
                     }
                     if self.can(RECORDS_MANAGE) {
-                        match self.training.participation_employees(scope, company).await {
+                        match self
+                            .training
+                            .participation_employees(db, scope, company)
+                            .await
+                        {
                             Ok(rows) => self.attendance_employees = rows,
                             Err(e) => self.error = e.to_string(),
                         }
@@ -402,7 +410,7 @@ impl Records {
                     .selected_fact
                     .filter(|id| self.history.iter().any(|f| f.id == *id))
                 {
-                    match self.training.evidence(scope, company, fact).await {
+                    match self.training.evidence(db, scope, company, fact).await {
                         Ok(rows) => self.evidence = rows,
                         Err(e) => self.error = e.to_string(),
                     }
@@ -417,7 +425,7 @@ impl Records {
                 self.selected_fact = None;
             }
             if self.can(RETENTION_MANAGE) {
-                match self.training.purge_holds(scope, company).await {
+                match self.training.purge_holds(db, scope, company).await {
                     Ok(rows) => self.holds = rows,
                     Err(e) => self.error = e.to_string(),
                 }
@@ -427,7 +435,7 @@ impl Records {
         } else {
             match self
                 .training
-                .passport_employees(scope, company, self.task.audience())
+                .passport_employees(db, scope, company, self.task.audience())
                 .await
             {
                 Ok(directory) => {
@@ -459,6 +467,7 @@ impl Records {
                 match self
                     .training
                     .passport(
+                        db,
                         scope,
                         company,
                         self.task.audience(),
@@ -505,7 +514,12 @@ impl Records {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> DbResult<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> DbResult<()> {
         let event = posted(payload, "type");
         if let Some(table) = event.strip_prefix("grid-") {
             if let Some(columns) = self.columns.get_mut(table) {
@@ -586,9 +600,9 @@ impl Records {
         };
         if !self
             .training
-            .allowed(scope, company, self.task.capability())
+            .allowed(db, scope, company, self.task.capability())
             .await
-            || !self.training.allowed(scope, company, required).await
+            || !self.training.allowed(db, scope, company, required).await
         {
             self.pending = None;
             self.fail(if event == "generate" {
@@ -599,7 +613,10 @@ impl Records {
             return Ok(());
         }
         if matches!(event.as_str(), "record" | "upload")
-            && !self.training.allowed(scope, company, RECORDS_VIEW).await
+            && !self
+                .training
+                .allowed(db, scope, company, RECORDS_VIEW)
+                .await
         {
             self.fail(NO_WRITE);
             return Ok(());
@@ -624,6 +641,7 @@ impl Records {
                     let result = self
                         .training
                         .record(
+                            db,
                             scope,
                             company,
                             &NewAttendance {
@@ -655,7 +673,7 @@ impl Records {
                     if let [file] = files.as_slice() {
                         let result = self
                             .training
-                            .attach(scope, company, fact, &file.bytes)
+                            .attach(db, scope, company, fact, &file.bytes)
                             .await;
                         self.finish(result, "Evidence added.");
                     } else {
@@ -685,10 +703,10 @@ impl Records {
             "confirm_retention" => {
                 if let Some(pending) = self.pending.take().filter(|p| p.company == company) {
                     if let Some(id) = pending.artifact {
-                        let result = self.training.retry_purge(scope, company, &id).await;
+                        let result = self.training.retry_purge(db, scope, company, &id).await;
                         self.finish(result, "Document purged.");
                     } else {
-                        match self.training.purge(scope, company).await {
+                        match self.training.purge(db, scope, company).await {
                             Ok(result) if !result.failed.is_empty() => self.fail("Some documents could not be purged. Check retention holds and retry."),
                             result => { self.finish(result, "Retention run complete."); },
                         }
@@ -703,7 +721,7 @@ impl Records {
                 }) {
                     match self
                         .training
-                        .generate_passport(scope, company, self.task.audience(), employee)
+                        .generate_passport(db, scope, company, self.task.audience(), employee)
                         .await
                     {
                         Ok(document) => {
@@ -1263,16 +1281,16 @@ impl LiveState<Scope, Error> for Records {
     }
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             match req.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.clear_selection();
                 }
-                LiveInput::Event(payload) => self.event(req.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

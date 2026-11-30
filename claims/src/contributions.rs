@@ -6,7 +6,7 @@
 //! are the workflow and configuration menu leaves.
 use crate::{Claims, MAX_CURRENCIES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -81,7 +81,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Claims {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     events: services.get(bilibi_events::SERVICE)?,
@@ -97,8 +96,7 @@ inventory::submit! {
             )))),
         }, Service {
             id: crate::operations_web::SERVICE,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::operations_web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?,
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::operations_web::Pages::new( services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }],
     }

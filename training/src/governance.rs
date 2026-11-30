@@ -1,6 +1,7 @@
 //! Mirrors Bilimbi `Training.Governance`: requests, team plans and budgets.
 //! Public operations live on Training; validation and persistence stay private.
 use crate::{governance_store as store, governance_store::Table, *};
+use bilibi_database::Db;
 use bilibi_database::MutationTransaction;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -139,8 +140,13 @@ fn step(status: &str, action: &str) -> Result<(&'static str, &'static str, &'sta
 
 impl Training {
     /// Enabled currencies, in operator order (`budgets.view`); empty by default.
-    pub async fn learning_currencies(&self, scope: &Scope, company: i64) -> Result<Vec<String>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn learning_currencies(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<String>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_VIEW)
             .await?;
         self.governance_currencies(&**client, scope, company).await
@@ -148,11 +154,12 @@ impl Training {
     /// Replaces the allowed codes (`budgets.manage`); duplicate codes collapse.
     pub async fn put_learning_currencies(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         codes: &[String],
     ) -> Result<Vec<String>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_MANAGE)
             .await?;
         if !codes.iter().all(|c| currency_shaped(c)) {
@@ -167,7 +174,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.put_learning_currencies"),
             )
             .await?;
@@ -223,31 +230,35 @@ impl Training {
     /// Creates an immutable effective budget (`budgets.manage`).
     pub async fn create_budget_policy(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &NewBudgetPolicy,
     ) -> Result<BudgetPolicy> {
-        self.put_budget_policy(scope, company, None, input).await
+        self.put_budget_policy(db, scope, company, None, input)
+            .await
     }
     /// Corrects the active policy without rewriting it. Its currency is retained.
     pub async fn supersede_budget_policy(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &NewBudgetPolicy,
     ) -> Result<BudgetPolicy> {
-        self.put_budget_policy(scope, company, Some(id), input)
+        self.put_budget_policy(db, scope, company, Some(id), input)
             .await
     }
     async fn put_budget_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         prior_id: Option<i64>,
         input: &NewBudgetPolicy,
     ) -> Result<BudgetPolicy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_MANAGE)
             .await?;
         let mut data = values(input)?;
@@ -258,7 +269,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.put_budget_policy"),
             )
             .await?;
@@ -316,10 +327,11 @@ impl Training {
     /// All policy versions, with successor, committed and remaining amounts.
     pub async fn learning_budgets(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<LearningBudget>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_VIEW)
             .await?;
         // One SQL snapshot keeps amount and totals consistent with concurrent approvals.
@@ -329,17 +341,18 @@ impl Training {
     /// Creates the current signed-in employee's draft and its permanent create decision.
     pub async fn create_learning_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &NewLearningRequest,
     ) -> Result<LearningRequest> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, REQUESTS_SUBMIT)
             .await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.create_learning_request"),
             )
             .await?;
@@ -397,11 +410,12 @@ impl Training {
     /// Own drafts and decisions; submitted direct-report requests; or HR's submitted register.
     pub async fn learning_requests(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         audience: LearningAudience,
     ) -> Result<Vec<LearningRequest>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, request_cap(audience))
             .await?;
         let ids = self
@@ -412,30 +426,44 @@ impl Training {
     /// Reads one request through the same audience boundary as the list.
     pub async fn learning_request(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         id: i64,
         audience: LearningAudience,
     ) -> Result<LearningRequest> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.authorize(&**client, scope, company, request_cap(audience))
+        let client = db.get().await.map_err(Error::from)?;
+        self.learning_request_on(&**client, scope, company, id, audience)
+            .await
+    }
+
+    pub(super) async fn learning_request_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        audience: LearningAudience,
+    ) -> Result<LearningRequest> {
+        self.authorize(client, scope, company, request_cap(audience))
             .await?;
         let ids = self
-            .learning_audience(&**client, scope, company, audience)
+            .learning_audience(client, scope, company, audience)
             .await?;
-        let mut rows:Vec<LearningRequest>=store::list(&**client,scope,company,Table::Request,"AND r.id=$3 AND ($4::bigint[] IS NULL OR r.employee_id=ANY($4)) AND ($5 OR EXISTS(SELECT 1 FROM people_training_need_decisions d WHERE d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.request_id=r.id AND d.action='submit'))",&[&id,&ids,&(audience==LearningAudience::SelfService)]).await?;
+        let mut rows:Vec<LearningRequest>=store::list(client,scope,company,Table::Request,"AND r.id=$3 AND ($4::bigint[] IS NULL OR r.employee_id=ANY($4)) AND ($5 OR EXISTS(SELECT 1 FROM people_training_need_decisions d WHERE d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.request_id=r.id AND d.action='submit'))",&[&id,&ids,&(audience==LearningAudience::SelfService)]).await?;
         rows.pop().ok_or(TrainingError::NotFound)
     }
     /// Advances or refuses a request under its current state and budget lock.
     pub async fn decide_learning_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         action: &str,
         explanation: &str,
     ) -> Result<LearningRequest> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut authorized = false;
         for cap in [
             REQUESTS_SUBMIT,
@@ -454,7 +482,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.decide_learning_request"),
             )
             .await?;
@@ -528,35 +556,38 @@ impl Training {
     /// Creates a manager-owned draft with 1–300 immutable items (`plans.submit`).
     pub async fn create_learning_plan(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         input: &NewLearningPlan,
         items: &[NewLearningPlanItem],
     ) -> Result<LearningPlan> {
-        self.put_learning_plan(scope, company, None, input, items)
+        self.put_learning_plan(db, scope, company, None, input, items)
             .await
     }
     /// Creates a draft amendment; approving it supersedes the approved predecessor.
     pub async fn amend_learning_plan(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &NewLearningPlan,
         items: &[NewLearningPlanItem],
     ) -> Result<LearningPlan> {
-        self.put_learning_plan(scope, company, Some(id), input, items)
+        self.put_learning_plan(db, scope, company, Some(id), input, items)
             .await
     }
     async fn put_learning_plan(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         prior_id: Option<i64>,
         input: &NewLearningPlan,
         items: &[NewLearningPlanItem],
     ) -> Result<LearningPlan> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, PLANS_SUBMIT)
             .await?;
         let mut data = values(input)?;
@@ -584,7 +615,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.put_learning_plan"),
             )
             .await?;
@@ -670,12 +701,13 @@ impl Training {
     /// Own plans including drafts, or HR's submitted plans (`plans.view`).
     pub async fn learning_plans(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         audience: LearningAudience,
     ) -> Result<Vec<LearningPlan>> {
         let cap = plan_cap(audience)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, cap).await?;
         let manager = if audience == LearningAudience::Team {
             Some(
@@ -711,6 +743,7 @@ impl Training {
     /// Submit/cancel as the owner, or independently approve/reject a submitted plan.
     pub async fn decide_learning_plan(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -722,7 +755,7 @@ impl Training {
         } else {
             PLANS_APPROVE
         };
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, cap).await?;
         let explanation = reason(explanation)?;
         let (from, to) = match action {
@@ -735,7 +768,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.decide_learning_plan"),
             )
             .await?;
@@ -819,6 +852,7 @@ impl Training {
     /// Decisions for requested IDs filtered by the same audience as the register.
     pub async fn learning_histories(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         kind: LearningKind,
@@ -827,21 +861,21 @@ impl Training {
     ) -> Result<LearningHistories> {
         let visible: Vec<i64> = match kind {
             LearningKind::Request => self
-                .learning_requests(scope, company, audience)
+                .learning_requests(db, scope, company, audience)
                 .await?
                 .iter()
                 .map(|r| r.id)
                 .filter(|id| ids.contains(id))
                 .collect(),
             LearningKind::Plan => self
-                .learning_plans(scope, company, audience)
+                .learning_plans(db, scope, company, audience)
                 .await?
                 .iter()
                 .map(|r| r.id)
                 .filter(|id| ids.contains(id))
                 .collect(),
         };
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let cap = match kind {
             LearningKind::Request => request_cap(audience),
             LearningKind::Plan => plan_cap(audience)?,

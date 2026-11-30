@@ -4,12 +4,13 @@ use crate::{
     store::{self, Kind},
     *,
 };
+use bilibi_database::Db;
 use jiff::civil::Date;
 use serde_json::json;
 impl Payroll {
     /// Full setup in stable id order; requires VIEW on a live company.
-    pub async fn setup(&self, scope: &Scope, company: i64) -> Result<Setup> {
-        let c = self.db.get().await.map_err(Error::from)?;
+    pub async fn setup(&self, db: &Db, scope: &Scope, company: i64) -> Result<Setup> {
+        let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
         let (country, currencies) = self.configuration(&**c, scope, company).await?;
         Ok(Setup {
@@ -25,20 +26,15 @@ impl Payroll {
     /// Both settings change atomically. Currency codes are explicit, uppercase and deduplicated.
     pub async fn put_settings(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         country: &str,
         currencies: &[String],
     ) -> Result<()> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut c,
-                scope,
-                company,
-                MANAGE,
-                "people.payroll.put_settings",
-            )
+            .begin(c, scope, company, MANAGE, "people.payroll.put_settings")
             .await?;
         let country = country.trim();
         if !(1..=100).contains(&country.chars().count())
@@ -66,14 +62,15 @@ impl Payroll {
     }
     pub async fn create_classification(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewClassification,
     ) -> Result<Classification> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
-                &mut c,
+                c,
                 scope,
                 company,
                 MANAGE,
@@ -109,10 +106,16 @@ impl Payroll {
         tx.commit().await?;
         Ok(row)
     }
-    pub async fn create_item(&self, scope: &Scope, company: i64, new: &NewItem) -> Result<Item> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn create_item(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        new: &NewItem,
+    ) -> Result<Item> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(&mut c, scope, company, MANAGE, "people.payroll.create_item")
+            .begin(c, scope, company, MANAGE, "people.payroll.create_item")
             .await?;
         let code = input::text(&new.code, "code", 60)?;
         let name = input::text(&new.name, "name", 120)?;
@@ -160,19 +163,14 @@ impl Payroll {
     }
     pub async fn create_period(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewPeriod,
     ) -> Result<Period> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut c,
-                scope,
-                company,
-                MANAGE,
-                "people.payroll.create_period",
-            )
+            .begin(c, scope, company, MANAGE, "people.payroll.create_period")
             .await?;
         let code = input::text(&new.code, "code", 60)?;
         if new.ends_on < new.starts_on {
@@ -217,20 +215,28 @@ impl Payroll {
         Ok(row)
     }
     /// Company catalogs, through their owners. A non-current Workforce read refuses this read.
-    pub async fn sources(&self, scope: &Scope, company: i64) -> Result<Sources> {
-        let c = self.db.get().await.map_err(Error::from)?;
-        self.authorize(&**c, scope, company, VIEW).await?;
+    pub async fn sources(&self, db: &Db, scope: &Scope, company: i64) -> Result<Sources> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.sources_on(&**c, scope, company).await
+    }
+
+    pub(super) async fn sources_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Sources> {
+        self.authorize(c, scope, company, VIEW).await?;
         self.workforce
-            .company(&**c, scope, company)
+            .company(c, scope, company)
             .await?
             .require_current()
             .map_err(|e| PayrollError::NotCurrent(e.0))?;
-        drop(c);
         let mut sources = Sources::new();
         sources.insert(
             "leave".into(),
             self.leave
-                .list_types(scope, company)
+                .list_types_on(c, scope, company)
                 .await?
                 .into_iter()
                 .map(|v| Source {
@@ -243,7 +249,7 @@ impl Payroll {
         sources.insert(
             "claims".into(),
             self.claims
-                .claim_types(scope, company)
+                .claim_types_on(c, scope, company)
                 .await?
                 .into_iter()
                 .map(|v| Source {
@@ -258,19 +264,14 @@ impl Payroll {
     }
     pub async fn create_mapping(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewMapping,
     ) -> Result<Mapping> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut c,
-                scope,
-                company,
-                MANAGE,
-                "people.payroll.create_mapping",
-            )
+            .begin(c, scope, company, MANAGE, "people.payroll.create_mapping")
             .await?;
         input::dates(new.effective_from, new.effective_to)?;
         let key = input::text(&new.source_key, "source_key", 100)?;
@@ -278,7 +279,7 @@ impl Payroll {
         let to = new.effective_to.map(|d| d.to_string());
         if !["leave", "claims"].contains(&new.source_kind.as_str())
             || !self
-                .sources(scope, company)
+                .sources_on(tx.sql(), scope, company)
                 .await?
                 .get(&new.source_kind)
                 .is_some_and(|v| v.iter().any(|v| v.key == key))
@@ -318,17 +319,20 @@ impl Payroll {
     /// Every active rule not ended by as_of, including future-effective versions.
     pub async fn attendance_allowances(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         as_of: Date,
     ) -> Result<AttendanceAllowances> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, ATTENDANCE_MAPPINGS_MANAGE)
             .await?;
         let items = store::list(&**c, scope, company, Kind::Item).await?;
         let mappings = store::list(&**c, scope, company, Kind::AttendanceMapping).await?;
-        drop(c);
-        let mut sources = self.attendance.list_allowance_rules(scope, company).await?;
+        let mut sources = self
+            .attendance
+            .list_allowance_rules_on(&**c, scope, company)
+            .await?;
         let from = as_of.to_string();
         sources.retain(|r| rule_overlaps(r, &from, None));
         sources.sort_by(|a, b| {
@@ -342,14 +346,15 @@ impl Payroll {
     }
     pub async fn create_attendance_allowance_mapping(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewAttendanceAllowanceMapping,
     ) -> Result<AttendanceAllowanceMapping> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
-                &mut c,
+                c,
                 scope,
                 company,
                 ATTENDANCE_MAPPINGS_MANAGE,
@@ -363,7 +368,10 @@ impl Payroll {
         let item: Item = store::get(tx.sql(), scope, company, Kind::Item, new.item_id)
             .await?
             .ok_or(PayrollError::InvalidAttendanceMapping)?;
-        let rules = self.attendance.list_allowance_rules(scope, company).await?;
+        let rules = self
+            .attendance
+            .list_allowance_rules_on(tx.sql(), scope, company)
+            .await?;
         let versions: Vec<_> = rules
             .iter()
             .filter(|r| r.code == code && rule_overlaps(r, &from, to.as_deref()))
@@ -397,10 +405,16 @@ impl Payroll {
         tx.commit().await?;
         Ok(row)
     }
-    pub async fn lock_run(&self, scope: &Scope, company: i64, run: i64) -> Result<Run> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn lock_run(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        run: i64,
+    ) -> Result<Run> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(&mut c, scope, company, MANAGE, "people.payroll.lock_run")
+            .begin(c, scope, company, MANAGE, "people.payroll.lock_run")
             .await?;
         let result = store::lock_run(&mut tx, scope, company, run).await?;
         tx.commit().await?;

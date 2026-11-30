@@ -31,7 +31,6 @@ use std::{
 
 const REFUSAL: &str = "You no longer have permission to view this company's employees.";
 struct Core {
-    db: Db,
     workspace: Arc<EmployeeWorkspace>,
     workforce: Arc<Workforce>,
     persons: Arc<PersonService>,
@@ -40,14 +39,12 @@ struct Core {
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
-        db: Db,
         workspace: Arc<EmployeeWorkspace>,
         workforce: Arc<Workforce>,
         persons: Arc<PersonService>,
         affiliations: Arc<AffiliationService>,
     ) -> Self {
         Self(Arc::new(Core {
-            db,
             workspace,
             workforce,
             persons,
@@ -68,7 +65,7 @@ impl Page<Scope, Error> for Pages {
             let scope = request.scope.ok_or(Error::Unauthorized)?;
             if request.operation == "employee" {
                 let mut state = detail::Detail::new(self.0.clone(), &request)?;
-                state.load(scope).await?;
+                state.load(request.db, scope).await?;
                 return Ok(PageBody {
                     html: state.render()?,
                     live: true,
@@ -76,7 +73,7 @@ impl Page<Scope, Error> for Pages {
                 });
             }
             let mut state = Employees::new(self.0.clone(), request.query, request.framed)?;
-            state.load(scope).await?;
+            state.load(request.db, scope).await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -240,8 +237,8 @@ impl Employees {
     fn error(&mut self, text: &str) {
         self.flash = Some((StatusKind::Error, text.into()));
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -273,7 +270,6 @@ impl Employees {
         } else {
             false
         };
-        drop(client);
         if !self.can_add {
             self.add = false;
             self.persons.clear();
@@ -285,7 +281,7 @@ impl Employees {
             self.pending_delete = None;
             return Ok(());
         };
-        match self.core.workspace.employees(scope, company.id).await {
+        match self.core.workspace.employees(db, scope, company.id).await {
             Ok(rows) => self.employees = rows,
             Err(WorkspaceError::Workforce(WorkforceError::Failed(error))) => return Err(error),
             Err(_) => {
@@ -296,7 +292,7 @@ impl Employees {
                 return Ok(());
             }
         }
-        self.views = match self.core.workspace.saved_views(scope, company.id).await {
+        self.views = match self.core.workspace.saved_views(db, scope, company.id).await {
             Ok(rows) => rows,
             Err(error) => {
                 self.refused(error, REFUSAL)?;
@@ -320,13 +316,8 @@ impl Employees {
         }
         Ok(())
     }
-    async fn open_add(&mut self, scope: &Scope) -> Result<()> {
-        let client = self
-            .core
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    async fn open_add(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         if !self.can_add {
             self.error("You cannot add an employment for this company.");
             return Ok(());
@@ -360,7 +351,6 @@ impl Employees {
             })?
             .require_current()
             .map_err(|_| Error::Invalid)?;
-        drop(client);
         self.persons.clear();
         let mut page = 1;
         loop {
@@ -368,6 +358,7 @@ impl Employees {
                 .core
                 .persons
                 .search(
+                    db,
                     scope,
                     &PersonSearch {
                         kind: Some(PersonKind::Human),
@@ -406,7 +397,12 @@ impl Employees {
         self.form.insert("status".into(), "pending".into());
         Ok(())
     }
-    async fn select_person(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn select_person(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         if !self.add || !self.can_add {
             return Ok(());
         }
@@ -427,6 +423,7 @@ impl Employees {
                     .core
                     .affiliations
                     .search(
+                        db,
                         scope,
                         &AffiliationSearch {
                             person_id: Some(PersonId::new(person).map_err(|_| Error::Invalid)?),
@@ -466,13 +463,8 @@ impl Employees {
         }
         Ok(())
     }
-    async fn create(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
-        let client = self
-            .core
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    async fn create(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         if !self.add || !self.can_add {
             self.error("You cannot add an employment for this company.");
             return Ok(());
@@ -521,7 +513,6 @@ impl Employees {
             self.error("Please check the employment details.");
             return Ok(());
         }
-        drop(client);
         let mut new = NewEmployment::new(
             person,
             affiliation,
@@ -561,7 +552,7 @@ impl Employees {
         match self
             .core
             .workforce
-            .create_employment(scope, company, &new)
+            .create_employment(db, scope, company, &new)
             .await
         {
             Ok(_) => {
@@ -589,13 +580,18 @@ impl Employees {
     fn value(&self, key: &str) -> &str {
         self.form.get(key).map_or("", String::as_str)
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let kind = payload
             .get("type")
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?;
         // Page rechecks now; each writing facade authorizes again in its transaction.
-        self.load(scope).await?;
+        self.load(db, scope).await?;
         match kind {
             "clear-flash" => {
                 if self.flash.as_ref().is_some_and(|(k, _)| {
@@ -631,14 +627,14 @@ impl Employees {
                         .map_err(bilibi_database::Error::refused)?,
                 );
             }
-            "open_add" => self.open_add(scope).await?,
+            "open_add" => self.open_add(db, scope).await?,
             "cancel_add" => {
                 self.add = false;
                 self.form.clear();
                 self.errors.clear();
             }
-            "select_person" => self.select_person(scope, payload).await?,
-            "create_employment" => self.create(scope, payload).await?,
+            "select_person" => self.select_person(db, scope, payload).await?,
+            "create_employment" => self.create(db, scope, payload).await?,
             "save_view" => {
                 if let Some(company) = self.company.as_ref().map(|c| c.id) {
                     self.view_name = payload
@@ -651,7 +647,12 @@ impl Employees {
                         search: Some(self.list.search.clone()),
                         status: self.list.filters.get("status").cloned(),
                     };
-                    match self.core.workspace.save_view(scope, company, &new).await {
+                    match self
+                        .core
+                        .workspace
+                        .save_view(db, scope, company, &new)
+                        .await
+                    {
                         Ok(_) => {
                             self.view_name.clear();
                             self.success("View saved.");
@@ -686,7 +687,12 @@ impl Employees {
                     self.company.as_ref().map(|c| c.id),
                     self.pending_delete.take(),
                 ) {
-                    match self.core.workspace.delete_view(scope, company, id).await {
+                    match self
+                        .core
+                        .workspace
+                        .delete_view(db, scope, company, id)
+                        .await
+                    {
                         Ok(()) => self.success("View deleted."),
                         Err(e) => self.refused(e, "View unavailable.")?,
                     }
@@ -1025,9 +1031,9 @@ impl LiveState<Scope, Error> for Employees {
                         self.pending_delete = None;
                     }
                 }
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

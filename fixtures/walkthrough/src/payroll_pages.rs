@@ -1,6 +1,7 @@
 //! PY4 disposable running-system proof. No test harness or production seed.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::{pool};
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -20,13 +21,13 @@ fn prove(label: &str, yes: bool) -> Result<()> {
     println!("proved: {label}");
     Ok(())
 }
-async fn send(
+async fn send(db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<String> {
     Ok(page
-        .update(LiveRequest {
+        .update(LiveRequest { db,
             scope,
             credential: "payroll pages proof",
             input: LiveInput::Event(&event),
@@ -39,19 +40,22 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let c = db.get().await?;
     let admin = auth
@@ -73,7 +77,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ALLOWANCES_MANAGE,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 1,
                 key,
@@ -84,7 +88,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             2,
             VIEW,
@@ -96,7 +100,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     // This fixture viewer is unlinked, so grant company reach separately
     // from Payroll's read capability. It still has no setup write grant.
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -109,15 +113,20 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let pages = services.get::<PageService<Scope, Error>>(PAGES)?;
     let query = HashMap::from([("company_id".into(), "1".into())]);
     let path = HashMap::new();
-    let request = |operation, scope| PageRequest {
-        operation,
-        scope: Some(scope),
-        path: &path,
-        query: &query,
-        body: &[],
-        framed: false,
-    };
-    let html = pages.0.render(request("setup", &manager)).await?.html;
+    macro_rules! request {
+        ($operation:literal, $scope:expr) => {
+            PageRequest {
+                db,
+                operation: $operation,
+                scope: Some($scope),
+                path: &path,
+                query: &query,
+                body: &[],
+                framed: false,
+            }
+        };
+    }
+    let html = pages.0.render(request!("setup", &manager)).await?.html;
     prove(
         "setup initial empty states",
         html.contains("No classifications yet.") && html.contains("No frozen runs yet."),
@@ -128,16 +137,17 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let mut page = pages
         .0
-        .mount(request("setup", &manager))
+        .mount(request!("setup", &manager))
         .await?
         .ok_or(Error::Internal)?;
-    page.update(LiveRequest {
+    page.update(LiveRequest { db,
         scope: &manager,
         credential: "proof",
         input: LiveInput::Refresh,
     })
     .await?;
     let html = send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"save_settings","country":"proof","currencies":"xaa"}),
@@ -148,38 +158,39 @@ pub(super) async fn run(url: &str) -> Result<()> {
         html.contains("Enter a country identifier and uppercase three-letter currency codes."),
     )?;
     let html = send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"save_settings","country":"proof","currencies":"XAA"}),
     )
     .await?;
     prove("settings save", html.contains("Payroll setup saved."))?;
-    let html=send(&mut *page,&manager,json!({"type":"create_classification","record[code]":"page_class","record[name]":"Page classification","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
+    let html=send(db, &mut *page, &manager, json!({"type":"create_classification","record[code]":"page_class","record[name]":"Page classification","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
     prove("classification form", html.contains("Page classification"))?;
     let class = payroll
-        .setup(&manager, 1)
+        .setup(db, &manager, 1)
         .await
         .map_err(|_| Error::Internal)?
         .classifications[0]
         .id;
-    let html=send(&mut *page,&manager,json!({"type":"create_item","record[code]":"page_item","record[name]":"Page item","record[classification_id]":class.to_string(),"record[currency]":"XAA","record[amount]":"12.345678","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
+    let html=send(db, &mut *page, &manager, json!({"type":"create_item","record[code]":"page_item","record[name]":"Page item","record[classification_id]":class.to_string(),"record[currency]":"XAA","record[amount]":"12.345678","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
     prove("pay item exact amount", html.contains("12.345678"))?;
     let item = payroll
-        .setup(&manager, 1)
+        .setup(db, &manager, 1)
         .await
         .map_err(|_| Error::Internal)?
         .items[0]
         .id;
-    let html=send(&mut *page,&manager,json!({"type":"create_period","record[code]":"page_period","record[starts_on]":"2035-01-01","record[ends_on]":"2035-01-31","record[pay_on]":"2035-01-30"})).await?;
+    let html=send(db, &mut *page, &manager, json!({"type":"create_period","record[code]":"page_period","record[starts_on]":"2035-01-01","record[ends_on]":"2035-01-31","record[pay_on]":"2035-01-30"})).await?;
     prove(
         "period refusal has field error summary",
         html.contains("period-form-errors") && html.contains("must be on or after the period end"),
     )?;
-    let html=send(&mut *page,&manager,json!({"type":"create_period","record[code]":"page_period","record[starts_on]":"2035-01-01","record[ends_on]":"2035-01-31","record[pay_on]":"2035-01-31"})).await?;
+    let html=send(db, &mut *page, &manager, json!({"type":"create_period","record[code]":"page_period","record[starts_on]":"2035-01-01","record[ends_on]":"2035-01-31","record[pay_on]":"2035-01-31"})).await?;
     prove("period form", html.contains("page_period"))?;
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
-        .create_type(
+        .create_type(db,
             &manager,
             1,
             &NewLeaveType::new("page_leave", "Page leave", "day"),
@@ -188,7 +199,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let category = claims
-        .create_category(
+        .create_category(db,
             &manager,
             1,
             &NewCategory {
@@ -199,7 +210,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
-        .create_claim_type(
+        .create_claim_type(db,
             &manager,
             1,
             &NewClaimType {
@@ -216,7 +227,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         format!("leave:{}", leave_type.id),
         format!("claims:{}", claim_type.id),
     ] {
-        let html=send(&mut *page,&manager,json!({"type":"create_mapping","record[source]":source,"record[item_id]":item.to_string(),"record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
+        let html=send(db, &mut *page, &manager, json!({"type":"create_mapping","record[source]":source,"record[item_id]":item.to_string(),"record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
         prove(
             "Leave/Claims mapping form",
             html.contains("Payroll setup saved."),
@@ -224,7 +235,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
     attendance
-        .create_allowance_rule(
+        .create_allowance_rule(db,
             &manager,
             1,
             &NewAllowanceRule {
@@ -241,11 +252,11 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let mut ap = pages
         .0
-        .mount(request("attendance_mappings", &manager))
+        .mount(request!("attendance_mappings", &manager))
         .await?
         .ok_or(Error::Internal)?;
     let html = ap
-        .update(LiveRequest {
+        .update(LiveRequest { db,
             scope: &manager,
             credential: "proof",
             input: LiveInput::Refresh,
@@ -257,23 +268,24 @@ pub(super) async fn run(url: &str) -> Result<()> {
         html.contains("Page allowance") && html.contains("Not mapped"),
     )?;
     let mapping = json!({"type":"create","mapping[attendance_rule_code]":"page_rule","mapping[item_id]":item.to_string(),"mapping[effective_from]":"2035-01-01","mapping[effective_to]":"2035-01-31"});
-    let html = send(&mut *ap, &manager, mapping.clone()).await?;
+    let html = send(db, &mut *ap, &manager, mapping.clone()).await?;
     prove(
         "attendance mapping history",
         html.contains("Attendance allowance mapped.") && html.contains("Mapping history"),
     )?;
-    let html = send(&mut *ap, &manager, mapping).await?;
+    let html = send(db, &mut *ap, &manager, mapping).await?;
     prove(
         "overlap page sentence",
         html.contains("This rule already has a pay item for those dates."),
     )?;
     let period = payroll
-        .setup(&manager, 1)
+        .setup(db, &manager, 1)
         .await
         .map_err(|_| Error::Internal)?
         .periods[0]
         .id;
     let html = send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"create_run","period_id":period.to_string(),"currency":"XAA"}),
@@ -283,14 +295,15 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "freeze holds selection and asks first",
         html.contains("payroll-freeze-confirm")
             && payroll
-                .setup(&manager, 1)
+                .setup(db, &manager, 1)
                 .await
                 .map_err(|_| Error::Internal)?
                 .runs
                 .is_empty(),
     )?;
-    send(&mut *page, &manager, json!({"type":"cancel_freeze"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"cancel_freeze"})).await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"confirm_freeze","period_id":period.to_string(),"currency":"XAA"}),
@@ -299,26 +312,28 @@ pub(super) async fn run(url: &str) -> Result<()> {
     prove(
         "cancelled freeze cannot be forged",
         payroll
-            .setup(&manager, 1)
+            .setup(db, &manager, 1)
             .await
             .map_err(|_| Error::Internal)?
             .runs
             .is_empty(),
     )?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"create_run","period_id":period.to_string(),"currency":"XAA"}),
     )
     .await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"confirm_freeze","period_id":"999999","currency":"BAD"}),
     )
     .await?;
     let data = payroll
-        .setup(&manager, 1)
+        .setup(db, &manager, 1)
         .await
         .map_err(|_| Error::Internal)?;
     prove(
@@ -327,22 +342,23 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let run = data.runs[0].id;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"prepare_lock","id":run.to_string()}),
     )
     .await?;
     grants
-        .set_direct(&admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(db, &admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
         .await?;
-    let html = send(&mut *page, &manager, json!({"type":"lock_run"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"lock_run"})).await?;
     prove(
         "grant revoked before confirmation",
         html.replace("&#39;", "'")
             .replace("&#x27;", "'")
             .contains("You cannot change this company's payroll setup.")
             && payroll
-                .setup(&manager, 1)
+                .setup(db, &manager, 1)
                 .await
                 .map_err(|_| Error::Internal)?
                 .runs[0]
@@ -350,7 +366,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 .is_none(),
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             1,
             MANAGE,
@@ -360,18 +376,21 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"prepare_lock","id":run.to_string()}),
     )
     .await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"select_company","company_id":"2"}),
     )
     .await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"lock_run","id":run.to_string()}),
@@ -380,7 +399,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     prove(
         "company switch clears lock selection",
         payroll
-            .setup(&manager, 1)
+            .setup(db, &manager, 1)
             .await
             .map_err(|_| Error::Internal)?
             .runs[0]
@@ -388,18 +407,21 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .is_none(),
     )?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"select_company","company_id":"1"}),
     )
     .await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"prepare_lock","id":run.to_string()}),
     )
     .await?;
     let html = send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"lock_run","id":"999999"}),
@@ -412,14 +434,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     prove(
         "permanent lock uses selected run",
         payroll
-            .setup(&manager, 1)
+            .setup(db, &manager, 1)
             .await
             .map_err(|_| Error::Internal)?
             .runs[0]
             .locked_at
             .is_some(),
     )?;
-    let html = pages.0.render(request("setup", &viewer)).await?.html;
+    let html = pages.0.render(request!("setup", &viewer)).await?.html;
     prove(
         "viewer has withheld sentence and no write forms",
         html.contains("A payroll operator can add records.")
@@ -428,16 +450,17 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let mut vp = pages
         .0
-        .mount(request("setup", &viewer))
+        .mount(request!("setup", &viewer))
         .await?
         .ok_or(Error::Internal)?;
-    vp.update(LiveRequest {
+    vp.update(LiveRequest { db,
         scope: &viewer,
         credential: "proof",
         input: LiveInput::Refresh,
     })
     .await?;
     let html = send(
+        db,
         &mut *vp,
         &viewer,
         json!({"type":"save_settings","country":"forged","currencies":"BAD"}),
@@ -449,19 +472,19 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .replace("&#x27;", "'")
             .contains("You cannot change this company's payroll setup.")
             && payroll
-                .setup(&manager, 1)
+                .setup(db, &manager, 1)
                 .await
                 .map_err(|_| Error::Internal)?
                 .country
                 == "proof",
     )?;
-    let html = pages.0.render(request("mappings", &manager)).await?.html;
+    let html = pages.0.render(request!("mappings", &manager)).await?.html;
     prove(
         "mapping variant focuses the shared section",
         html.contains("id=\"payroll-mappings-section\" tabindex=\"-1\" autofocus"),
     )?;
     attendance
-        .create_allowance_rule(
+        .create_allowance_rule(db,
             &manager,
             1,
             &NewAllowanceRule {

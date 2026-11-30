@@ -2,6 +2,7 @@
 //! Core Employee to Workforce and shared Bilibi inline/confirmation components.
 use super::*;
 use crate::{Access, ChangeRequest, FactRecord, NewChangeRequest, WorkProfile, MANAGE, REVIEW};
+use bilibi_database::Db;
 use bilibi_party_ids::AffiliationId;
 use bilibi_people_workforce::{Employment, EmploymentChange, EMPLOYMENT_VIEW};
 use bilibi_ui::{
@@ -144,8 +145,8 @@ impl Detail {
         }
         flash
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let companies = match authorization::selectable_companies(&**client, scope, VIEW).await {
             Ok(companies) => companies,
             Err(WorkforceError::Failed(e)) => return Err(e),
@@ -163,7 +164,6 @@ impl Detail {
             self.clear();
             return Ok(());
         }
-        drop(client);
         // Bind the company from an authorized directory result. Never accept a
         // company or employee from a write event, and keep this mount bound.
         let mut found = None;
@@ -171,7 +171,7 @@ impl Detail {
             .iter()
             .filter(|c| bound.is_none_or(|id| id == c.id))
         {
-            match self.core.workspace.employees(scope, company.id).await {
+            match self.core.workspace.employees(db, scope, company.id).await {
                 Ok(rows) => {
                     if let Some(employee) = rows.iter().find(|e| e.id == self.id).cloned() {
                         found = Some((company.id, employee, rows));
@@ -186,7 +186,7 @@ impl Detail {
             self.clear();
             return Ok(());
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         self.company = Some(company);
         self.list
             .filters
@@ -283,21 +283,20 @@ impl Detail {
                 }
             }
         }
-        drop(client);
-        self.load_identity(scope).await?;
+        self.load_identity(db, scope).await?;
         let facts = async {
             Ok::<_, WorkspaceError>((
                 self.core
                     .workspace
-                    .work_profile_record(scope, company, self.id)
+                    .work_profile_record(db, scope, company, self.id)
                     .await?,
                 self.core
                     .workspace
-                    .access_record(scope, company, self.id)
+                    .access_record(db, scope, company, self.id)
                     .await?,
                 self.core
                     .workspace
-                    .change_requests(scope, company, self.id)
+                    .change_requests(db, scope, company, self.id)
                     .await?,
             ))
         }
@@ -313,7 +312,7 @@ impl Detail {
         }
         Ok(())
     }
-    async fn load_identity(&mut self, scope: &Scope) -> Result<()> {
+    async fn load_identity(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.identity.clear();
         let Some(employee) = &self.employee else {
             return Ok(());
@@ -327,6 +326,7 @@ impl Detail {
                 .core
                 .persons
                 .read(
+                    db,
                     scope,
                     PersonId::new(employment.person_id).map_err(|_| Error::Internal)?,
                 )
@@ -361,6 +361,7 @@ impl Detail {
                 .core
                 .affiliations
                 .read(
+                    db,
                     scope,
                     AffiliationId::new(employment.affiliation_id).map_err(|_| Error::Internal)?,
                 )
@@ -895,7 +896,7 @@ impl Detail {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn save_inline(&mut self, scope: &Scope, payload: &Value) {
+    async fn save_inline(&mut self, db: &mut bilibi_database::Db, scope: &Scope, payload: &Value) {
         let key = string(payload, "field");
         let value = string(payload, "value");
         let employment = [
@@ -957,7 +958,7 @@ impl Detail {
                 Ok(change) => self
                     .core
                     .workforce
-                    .update_employment(scope, company, self.id, &change)
+                    .update_employment(db, scope, company, self.id, &change)
                     .await
                     .map(|_| ())
                     .map_err(WorkspaceError::from),
@@ -966,13 +967,13 @@ impl Detail {
         } else if profile {
             self.core
                 .workspace
-                .update_work_profile(scope, company, self.id, version, key, value)
+                .update_work_profile(db, scope, company, self.id, version, key, value)
                 .await
                 .map(|_| ())
         } else {
             self.core
                 .workspace
-                .update_access(scope, company, self.id, version, key, value)
+                .update_access(db, scope, company, self.id, version, key, value)
                 .await
                 .map(|_| ())
         };
@@ -1026,9 +1027,14 @@ impl Detail {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let kind = string(payload, "type");
-        self.load(scope).await?;
+        self.load(db, scope).await?;
         match kind {
             "clear-flash" => {
                 if self
@@ -1048,7 +1054,7 @@ impl Detail {
                 }
             }
             "cancel_review" => self.pending_review = None,
-            "save_field" => self.save_inline(scope, payload).await,
+            "save_field" => self.save_inline(db, scope, payload).await,
             "request_change" if self.can_manage && self.employee.is_some() => {
                 self.request = params::form_values_checked(payload, "request", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
@@ -1066,6 +1072,7 @@ impl Detail {
                     .core
                     .workspace
                     .request_change(
+                        db,
                         scope,
                         self.company.ok_or(Error::Invalid)?,
                         self.id,
@@ -1106,6 +1113,7 @@ impl Detail {
                         .core
                         .workspace
                         .review_change(
+                            db,
                             scope,
                             self.company.ok_or(Error::Invalid)?,
                             self.id,
@@ -1150,7 +1158,7 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             self.notice.clear();
             match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(query) => {
                     self.list =
                         ListState::parse(query, detail_spec()?).map_err(|_| Error::Internal)?;
@@ -1162,7 +1170,7 @@ impl LiveState<Scope, Error> for Detail {
                 }
                 LiveInput::Refresh => {}
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

@@ -50,7 +50,7 @@ fn params(first: &str, last: &str) -> HashMap<String, String> {
     HashMap::from([("from".into(), first.into()), ("until".into(), last.into())])
 }
 async fn learner(
-    services: &Services,
+    db: &mut bilibi_database::Db, services: &Services,
     scope: &Scope,
     supervisor: i64,
     kind: &str,
@@ -59,6 +59,7 @@ async fn learner(
     let person = services
         .get::<PersonService>(bilibi_person::SERVICE)?
         .create(
+            db,
             scope,
             &PersonInput {
                 name: format!("Passport learner {number}"),
@@ -72,6 +73,7 @@ async fn learner(
     let affiliation = services
         .get::<AffiliationService>(bilibi_affiliation::SERVICE)?
         .create(
+            db,
             scope,
             &AffiliationInput {
                 person_id: person.id,
@@ -86,6 +88,7 @@ async fn learner(
     services
         .get::<Workforce>(bilibi_people_workforce::SERVICE)?
         .create_employment(
+            db,
             scope,
             COMPANY,
             &NewEmployment {
@@ -102,10 +105,10 @@ async fn learner(
         .await
         .map_err(|_| Error::Internal)
 }
-async fn event(training: &Training, scope: &Scope, code: &str, name: &str) -> Result<Event> {
+async fn event(db: &mut bilibi_database::Db, training: &Training, scope: &Scope, code: &str, name: &str) -> Result<Event> {
     let course = saved(
         training
-            .create_course(
+            .create_course(db,
                 scope,
                 COMPANY,
                 &NewCourse {
@@ -118,7 +121,7 @@ async fn event(training: &Training, scope: &Scope, code: &str, name: &str) -> Re
     )?;
     saved(
         training
-            .create_event(
+            .create_event(db,
                 scope,
                 COMPANY,
                 &NewEvent {
@@ -130,7 +133,7 @@ async fn event(training: &Training, scope: &Scope, code: &str, name: &str) -> Re
             .await,
     )
 }
-async fn session(
+async fn session(db: &mut bilibi_database::Db,
     training: &Training,
     scope: &Scope,
     event: i64,
@@ -140,7 +143,7 @@ async fn session(
 ) -> Result<Session> {
     saved(
         training
-            .create_session(
+            .create_session(db,
                 scope,
                 COMPANY,
                 &NewSession {
@@ -155,7 +158,7 @@ async fn session(
             .await,
     )
 }
-async fn record(
+async fn record(db: &mut bilibi_database::Db,
     training: &Training,
     scope: &Scope,
     session: i64,
@@ -165,7 +168,7 @@ async fn record(
 ) -> Result<AttendanceFact> {
     saved(
         training
-            .record(
+            .record(db,
                 scope,
                 COMPANY,
                 &NewAttendance {
@@ -185,10 +188,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(bilibi_database::NOTIFICATIONS, std::sync::Arc::new(pool.notifications()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -196,7 +203,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
             .set_enforced(false);
     }
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
@@ -225,16 +232,16 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    let relink = || async {
+    let relink = async |db: &mut bilibi_database::Db| {
         users
-            .link_person(
+            .link_person(db,
                 &admin,
                 STAFF,
                 PersonId::new(staff_employment.person_id).map_err(|_| Error::Invalid)?,
             )
             .await
             .map_err(|_| Error::Internal)?;
-        crate::give_staff_desk(
+        crate::give_staff_desk(db,
             &users,
             &admin,
             STAFF,
@@ -249,7 +256,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     match action {
         "deny-my" | "allow-my" => {
             grants
-                .set_direct(
+                .set_direct(db,
                     &admin,
                     STAFF,
                     PASSPORT_MY_VIEW,
@@ -264,13 +271,13 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         }
         "unlink-staff" => {
             users
-                .unlink(&admin, STAFF)
+                .unlink(db, &admin, STAFF)
                 .await
                 .map_err(|_| Error::Internal)?;
             return Ok(());
         }
         "relink-staff" => {
-            relink().await?;
+            relink(db).await?;
             return Ok(());
         }
         "run" => (),
@@ -283,7 +290,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         INSIGHTS_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 MANAGER,
                 cap,
@@ -295,7 +302,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     }
     for cap in [PASSPORT_MY_VIEW, PASSPORT_GENERATE] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 STAFF,
                 cap,
@@ -306,7 +313,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             RECORDS_VIEW,
@@ -314,7 +321,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             VIEWER,
             INSIGHTS_VIEW,
@@ -324,14 +331,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             VIEWER,
             RECORDS_VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    relink().await?;
+    relink(db).await?;
     let staff = auth
         .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
         .await?;
@@ -345,7 +352,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .employee_id;
     let directory = saved(
         training
-            .passport_employees(&manager, COMPANY, PassportAudience::Team)
+            .passport_employees(db, &manager, COMPANY, PassportAudience::Team)
             .await,
     )?;
     proof(
@@ -362,7 +369,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "self passport cannot target manager",
         training
-            .passport(
+            .passport(db,
                 &staff,
                 COMPANY,
                 PassportAudience::SelfService,
@@ -375,7 +382,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "team passport cannot target self",
         training
-            .passport(
+            .passport(db,
                 &manager,
                 COMPANY,
                 PassportAudience::Team,
@@ -388,7 +395,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "cross-tenant passport",
         training
-            .passport(
+            .passport(db,
                 &manager,
                 crate::OTHER_TENANT_COMPANY,
                 PassportAudience::SelfService,
@@ -398,7 +405,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .await,
         TrainingError::NotFound,
     )?;
-    let extra_a = learner(
+    let extra_a = learner(db,
         &services,
         &manager,
         own,
@@ -406,7 +413,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "PT5-003",
     )
     .await?;
-    let extra_b = learner(
+    let extra_b = learner(db,
         &services,
         &manager,
         own,
@@ -414,7 +421,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "PT5-004",
     )
     .await?;
-    let limit_employee = learner(
+    let limit_employee = learner(db,
         &services,
         &manager,
         own,
@@ -422,8 +429,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "PT5-LIMIT",
     )
     .await?;
-    let training_event = event(&training, &manager, "pt5-disclosed", "Passport attendance").await?;
-    let session = session(
+    let training_event = event(db, &training, &manager, "pt5-disclosed", "Passport attendance").await?;
+    let session = session(db,
         &training,
         &manager,
         training_event.id,
@@ -432,7 +439,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "2026-07-03T09:00",
     )
     .await?;
-    let original = record(
+    let original = record(db,
         &training,
         &manager,
         session.id,
@@ -443,7 +450,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     .await?;
     let evidence = saved(
         training
-            .attach(
+            .attach(db,
                 &manager,
                 COMPANY,
                 original.id,
@@ -453,16 +460,16 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let first_document = saved(
         training
-            .generate_passport(&staff, COMPANY, PassportAudience::SelfService, staff_id)
+            .generate_passport(db, &staff, COMPANY, PassportAudience::SelfService, staff_id)
             .await,
     )?;
     let first_bytes = saved(
         training
-            .read_passport(&staff, COMPANY, &first_document.id)
+            .read_passport(db, &staff, COMPANY, &first_document.id)
             .await,
     )?
     .bytes;
-    let correction = record(
+    let correction = record(db,
         &training,
         &manager,
         session.id,
@@ -473,7 +480,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     .await?;
     let passport = saved(
         training
-            .passport(
+            .passport(db,
                 &staff,
                 COMPANY,
                 PassportAudience::SelfService,
@@ -503,7 +510,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "old PDF bytes stay identical after correction",
         saved(
             training
-                .read_passport(&staff, COMPANY, &first_document.id)
+                .read_passport(db, &staff, COMPANY, &first_document.id)
                 .await,
         )?
         .bytes
@@ -513,7 +520,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "self viewer can still download original evidence",
         saved(
             training
-                .read_passport_evidence(&staff, COMPANY, &evidence.artifact_id)
+                .read_passport_evidence(db, &staff, COMPANY, &evidence.artifact_id)
                 .await,
         )?
         .bytes
@@ -521,14 +528,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let team_document = saved(
         training
-            .generate_passport(&manager, COMPANY, PassportAudience::Team, staff_id)
+            .generate_passport(db, &manager, COMPANY, PassportAudience::Team, staff_id)
             .await,
     )?;
     proof(
         "team viewer downloads subject PDF",
         saved(
             training
-                .read_passport(&manager, COMPANY, &team_document.id)
+                .read_passport(db, &manager, COMPANY, &team_document.id)
                 .await,
         )?
         .bytes
@@ -539,12 +546,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         (extra_a.id, "pt5-third", AttendanceStatus::Confirmed),
         (extra_b.id, "pt5-fourth", AttendanceStatus::Absent),
     ] {
-        record(&training, &manager, session.id, employee, key, status).await?;
+        record(db, &training, &manager, session.id, employee, key, status).await?;
     }
     // One disclosed course, one below-cohort course, one complementary suppression.
-    let small = event(&training, &manager, "pt5-small", "Small attendance cohort").await?;
-    let small_session = session_for(&training, &manager, small.id, "Small cohort").await?;
-    record(
+    let small = event(db, &training, &manager, "pt5-small", "Small attendance cohort").await?;
+    let small_session = session_for(db, &training, &manager, small.id, "Small cohort").await?;
+    record(db,
         &training,
         &manager,
         small_session.id,
@@ -553,7 +560,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         AttendanceStatus::Confirmed,
     )
     .await?;
-    let complement = event(
+    let complement = event(db,
         &training,
         &manager,
         "pt5-complement",
@@ -561,8 +568,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )
     .await?;
     let complement_session =
-        session_for(&training, &manager, complement.id, "Complementary cohort").await?;
-    record(
+        session_for(db, &training, &manager, complement.id, "Complementary cohort").await?;
+    record(db,
         &training,
         &manager,
         complement_session.id,
@@ -571,7 +578,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         AttendanceStatus::Confirmed,
     )
     .await?;
-    record(
+    record(db,
         &training,
         &manager,
         complement_session.id,
@@ -581,7 +588,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )
     .await?;
     let range = params("2026-07-03", "2026-07-03");
-    let summary = saved(training.learning_insights(&manager, COMPANY, &range).await)?;
+    let summary = saved(training.learning_insights(db, &manager, COMPANY, &range).await)?;
     let disclosed = summary
         .entries
         .iter()
@@ -620,7 +627,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let drill = saved(
         training
-            .learning_insight_drill(&manager, COMPANY, training_event.course_id, &range)
+            .learning_insight_drill(db, &manager, COMPANY, training_event.course_id, &range)
             .await,
     )?;
     proof(
@@ -633,7 +640,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "UTC end date includes whole day",
         saved(
             training
-                .learning_insights(&manager, COMPANY, &params("2026-07-02", "2026-07-02"))
+                .learning_insights(db, &manager, COMPANY, &params("2026-07-02", "2026-07-02"))
                 .await,
         )?
         .entries
@@ -642,7 +649,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         training
-            .learning_insights(&manager, COMPANY, &params("2024-01-01", "2024-12-31"))
+            .learning_insights(db, &manager, COMPANY, &params("2024-01-01", "2024-12-31"))
             .await,
     )?;
     for range in [
@@ -652,31 +659,31 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         refused(
             "invalid or over-366-day insight window",
-            training.learning_insights(&manager, COMPANY, &range).await,
+            training.learning_insights(db, &manager, COMPANY, &range).await,
             TrainingError::InvalidInsightRange,
         )?;
     }
     refused(
         "aggregate-only arbitrary window",
-        training.learning_insights(&viewer, COMPANY, &range).await,
+        training.learning_insights(db, &viewer, COMPANY, &range).await,
         TrainingError::ReportPeriodUnavailable,
     )?;
     refused(
         "aggregate-only drill",
         training
-            .learning_insight_drill(&viewer, COMPANY, training_event.course_id, &range)
+            .learning_insight_drill(db, &viewer, COMPANY, training_event.course_id, &range)
             .await,
         TrainingError::Unauthorized,
     )?;
-    let periods = saved(training.learning_insight_periods(&viewer, COMPANY).await)?;
+    let periods = saved(training.learning_insight_periods(db, &viewer, COMPANY).await)?;
     proof("closed period choices exist", !periods.is_empty())?;
     let mut closed = HashMap::from([("period".into(), periods[0].period_start.clone())]);
-    let before = saved(training.learning_insights(&viewer, COMPANY, &closed).await)?;
+    let before = saved(training.learning_insights(db, &viewer, COMPANY, &closed).await)?;
     closed.extend(params("invalid", "invalid"));
     proof(
         "aggregate period ignores arbitrary window input",
         serde_json::to_value(saved(
-            training.learning_insights(&viewer, COMPANY, &closed).await,
+            training.learning_insights(db, &viewer, COMPANY, &closed).await,
         )?)
         .map_err(|_| Error::Internal)?
             == serde_json::to_value(before).map_err(|_| Error::Internal)?,
@@ -684,11 +691,11 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     closed.insert("period".into(), "9999-01-01".into());
     refused(
         "unfrozen period",
-        training.learning_insights(&viewer, COMPANY, &closed).await,
+        training.learning_insights(db, &viewer, COMPANY, &closed).await,
         TrainingError::ReportPeriodUnavailable,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             PASSPORT_MY_VIEW,
@@ -698,12 +705,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "read after grant revoked with old scope",
         training
-            .read_passport(&staff, COMPANY, &first_document.id)
+            .read_passport(db, &staff, COMPANY, &first_document.id)
             .await,
         TrainingError::Unauthorized,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             PASSPORT_MY_VIEW,
@@ -713,7 +720,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             PASSPORT_GENERATE,
@@ -723,7 +730,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "generate without generation permission",
         training
-            .generate_passport(&staff, COMPANY, PassportAudience::SelfService, staff_id)
+            .generate_passport(db, &staff, COMPANY, PassportAudience::SelfService, staff_id)
             .await,
         TrainingError::DocumentForbidden,
     )?;
@@ -731,14 +738,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "generation revocation preserves authorized download",
         saved(
             training
-                .read_passport(&staff, COMPANY, &first_document.id)
+                .read_passport(db, &staff, COMPANY, &first_document.id)
                 .await,
         )?
         .bytes
             == first_bytes,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             STAFF,
             PASSPORT_GENERATE,
@@ -748,32 +755,32 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     users
-        .unlink(&admin, STAFF)
+        .unlink(db, &admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     refused(
         "unlinked account read with stale scope",
         training
-            .read_passport(&staff, COMPANY, &first_document.id)
+            .read_passport(db, &staff, COMPANY, &first_document.id)
             .await,
         TrainingError::Unauthorized,
     )?;
     refused(
         "unlinked account evidence with stale scope",
         training
-            .read_passport_evidence(&staff, COMPANY, &evidence.artifact_id)
+            .read_passport_evidence(db, &staff, COMPANY, &evidence.artifact_id)
             .await,
         TrainingError::Unauthorized,
     )?;
     users
-        .link_person(
+        .link_person(db,
             &admin,
             STAFF,
             PersonId::new(extra_a.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         STAFF,
@@ -789,14 +796,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "relinked account with fresh scope cannot read former passport",
         training
-            .read_passport(&relinked, COMPANY, &first_document.id)
+            .read_passport(db, &relinked, COMPANY, &first_document.id)
             .await,
         TrainingError::Unauthorized,
     )?;
     refused(
         "relinked account cannot select former employee",
         training
-            .passport(
+            .passport(db,
                 &relinked,
                 COMPANY,
                 PassportAudience::SelfService,
@@ -807,10 +814,10 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         TrainingError::OutsideDirectTeam,
     )?;
     users
-        .unlink(&admin, STAFF)
+        .unlink(db, &admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
-    relink().await?;
+    relink(db).await?;
     let current = workforce
         .employment(&**client, &manager, COMPANY, staff_id)
         .await
@@ -818,7 +825,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(
+        .update_employment(db,
             &manager,
             COMPANY,
             staff_id,
@@ -832,12 +839,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "former direct manager loses document access",
         training
-            .read_passport(&manager, COMPANY, &team_document.id)
+            .read_passport(db, &manager, COMPANY, &team_document.id)
             .await,
         TrainingError::Unauthorized,
     )?;
     workforce
-        .update_employment(
+        .update_employment(db,
             &manager,
             COMPANY,
             staff_id,
@@ -849,7 +856,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(
+        .update_employment(db,
             &manager,
             COMPANY,
             staff_id,
@@ -863,12 +870,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "nonworking subject loses passport download",
         training
-            .read_passport(&staff, COMPANY, &first_document.id)
+            .read_passport(db, &staff, COMPANY, &first_document.id)
             .await,
         TrainingError::Unauthorized,
     )?;
     workforce
-        .update_employment(
+        .update_employment(db,
             &manager,
             COMPANY,
             staff_id,
@@ -880,7 +887,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     publication_unlink_race(
-        &services,
+        &pool,
+        db,
         &client,
         &training,
         &users,
@@ -888,10 +896,10 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         staff_id,
     )
     .await?;
-    relink().await?;
+    relink(db).await?;
     let page = saved(
         training
-            .passport(
+            .passport(db,
                 &staff,
                 COMPANY,
                 PassportAudience::SelfService,
@@ -908,16 +916,17 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         page.page.page_size == 25 && page.page.page == page.page.total_pages.max(1),
     )?;
     // Complete-document bound: 1,000 accepted, 1,001 refused with no artifact.
-    let limit_event = event(&training, &manager, "pt5-limit", "Passport document limit").await?;
+    let limit_event = event(db, &training, &manager, "pt5-limit", "Passport document limit").await?;
     for n in 1..=1001 {
         let s = session_for(
+            db,
             &training,
             &manager,
             limit_event.id,
             &format!("Limit session {n:04}"),
         )
         .await?;
-        record(
+        record(db,
             &training,
             &manager,
             s.id,
@@ -929,14 +938,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         if n == 1000 {
             let artifact = saved(
                 training
-                    .generate_passport(&manager, COMPANY, PassportAudience::Team, limit_employee.id)
+                    .generate_passport(db, &manager, COMPANY, PassportAudience::Team, limit_employee.id)
                     .await,
             )?;
             proof(
                 "1,000-record PDF succeeds",
                 saved(
                     training
-                        .read_passport(&manager, COMPANY, &artifact.id)
+                        .read_passport(db, &manager, COMPANY, &artifact.id)
                         .await,
                 )?
                 .bytes
@@ -948,14 +957,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "1,001-record PDF refuses",
         training
-            .generate_passport(&manager, COMPANY, PassportAudience::Team, limit_employee.id)
+            .generate_passport(db, &manager, COMPANY, PassportAudience::Team, limit_employee.id)
             .await,
         TrainingError::PassportTooLarge,
     )?;
     proof("oversized passport stores no partial PDF",client.query_one("SELECT count(*) FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id='people/training'",&[&TENANT,&COMPANY]).await?.get::<_,i64>(0)==artifact_count)?;
     let passport = saved(
         training
-            .passport(
+            .passport(db,
                 &manager,
                 COMPANY,
                 PassportAudience::Team,
@@ -973,7 +982,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             && passport.page.page == 4
             && passport.page.entries.len() == 101,
     )?;
-    let unsupported = event(
+    let unsupported = event(db,
         &training,
         &manager,
         "pt5-unsupported",
@@ -981,8 +990,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )
     .await?;
     let unicode_session =
-        session_for(&training, &manager, unsupported.id, "Renderer refusal").await?;
-    record(
+        session_for(db, &training, &manager, unsupported.id, "Renderer refusal").await?;
+    record(db,
         &training,
         &manager,
         unicode_session.id,
@@ -994,7 +1003,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     refused(
         "unsupported PDF text keeps records available",
         training
-            .generate_passport(&manager, COMPANY, PassportAudience::Team, extra_b.id)
+            .generate_passport(db, &manager, COMPANY, PassportAudience::Team, extra_b.id)
             .await,
         TrainingError::UnsupportedPassportText,
     )?;
@@ -1006,12 +1015,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     Ok(())
 }
 async fn session_for(
-    training: &Training,
+    db: &mut bilibi_database::Db, training: &Training,
     scope: &Scope,
     event: i64,
     name: &str,
 ) -> Result<Session> {
-    session(
+    session(db,
         training,
         scope,
         event,
@@ -1026,7 +1035,8 @@ async fn session_for(
 // wait for Training's company lock; after publication it proceeds and the old
 // scope is refused. No timing-dependent sleep inside the business operation.
 async fn publication_unlink_race(
-    services: &Services,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     observer: &tokio_postgres::Client,
     training: &Arc<Training>,
     users: &Arc<UserService>,
@@ -1034,16 +1044,18 @@ async fn publication_unlink_race(
     employee: i64,
 ) -> Result<()> {
     let (admin, staff) = scopes;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
-    let gate = db.get().await?;
+    let gate = bilibi_walkthrough_fixture::checking().await?;
     gate.query_one("SELECT pg_advisory_lock(679205)", &[])
         .await?;
     observer.batch_execute("CREATE FUNCTION pt5_pause_passport() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(679205); RETURN NEW; END $$; CREATE TRIGGER pt5_pause_passport BEFORE INSERT ON base_artifacts FOR EACH ROW WHEN (NEW.owner_id='people/training' AND NEW.kind='passport') EXECUTE FUNCTION pt5_pause_passport();").await?;
     let training_job = training.clone();
     let staff_scope = staff.clone();
+    let generation_pool = pool.clone();
     let generation = tokio::spawn(async move {
+        let mut unit = generation_pool.open();
         training_job
             .generate_passport(
+                &mut unit,
                 &staff_scope,
                 COMPANY,
                 PassportAudience::SelfService,
@@ -1060,7 +1072,11 @@ async fn publication_unlink_race(
     }).await;
     let users_job = users.clone();
     let admin_scope = admin.clone();
-    let mut unlink = tokio::spawn(async move { users_job.unlink(&admin_scope, STAFF).await });
+    let unlink_pool = pool.clone();
+    let mut unlink = tokio::spawn(async move {
+        let mut unit = unlink_pool.open();
+        users_job.unlink(&mut unit, &admin_scope, STAFF).await
+    });
     let early_unlink =
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut unlink).await;
     let unlink_waited = early_unlink.is_err();
@@ -1089,7 +1105,7 @@ async fn publication_unlink_race(
     let artifact = saved(generated)?;
     refused(
         "published document refuses the now-unlinked old scope",
-        training.read_passport(staff, COMPANY, &artifact.id).await,
+        training.read_passport(db, staff, COMPANY, &artifact.id).await,
         TrainingError::Unauthorized,
     )?;
     Ok(())

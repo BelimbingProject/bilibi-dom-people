@@ -29,7 +29,8 @@ use bilibi_authz::{
     grants::Grants,
     roles::{self, Query, Sort},
 };
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_workforce::{
     authorization, Employee, Employment, NewEmployment, Workforce, WorkforceError,
@@ -218,6 +219,7 @@ pub fn list() -> Result<()> {
 /// Disposable proof setup: bind a tenant account to a Person and give that
 /// Person an explicit desk. Business employment remains a separate record.
 pub async fn give_staff_desk(
+    db: &mut bilibi_database::Db,
     users: &UserService,
     scope: &Scope,
     user: i64,
@@ -225,11 +227,11 @@ pub async fn give_staff_desk(
     company: OrganisationId,
 ) -> Result<bilibi_user::AccountLinks> {
     let links = users
-        .link_person(scope, user, person)
+        .link_person(db, scope, user, person)
         .await
         .map_err(|_| Error::Invalid)?;
     users
-        .set_desk(scope, company.get(), person.get(), true)
+        .set_desk(db, scope, company.get(), person.get(), true)
         .await?;
     Ok(links)
 }

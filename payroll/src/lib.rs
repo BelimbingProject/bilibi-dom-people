@@ -32,7 +32,6 @@ pub const SERVICE: &str = "people/payroll.payroll";
 pub type Result<T> = std::result::Result<T, PayrollError>;
 /// Resolve through SERVICE. Every call uses the sealed caller's scope.
 pub struct Payroll {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
@@ -44,8 +43,8 @@ pub struct Payroll {
 }
 impl Payroll {
     /// Presentation only; writes always authorize again in their transaction.
-    pub async fn allowed(&self, scope: &Scope, company: i64, capability: &str) -> bool {
-        let Ok(c) = self.db.get().await else {
+    pub async fn allowed(&self, db: &Db, scope: &Scope, company: i64, capability: &str) -> bool {
+        let Ok(c) = db.get().await else {
             return false;
         };
         self.authorize(&**c, scope, company, capability)

@@ -46,10 +46,13 @@ fn refused_as<T>(
     }
 }
 pub async fn run(url: &str) -> Result<()> {
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -61,7 +64,7 @@ pub async fn run(url: &str) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth
         .authenticate(&**c, TENANT, ADMIN, "walkthrough".into())
         .await?;
@@ -73,7 +76,7 @@ pub async fn run(url: &str) -> Result<()> {
         SELF_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 MANAGER,
                 key,
@@ -85,7 +88,7 @@ pub async fn run(url: &str) -> Result<()> {
     }
     for key in [SELF_VIEW, ADJUSTMENTS_APPROVE] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 STAFF,
                 key,
@@ -117,7 +120,7 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let users = services.get::<UserService>("core/user.accounts")?;
     users
-        .link_person(
+        .link_person(db,
             &admin,
             STAFF,
             PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
@@ -125,14 +128,14 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     users
-        .link_person(
+        .link_person(db,
             &admin,
             STAFF,
             PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         STAFF,
@@ -152,7 +155,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "PA2 rules",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -169,7 +172,7 @@ pub async fn run(url: &str) -> Result<()> {
     let shift = must(
         "create PA2 shift",
         attendance
-            .create_shift_template(
+            .create_shift_template(db,
                 &manager,
                 COMPANY,
                 &NewShiftTemplate {
@@ -185,7 +188,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "plan draft",
         attendance
-            .plan_roster_entry(
+            .plan_roster_entry(db,
                 &manager,
                 COMPANY,
                 employee,
@@ -198,14 +201,14 @@ pub async fn run(url: &str) -> Result<()> {
         "draft hidden from employee",
         must(
             "self roster before publication",
-            attendance.self_roster(&staff, COMPANY, today, 14).await,
+            attendance.self_roster(db, &staff, COMPANY, today, 14).await,
         )?
         .is_empty(),
     )?;
     let grid = must(
         "search roster",
         attendance
-            .roster(&manager, COMPANY, today, 14, Some("E-002"))
+            .roster(db, &manager, COMPANY, today, 14, Some("E-002"))
             .await,
     )?;
     check(
@@ -217,13 +220,13 @@ pub async fn run(url: &str) -> Result<()> {
         must(
             "publish draft",
             attendance
-                .publish_roster(&manager, COMPANY, today, today)
+                .publish_roster(db, &manager, COMPANY, today, today)
                 .await,
         )? == 1,
     )?;
     let published = must(
         "published self roster",
-        attendance.self_roster(&staff, COMPANY, today, 14).await,
+        attendance.self_roster(db, &staff, COMPANY, today, 14).await,
     )?;
     check(
         "published shift joins template",
@@ -232,14 +235,14 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "plan published removal",
         attendance
-            .plan_roster_entry(&manager, COMPANY, employee, today, RosterValue::None)
+            .plan_roster_entry(db, &manager, COMPANY, employee, today, RosterValue::None)
             .await,
     )?;
     check(
         "pending removal retains publication",
         must(
             "self roster with removal pending",
-            attendance.self_roster(&staff, COMPANY, today, 14).await,
+            attendance.self_roster(db, &staff, COMPANY, today, 14).await,
         )?
         .len()
             == 1,
@@ -247,21 +250,21 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "publish removal",
         attendance
-            .publish_roster(&manager, COMPANY, today, today)
+            .publish_roster(db, &manager, COMPANY, today, today)
             .await,
     )?;
     check(
         "published removal gone",
         must(
             "self roster after removal",
-            attendance.self_roster(&staff, COMPANY, today, 14).await,
+            attendance.self_roster(db, &staff, COMPANY, today, 14).await,
         )?
         .is_empty(),
     )?;
     must(
         "plan rest",
         attendance
-            .plan_roster_entry(&manager, COMPANY, employee, today, RosterValue::Rest)
+            .plan_roster_entry(db, &manager, COMPANY, employee, today, RosterValue::Rest)
             .await,
     )?;
     check(
@@ -269,31 +272,31 @@ pub async fn run(url: &str) -> Result<()> {
         must(
             "clear rest",
             attendance
-                .plan_roster_entry(&manager, COMPANY, employee, today, RosterValue::None)
+                .plan_roster_entry(db, &manager, COMPANY, employee, today, RosterValue::None)
                 .await,
         )?
         .is_none(),
     )?;
     refused_as(
         "period over 31 days",
-        attendance.roster(&manager, COMPANY, today, 32, None).await,
+        attendance.roster(db, &manager, COMPANY, today, 32, None).await,
         |e| matches!(e, AttendanceError::InvalidPeriod),
     )?;
     refused_as(
         "roster viewer without grant",
-        attendance.roster(&viewer, COMPANY, today, 1, None).await,
+        attendance.roster(db, &viewer, COMPANY, today, 1, None).await,
         |e| matches!(e, AttendanceError::Unauthorized),
     )?;
     must(
         "retire shift",
         attendance
-            .set_shift_template_status(&manager, COMPANY, shift.id, "retired")
+            .set_shift_template_status(db, &manager, COMPANY, shift.id, "retired")
             .await,
     )?;
     refused_as(
         "retired shift refused",
         attendance
-            .plan_roster_entry(
+            .plan_roster_entry(db,
                 &manager,
                 COMPANY,
                 employee,
@@ -315,7 +318,7 @@ pub async fn run(url: &str) -> Result<()> {
     let submitted = must(
         "submit missing punch",
         attendance
-            .submit_adjustment(&staff, COMPANY, &request)
+            .submit_adjustment(db, &staff, COMPANY, &request)
             .await,
     )?;
     check(
@@ -323,7 +326,7 @@ pub async fn run(url: &str) -> Result<()> {
         must(
             "replay request",
             attendance
-                .submit_adjustment(&staff, COMPANY, &request)
+                .submit_adjustment(db, &staff, COMPANY, &request)
                 .await,
         )?
         .id == submitted.id,
@@ -331,7 +334,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "changed key facts",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -345,7 +348,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "duplicate with different key",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -359,7 +362,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "future clock",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -378,7 +381,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "outside window",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -397,20 +400,20 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "requester cannot approve",
         attendance
-            .decide_adjustment(&staff, COMPANY, submitted.id, "approve", None)
+            .decide_adjustment(db, &staff, COMPANY, submitted.id, "approve", None)
             .await,
         |e| matches!(e, AttendanceError::SelfApproval),
     )?;
     refused_as(
         "reject needs note",
         attendance
-            .decide_adjustment(&manager, COMPANY, submitted.id, "reject", Some(" "))
+            .decide_adjustment(db, &manager, COMPANY, submitted.id, "reject", Some(" "))
             .await,
         |e| matches!(e, AttendanceError::NoteRequired),
     )?;
     let queue = must(
         "approver queue",
-        attendance.pending_adjustments(&manager, COMPANY).await,
+        attendance.pending_adjustments(db, &manager, COMPANY).await,
     )?;
     check(
         "queue resolves employee name",
@@ -421,7 +424,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "require location",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -434,7 +437,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "self clock needs coordinates",
         attendance
-            .self_clock(
+            .self_clock(db,
                 &staff,
                 COMPANY,
                 EventType::In,
@@ -448,7 +451,7 @@ pub async fn run(url: &str) -> Result<()> {
     let approved = must(
         "approve adjustment without geofence",
         attendance
-            .decide_adjustment(
+            .decide_adjustment(db,
                 &manager,
                 COMPANY,
                 submitted.id,
@@ -464,14 +467,14 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "cannot decide twice",
         attendance
-            .decide_adjustment(&manager, COMPANY, submitted.id, "reject", Some("No"))
+            .decide_adjustment(db, &manager, COMPANY, submitted.id, "reject", Some("No"))
             .await,
         |e| matches!(e, AttendanceError::NotPending),
     )?;
     let cancelled = must(
         "another request",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -485,20 +488,20 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "cancel own pending",
         attendance
-            .cancel_adjustment(&staff, COMPANY, cancelled.id)
+            .cancel_adjustment(db, &staff, COMPANY, cancelled.id)
             .await,
     )?;
     refused_as(
         "cannot cancel twice",
         attendance
-            .cancel_adjustment(&staff, COMPANY, cancelled.id)
+            .cancel_adjustment(db, &staff, COMPANY, cancelled.id)
             .await,
         |e| matches!(e, AttendanceError::NotPending),
     )?;
     let rejected = must(
         "resubmit cancelled punch",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -512,7 +515,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "reject with note",
         attendance
-            .decide_adjustment(
+            .decide_adjustment(db,
                 &manager,
                 COMPANY,
                 rejected.id,
@@ -523,12 +526,12 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         "own adjustment history",
-        attendance.self_adjustments(&staff, COMPANY).await,
+        attendance.self_adjustments(db, &staff, COMPANY).await,
     )?;
     must(
         "disable location",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -541,13 +544,13 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "self browser clock",
         attendance
-            .self_clock(&staff, COMPANY, EventType::Out, "pa2-web", None, None)
+            .self_clock(db, &staff, COMPANY, EventType::Out, "pa2-web", None, None)
             .await,
     )?;
     must(
         "disable clock",
         attendance
-            .put_rules(
+            .put_rules(db,
                 &manager,
                 COMPANY,
                 &RuleChanges {
@@ -560,7 +563,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "disabled self clock",
         attendance
-            .self_clock(&staff, COMPANY, EventType::In, "pa2-disabled", None, None)
+            .self_clock(db, &staff, COMPANY, EventType::In, "pa2-disabled", None, None)
             .await,
         |e| matches!(e, AttendanceError::SelfClockUnavailable),
     )?;
@@ -576,7 +579,7 @@ pub async fn run(url: &str) -> Result<()> {
     let first: AllowanceRule = must(
         "first allowance version",
         attendance
-            .create_allowance_rule(&manager, COMPANY, &base)
+            .create_allowance_rule(db, &manager, COMPANY, &base)
             .await,
     )?;
     let later = today
@@ -585,7 +588,7 @@ pub async fn run(url: &str) -> Result<()> {
     let second = must(
         "next allowance version closes first",
         attendance
-            .create_allowance_rule(
+            .create_allowance_rule(db,
                 &manager,
                 COMPANY,
                 &NewAllowanceRule {
@@ -598,7 +601,7 @@ pub async fn run(url: &str) -> Result<()> {
     let first_now = must(
         "read ended version",
         attendance
-            .get_allowance_rule(&manager, COMPANY, first.id)
+            .get_allowance_rule(db, &manager, COMPANY, first.id)
             .await,
     )?;
     check(
@@ -614,7 +617,7 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "overlap refused",
         attendance
-            .create_allowance_rule(
+            .create_allowance_rule(db,
                 &manager,
                 COMPANY,
                 &NewAllowanceRule {
@@ -630,13 +633,13 @@ pub async fn run(url: &str) -> Result<()> {
     let ended = must(
         "end active version earlier",
         attendance
-            .end_allowance_rule(&manager, COMPANY, second.id, later)
+            .end_allowance_rule(db, &manager, COMPANY, second.id, later)
             .await,
     )?;
     refused_as(
         "end cannot be extended",
         attendance
-            .end_allowance_rule(
+            .end_allowance_rule(db,
                 &manager,
                 COMPANY,
                 second.id,
@@ -650,21 +653,21 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "end before start",
         attendance
-            .end_allowance_rule(&manager, COMPANY, second.id, today)
+            .end_allowance_rule(db, &manager, COMPANY, second.id, today)
             .await,
         |e| matches!(e, AttendanceError::Invalid(_)),
     )?;
     must(
         "retire version",
         attendance
-            .retire_allowance_rule(&manager, COMPANY, second.id)
+            .retire_allowance_rule(db, &manager, COMPANY, second.id)
             .await,
     )?;
     check("ended value preserved", ended.value == base.value)?;
     refused_as(
         "same company code date stays unique after retirement",
         attendance
-            .create_allowance_rule(
+            .create_allowance_rule(db,
                 &manager,
                 COMPANY,
                 &NewAllowanceRule {
@@ -677,11 +680,11 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         "payroll allowance read",
-        attendance.list_allowance_rules(&manager, COMPANY).await,
+        attendance.list_allowance_rules(db, &manager, COMPANY).await,
     )?;
     // Revocation and account relinking must take effect on the next call with an earlier Scope.
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             ROSTER_MANAGE,
@@ -691,12 +694,12 @@ pub async fn run(url: &str) -> Result<()> {
     refused_as(
         "revoked roster grant",
         attendance
-            .plan_roster_entry(&manager, COMPANY, employee, today, RosterValue::Rest)
+            .plan_roster_entry(db, &manager, COMPANY, employee, today, RosterValue::Rest)
             .await,
         |e| matches!(e, AttendanceError::Unauthorized),
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             ROSTER_MANAGE,
@@ -706,13 +709,13 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     users
-        .unlink(&admin, STAFF)
+        .unlink(db, &admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     refused_as(
         "old scope cannot submit after unlink",
         attendance
-            .submit_adjustment(
+            .submit_adjustment(db,
                 &staff,
                 COMPANY,
                 &NewAdjustment {
@@ -724,14 +727,14 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, AttendanceError::NotLinked),
     )?;
     users
-        .link_person(
+        .link_person(db,
             &admin,
             STAFF,
             PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         STAFF,

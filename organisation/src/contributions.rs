@@ -5,7 +5,7 @@
 //! position scan reads through, and the Organisation explorer under Team.
 use crate::{agent::DEFINITIONS_VALUE, port::PositionsPort, Organisation, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::contributions::{
     Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
@@ -54,7 +54,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Organisation {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                 });
@@ -67,7 +66,6 @@ inventory::submit! {
         }, Service {
             id: PAGES,
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?,
                 services.get(bilibi_people_workforce::SERVICE)?,
             ))))),

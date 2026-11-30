@@ -5,7 +5,7 @@
 //! People references menu leaf.
 use crate::{ReferenceData, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -53,7 +53,6 @@ inventory::submit! {
                 id: SERVICE,
                 factory: |services| {
                     Ok(Arc::new(ReferenceData::new(
-                        services.get::<Db>("base/database.pool")?.as_ref().clone(),
                         services.get::<MutationBoundary>("base/database.mutations")?,
                     )))
                 },
@@ -61,13 +60,11 @@ inventory::submit! {
             Service {
                 id: PAGES,
                 factory: |services| {
-                    let db = services.get::<Db>("base/database.pool")?.as_ref().clone();
                     let references = ReferenceData::new(
-                        db.clone(),
                         services.get::<MutationBoundary>("base/database.mutations")?,
                     );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                        crate::web::Pages::new(db, references),
+                        crate::web::Pages::new(references),
                     ))))
                 },
             },

@@ -5,26 +5,22 @@ use crate::{
     store::{self, Kind},
     *,
 };
+use bilibi_database::Db;
 use serde_json::json;
 use std::collections::BTreeSet;
 impl Payroll {
     /// Freeze one period/currency, exactly once. No intake or calculation is implied.
     pub async fn freeze_setup(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         period_id: i64,
         currency: &str,
     ) -> Result<Run> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut c,
-                scope,
-                company,
-                MANAGE,
-                "people.payroll.freeze_setup",
-            )
+            .begin(c, scope, company, MANAGE, "people.payroll.freeze_setup")
             .await?;
         self.workforce
             .company(tx.sql(), scope, company)
@@ -45,25 +41,28 @@ impl Payroll {
         {
             return Err(PayrollError::RunUnavailable);
         }
-        let mut sources = self.sources(scope, company).await?;
+        let mut sources = self.sources_on(tx.sql(), scope, company).await?;
         let from = period.starts_on.parse().map_err(|_| Error::Internal)?;
         let to = period.ends_on.parse().map_err(|_| Error::Internal)?;
         let mut requested = BTreeSet::new();
         for id in self
             .leave
-            .requested_type_ids(scope, company, from, to)
+            .requested_type_ids_on(tx.sql(), scope, company, from, to)
             .await?
         {
             requested.insert(("leave".to_owned(), id.to_string()));
         }
         for id in self
             .claims
-            .requested_claim_type_ids(scope, company, from, to)
+            .requested_claim_type_ids_on(tx.sql(), scope, company, from, to)
             .await?
         {
             requested.insert(("claims".to_owned(), id.to_string()));
         }
-        let rules = self.attendance.list_allowance_rules(scope, company).await?;
+        let rules = self
+            .attendance
+            .list_allowance_rules_on(tx.sql(), scope, company)
+            .await?;
         let rules: Vec<_> = rules
             .iter()
             .filter(|r| rule_overlaps(r, &period.starts_on, Some(&period.ends_on)))
@@ -156,12 +155,14 @@ impl Payroll {
     /// Bilimbi's name for the same freeze; retained for page and follow-on callers.
     pub async fn create_run(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         period: i64,
         currency: &str,
     ) -> Result<Run> {
-        self.freeze_setup(scope, company, period, currency).await
+        self.freeze_setup(db, scope, company, period, currency)
+            .await
     }
 }
 fn effective(period: &Period, from: &str, to: Option<&str>) -> bool {

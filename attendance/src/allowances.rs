@@ -4,7 +4,7 @@ use crate::{
     workflow::{action, decode, lock},
     Attendance, AttendanceError as Refusal, FieldError, Result, ALLOWANCES_MANAGE,
 };
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -136,11 +136,21 @@ impl Attendance {
     /// All versions, including retired ones, sorted by code and newest start. No attendance grant.
     pub async fn list_allowance_rules(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<AllowanceRule>> {
-        let c = self.db.get().await.map_err(Error::from)?;
-        crate::access::current_company(&self.workforce, &**c, scope, company_id).await?;
+        let c = db.get().await.map_err(Error::from)?;
+        self.list_allowance_rules_on(&**c, scope, company_id).await
+    }
+
+    pub async fn list_allowance_rules_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<AllowanceRule>> {
+        crate::access::current_company(&self.workforce, c, scope, company_id).await?;
         c.query(LIST_RULES, &[&scope.tenant(), &company_id])
             .await
             .map_err(Error::from)?
@@ -151,11 +161,12 @@ impl Attendance {
     /// Read one stored version of the company, with no attendance grant.
     pub async fn get_allowance_rule(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
     ) -> Result<AllowanceRule> {
-        self.list_allowance_rules(scope, company_id)
+        self.list_allowance_rules(db, scope, company_id)
             .await?
             .into_iter()
             .find(|r| r.id == id)
@@ -164,15 +175,16 @@ impl Attendance {
     /// Create an active version, ending an earlier open version and refusing any remaining overlap.
     pub async fn create_allowance_rule(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewAllowanceRule,
     ) -> Result<AllowanceRule> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.create_allowance_rule"),
             )
             .await?;
@@ -278,16 +290,17 @@ impl Attendance {
     /// End an active version inclusively, only earlier, and record the ending action.
     pub async fn end_allowance_rule(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
         until: Date,
     ) -> Result<AllowanceRule> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.end_allowance_rule"),
             )
             .await?;
@@ -311,15 +324,16 @@ impl Attendance {
     /// Retire a version without deleting its history or freeing its code/start key.
     pub async fn retire_allowance_rule(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
     ) -> Result<AllowanceRule> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.retire_allowance_rule"),
             )
             .await?;

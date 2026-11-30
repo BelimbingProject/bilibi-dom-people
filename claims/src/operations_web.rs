@@ -28,22 +28,16 @@ const PATH: &str = "/people/claims";
 
 const FORBIDDEN: &str = "You are not allowed to do that for this company.";
 struct Core {
-    db: Db,
     claims: Arc<Claims>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
-        db: Db,
         claims: Arc<Claims>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
-        Self(Arc::new(Core {
-            db,
-            claims,
-            contracts,
-        }))
+        Self(Arc::new(Core { claims, contracts }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -58,7 +52,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = Operations::new(self.0.clone(), &query)?;
             state.workspace = request.framed;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -268,8 +262,8 @@ impl Operations {
         }
         flash
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         let current = scope.current_company().map(|id| id.get());
         self.companies =
             match authorization::company_choices(&**client, scope, crate::SUBMIT, current).await {
@@ -315,8 +309,7 @@ impl Operations {
         }
         self.instance =
             Some(bilibi_system::Instance::resolve(&self.core.claims.settings, &**client).await?);
-        drop(client);
-        self.submission.load(scope).await?;
+        self.submission.load(db, scope).await?;
         self.rows.clear();
         self.employees.clear();
         self.batches.clear();
@@ -342,6 +335,7 @@ impl Operations {
                 .core
                 .claims
                 .requests(
+                    db,
                     scope,
                     company,
                     if self.record.is_some() {
@@ -363,7 +357,7 @@ impl Operations {
                 match self
                     .core
                     .claims
-                    .request_employees(scope, company, self.tab())
+                    .request_employees(db, scope, company, self.tab())
                     .await
                 {
                     Ok(rows) => self.employees = rows,
@@ -375,13 +369,13 @@ impl Operations {
                 self.waiting = self
                     .core
                     .claims
-                    .handoff_waiting(scope, company)
+                    .handoff_waiting(db, scope, company)
                     .await
                     .unwrap_or_default();
                 self.batches = self
                     .core
                     .claims
-                    .handoff_batches(scope, company)
+                    .handoff_batches(db, scope, company)
                     .await
                     .unwrap_or_default();
             }
@@ -401,7 +395,13 @@ impl Operations {
         }
         Ok(())
     }
-    async fn permitted(&mut self, scope: &Scope, capability: &str, refusal: &str) -> Result<bool> {
+    async fn permitted(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        capability: &str,
+        refusal: &str,
+    ) -> Result<bool> {
         let company = self
             .pending
             .as_ref()
@@ -413,7 +413,7 @@ impl Operations {
             self.message(StatusKind::Error, refusal);
             return Ok(false);
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         let allowed = authorization::allowed(&**client, scope, company, APPROVE).await
             && authorization::allowed(&**client, scope, company, capability).await;
         if !allowed {
@@ -446,7 +446,13 @@ impl Operations {
         };
         self.message(StatusKind::Error, text);
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         let action = match event {
             "approve" => Some(Action::Approve),
@@ -469,7 +475,7 @@ impl Operations {
         };
         if let Some(capability) = capability {
             if !self
-                .permitted(scope, capability, selection_refusal(event))
+                .permitted(db, scope, capability, selection_refusal(event))
                 .await?
             {
                 return Ok(());
@@ -478,7 +484,9 @@ impl Operations {
         match event {
             "clear-flash" => {
                 self.flash = None;
-                self.submission.event(scope, credential, payload).await?;
+                self.submission
+                    .event(db, scope, credential, payload)
+                    .await?;
             }
             "cancel" => self.clear(),
             "filters" => {
@@ -646,6 +654,7 @@ impl Operations {
                         .core
                         .contracts
                         .submit(
+                            db,
                             &bilibi_agent_api::page::Call {
                                 scope,
                                 credential,
@@ -1180,7 +1189,7 @@ impl LiveState<Scope, Error> for Operations {
                     self.columns = queue_columns(self.tab())?;
                 }
                 LiveInput::Event(payload) => {
-                    self.load(request.scope).await?;
+                    self.load(request.db, request.scope).await?;
                     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
                     if matches!(
                         kind,
@@ -1191,18 +1200,18 @@ impl LiveState<Scope, Error> for Operations {
                             | "open_types_grid"
                     ) {
                         self.submission
-                            .event(request.scope, request.credential, payload)
+                            .event(request.db, request.scope, request.credential, payload)
                             .await?;
                         if let Some(message) = self.submission.take_flash() {
                             self.flash = Some(message);
                         }
                     } else {
-                        self.event(request.scope, request.credential, payload)
+                        self.event(request.db, request.scope, request.credential, payload)
                             .await?;
                     }
                 }
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

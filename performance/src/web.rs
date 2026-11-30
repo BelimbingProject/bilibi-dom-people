@@ -2,7 +2,7 @@
 //! and bounded owner-provided choices. Every commit consumes server-held input.
 use crate::*;
 use askama::Template;
-use bilibi_database::{Error, Result as UiResult};
+use bilibi_database::{Db, Error, Result as UiResult};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{
@@ -50,7 +50,7 @@ impl UiPage<Scope, Error> for Pages {
                 request.query,
             )?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -232,48 +232,66 @@ impl Command {
             Self::Respond(..) => SELF_VIEW,
         }
     }
-    async fn commit(self, service: &Performance, scope: &Scope, company: i64) -> Result<()> {
+    async fn commit(
+        self,
+        db: &mut bilibi_database::Db,
+        service: &Performance,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
         match self {
             Self::Description(input) => service
-                .draft_description(scope, company, &input)
+                .draft_description(db, scope, company, &input)
                 .await
                 .map(|_| ()),
-            Self::Definition(input) => service.define_kpi(scope, company, &input).await.map(|_| ()),
+            Self::Definition(input) => service
+                .define_kpi(db, scope, company, &input)
+                .await
+                .map(|_| ()),
             Self::Target(input) => service
-                .propose_target(scope, company, &input)
+                .propose_target(db, scope, company, &input)
                 .await
                 .map(|_| ()),
             Self::AmendTarget(id, input) => service
-                .amend_target(scope, company, id, &input)
+                .amend_target(db, scope, company, id, &input)
                 .await
                 .map(|_| ()),
             Self::Observation(input) => service
-                .record_observation(scope, company, &input)
+                .record_observation(db, scope, company, &input)
                 .await
                 .map(|_| ()),
             Self::CorrectObservation(id, input) => service
-                .correct_observation(scope, company, id, &input)
+                .correct_observation(db, scope, company, id, &input)
                 .await
                 .map(|_| ()),
             Self::Review(input) => service
-                .draft_review(scope, company, &input)
+                .draft_review(db, scope, company, &input)
                 .await
                 .map(|_| ()),
             Self::CorrectReview(id, input) => service
-                .correct_review(scope, company, id, &input)
+                .correct_review(db, scope, company, id, &input)
                 .await
                 .map(|_| ()),
             Self::ReviewTarget(id, note) => service
-                .review_target(scope, company, id, &note)
+                .review_target(db, scope, company, id, &note)
                 .await
                 .map(|_| ()),
             Self::PublishDescription(id) => service
-                .publish_description(scope, company, id)
+                .publish_description(db, scope, company, id)
                 .await
                 .map(|_| ()),
-            Self::PublishTarget(id) => service.publish_target(scope, company, id).await.map(|_| ()),
-            Self::Release(id) => service.release_review(scope, company, id).await.map(|_| ()),
-            Self::Respond(id, text) => service.respond(scope, company, id, &text).await.map(|_| ()),
+            Self::PublishTarget(id) => service
+                .publish_target(db, scope, company, id)
+                .await
+                .map(|_| ()),
+            Self::Release(id) => service
+                .release_review(db, scope, company, id)
+                .await
+                .map(|_| ()),
+            Self::Respond(id, text) => service
+                .respond(db, scope, company, id, &text)
+                .await
+                .map(|_| ()),
         }
     }
 }
@@ -365,12 +383,12 @@ impl State {
             page_size: self.lists[0].state.page_size as i64,
         }
     }
-    async fn load(&mut self, scope: &Scope) -> UiResult<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> UiResult<()> {
         // The current company belongs to the authenticated account; forms never choose it.
         self.company = match scope.current_company() {
             Some(id) => id.get(),
             None => {
-                let client = self.service.db.get().await?;
+                let client = db.get().await?;
                 bilibi_people_workforce::authorization::selectable_companies(
                     &**client,
                     scope,
@@ -393,7 +411,7 @@ impl State {
             self.total = 0;
             return Ok(());
         }
-        let client = self.service.db.get().await?;
+        let client = db.get().await?;
         self.instance = Some(bilibi_system::Instance::resolve(&self.settings, &**client).await?);
         self.display = match self
             .display_policy
@@ -422,17 +440,18 @@ impl State {
             }
             Err(error) => return Err(error),
         };
-        drop(client);
         self.permissions.clear();
         for capability in CAPABILITIES {
             self.permissions.insert(
                 capability,
-                self.service.allowed(scope, self.company, capability).await,
+                self.service
+                    .allowed(db, scope, self.company, capability)
+                    .await,
             );
         }
         let result = if self.my {
             self.service
-                .my_records(scope, self.company, self.options())
+                .my_records(db, scope, self.company, self.options())
                 .await
                 .map(|records| {
                     self.total = records.reviews.total as u64;
@@ -443,10 +462,16 @@ impl State {
             async {
                 let page = self
                     .service
-                    .reviews(scope, self.company, self.options())
+                    .reviews(db, scope, self.company, self.options())
                     .await?;
-                let planning = self.service.planning_records(scope, self.company).await?;
-                let choices = self.service.planning_choices(scope, self.company).await?;
+                let planning = self
+                    .service
+                    .planning_records(db, scope, self.company)
+                    .await?;
+                let choices = self
+                    .service
+                    .planning_choices(db, scope, self.company)
+                    .await?;
                 self.total = page.total as u64;
                 self.lists[0].state.page = page.page as u64;
                 self.reviews = page.rows;
@@ -490,7 +515,7 @@ impl State {
                 .min((m.targets.len() as u64).div_ceil(list.page_size).max(1));
         }
         if let Some(id) = self.selected.as_ref().map(|r| r.review.id) {
-            self.selected = self.service.review(scope, self.company, id).await.ok();
+            self.selected = self.service.review(db, scope, self.company, id).await.ok();
         }
         Ok(())
     }
@@ -506,10 +531,21 @@ impl State {
         }
         query
     }
-    async fn permitted(&mut self, scope: &Scope, capability: &str) -> bool {
+    async fn permitted(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        capability: &str,
+    ) -> bool {
         let page_cap = if self.my { SELF_VIEW } else { VIEW };
-        if !self.service.allowed(scope, self.company, page_cap).await
-            || !self.service.allowed(scope, self.company, capability).await
+        if !self
+            .service
+            .allowed(db, scope, self.company, page_cap)
+            .await
+            || !self
+                .service
+                .allowed(db, scope, self.company, capability)
+                .await
         {
             self.pending = None;
             self.message(
@@ -521,7 +557,12 @@ impl State {
             true
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> UiResult<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> UiResult<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if event == "clear-flash" {
             self.flash = None;
@@ -541,11 +582,14 @@ impl State {
                     );
                     return Ok(());
                 }
-                if self.permitted(scope, pending.command.capability()).await {
+                if self
+                    .permitted(db, scope, pending.command.capability())
+                    .await
+                {
                     let response = matches!(pending.command, Command::Respond(..));
                     match pending
                         .command
-                        .commit(&self.service, scope, pending.company)
+                        .commit(db, &self.service, scope, pending.company)
                         .await
                     {
                         Ok(()) => {
@@ -573,7 +617,7 @@ impl State {
                 self.message(StatusKind::Error, PerformanceError::NotFound.to_string());
                 return Ok(());
             }
-            if !self.permitted(scope, cap).await {
+            if !self.permitted(db, scope, cap).await {
                 return Ok(());
             }
             if self.pending.is_some() {
@@ -609,7 +653,7 @@ impl State {
         }
         if event == "select" {
             if let Some(id) = event_id(payload) {
-                match self.service.review(scope, self.company, id).await {
+                match self.service.review(db, scope, self.company, id).await {
                     Ok(record) => self.selected = Some(record),
                     Err(error) => self.refused(error),
                 }
@@ -1775,11 +1819,11 @@ impl LiveState<Scope, Error> for State {
                     self.selected = None;
                 }
                 LiveInput::Event(payload) => {
-                    self.load(request.scope).await?;
-                    self.event(request.scope, payload).await?;
+                    self.load(request.db, request.scope).await?;
+                    self.event(request.db, request.scope, payload).await?;
                 }
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.query(),

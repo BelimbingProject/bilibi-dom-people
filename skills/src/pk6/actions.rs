@@ -6,6 +6,7 @@ use crate::{
     ScoreView, Skill, ACTIONS_APPROVE, ACTIONS_MANAGE, ACTIONS_UPDATE, ACTIONS_VIEW,
 };
 use askama::Template;
+use bilibi_database::Db;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest},
     Tab, Tabs,
@@ -142,8 +143,10 @@ impl Actions {
             request_key: key(),
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        self.company.load(&self.core, scope, ACTIONS_VIEW).await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
+        self.company
+            .load(db, &self.core, scope, ACTIONS_VIEW)
+            .await?;
         self.rows.clear();
         self.types.clear();
         self.people.clear();
@@ -157,17 +160,17 @@ impl Actions {
         if let Some(c) = self.company.selected.as_ref() {
             self.can_propose = self
                 .company
-                .allowed(&self.core, scope, ACTIONS_MANAGE)
+                .allowed(db, &self.core, scope, ACTIONS_MANAGE)
                 .await;
             self.can_approve = self
                 .company
-                .allowed(&self.core, scope, ACTIONS_APPROVE)
+                .allowed(db, &self.core, scope, ACTIONS_APPROVE)
                 .await;
             self.can_update = self
                 .company
-                .allowed(&self.core, scope, ACTIONS_UPDATE)
+                .allowed(db, &self.core, scope, ACTIONS_UPDATE)
                 .await;
-            let client = self.core.db.get().await?;
+            let client = db.get().await?;
             self.linked = self
                 .core
                 .skills
@@ -175,14 +178,16 @@ impl Actions {
                 .linked_employee(&**client, scope, c.id)
                 .await
                 .unwrap_or(None);
-            drop(client);
             let result = if self.owned {
                 self.core
                     .skills
-                    .owned_actions(scope, c.id, self.group)
+                    .owned_actions(db, scope, c.id, self.group)
                     .await
             } else {
-                self.core.skills.list_actions(scope, c.id, self.group).await
+                self.core
+                    .skills
+                    .list_actions(db, scope, c.id, self.group)
+                    .await
             };
             match result {
                 Ok(rows) => {
@@ -191,7 +196,7 @@ impl Actions {
                     self.types = self
                         .core
                         .skills
-                        .list_action_types(scope, c.id)
+                        .list_action_types(db, scope, c.id)
                         .await
                         .unwrap_or_default()
                         .into_iter()
@@ -201,19 +206,24 @@ impl Actions {
                         self.people = self
                             .core
                             .skills
-                            .action_people(scope, c.id)
+                            .action_people(db, scope, c.id)
                             .await
                             .unwrap_or_default();
                         self.skills = self
                             .core
                             .skills
-                            .list_skills(scope, c.id)
+                            .list_skills(db, scope, c.id)
                             .await
                             .unwrap_or_default()
                             .into_iter()
                             .filter(|s| s.active)
                             .collect();
-                        self.gaps = self.core.skills.gaps(scope, c.id).await.unwrap_or_default();
+                        self.gaps = self
+                            .core
+                            .skills
+                            .gaps(db, scope, c.id)
+                            .await
+                            .unwrap_or_default();
                     }
                 }
                 Err(e) => self.flash.error(&message(&e)),
@@ -221,7 +231,7 @@ impl Actions {
             self.history = if let Some(id) = self.history_id {
                 self.core
                     .skills
-                    .action_events(scope, c.id, id)
+                    .action_events(db, scope, c.id, id)
                     .await
                     .unwrap_or_default()
             } else {
@@ -251,13 +261,16 @@ impl Actions {
         }
         q
     }
-    async fn authorize(&mut self, scope: &Scope, cap: &str) -> bool {
-        let ok = self.company.allowed(&self.core, scope, ACTIONS_VIEW).await
-            && (self.company.allowed(&self.core, scope, cap).await
+    async fn authorize(&mut self, db: &bilibi_database::Db, scope: &Scope, cap: &str) -> bool {
+        let ok = self
+            .company
+            .allowed(db, &self.core, scope, ACTIONS_VIEW)
+            .await
+            && (self.company.allowed(db, &self.core, scope, cap).await
                 || (cap == ACTIONS_UPDATE
                     && self
                         .company
-                        .allowed(&self.core, scope, ACTIONS_MANAGE)
+                        .allowed(db, &self.core, scope, ACTIONS_MANAGE)
                         .await));
         if !ok {
             self.pending = None;
@@ -265,7 +278,12 @@ impl Actions {
         }
         ok
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         let event = text(payload, "type");
         match event {
             "clear-flash" => self.flash.clear(payload),
@@ -274,7 +292,7 @@ impl Actions {
             "dismiss_confirm" => self.pending = None,
             "hide_progress" => self.progress_id = None,
             "show_progress" => {
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 self.progress_id = id(payload, "id").filter(|id| {
                     self.rows
                         .iter()
@@ -293,7 +311,7 @@ impl Actions {
                 return Ok(true);
             }
             "show_history" => {
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 self.history_id =
                     id(payload, "id").filter(|id| self.rows.iter().any(|r| r.action.id == *id));
                 return Ok(true);
@@ -301,27 +319,27 @@ impl Actions {
             "confirm" => {
                 if let Some(p) = self.pending.take() {
                     if self.company.id != Some(p.company)
-                        || !self.authorize(scope, p.command.capability()).await
+                        || !self.authorize(db, scope, p.command.capability()).await
                     {
                         return Ok(true);
                     }
                     let s = &self.core.skills;
                     let result = match &p.command {
-                        Command::Propose(a) => s.propose_action(scope, p.company, a).await,
-                        Command::Approve(id) => s.approve_action(scope, p.company, *id).await,
-                        Command::Start(id) => s.start_action(scope, p.company, *id).await,
+                        Command::Propose(a) => s.propose_action(db, scope, p.company, a).await,
+                        Command::Approve(id) => s.approve_action(db, scope, p.company, *id).await,
+                        Command::Start(id) => s.start_action(db, scope, p.company, *id).await,
                         Command::Hold(id, reason) => {
-                            s.hold_action(scope, p.company, *id, reason).await
+                            s.hold_action(db, scope, p.company, *id, reason).await
                         }
                         Command::Complete(id, evidence, due) => {
-                            s.complete_action(scope, p.company, *id, evidence, *due)
+                            s.complete_action(db, scope, p.company, *id, evidence, *due)
                                 .await
                         }
                         Command::Cancel(id, reason) => {
-                            s.cancel_action(scope, p.company, *id, reason).await
+                            s.cancel_action(db, scope, p.company, *id, reason).await
                         }
                         Command::Link(id, assessment) => {
-                            s.link_action_reassessment(scope, p.company, *id, *assessment)
+                            s.link_action_reassessment(db, scope, p.company, *id, *assessment)
                                 .await
                         }
                     };
@@ -341,7 +359,7 @@ impl Actions {
                 return Ok(true);
             }
             "create_action" => {
-                if !self.authorize(scope, ACTIONS_MANAGE).await {
+                if !self.authorize(db, scope, ACTIONS_MANAGE).await {
                     return Ok(true);
                 }
                 // Known fields only, preserving the 2,000-character evidence limit.
@@ -382,10 +400,10 @@ impl Actions {
                 } else {
                     ACTIONS_UPDATE
                 };
-                if !self.authorize(scope, cap).await {
+                if !self.authorize(db, scope, cap).await {
                     return Ok(true);
                 }
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 let target = id(payload, "id");
                 let Some(view) = self.rows.iter().find(|r| Some(r.action.id) == target) else {
                     self.flash.error("That record is not available to you.");
@@ -949,7 +967,7 @@ impl LiveState<Scope, Error> for Actions {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
                 LiveInput::Params(q) => {
                     let company = params::positive_id(q.get("company_id").map(String::as_str));
                     if self.company.id != company {
@@ -971,7 +989,7 @@ impl LiveState<Scope, Error> for Actions {
                 }
                 LiveInput::Refresh => true,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.query(),

@@ -79,7 +79,7 @@ fn new_session(event_id: i64, name: &str, zone: &str, starts: &str, ends: &str) 
 
 /// Runs the block; `admin` holds every capability, `manager` is the Tenant
 /// Owner affiliated with Company 001, `viewer` holds nothing.
-pub(crate) async fn run(
+pub(crate) async fn run(db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -91,12 +91,11 @@ pub(crate) async fn run(
     let grants = services.get::<Grants>("base/authz.grants")?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
 
     // Bilimbi grants no Training key to a system role: an administrator does.
     for key in CAPABILITIES {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 MANAGER,
                 key,
@@ -109,15 +108,15 @@ pub(crate) async fn run(
     println!("admin grants manager@example.test {CAPABILITIES:?}");
     println!(
         "manager may manage sessions in company {COMPANY}: {}; viewer: {}",
-        training.allowed(manager, COMPANY, SESSIONS_MANAGE).await,
-        training.allowed(viewer, COMPANY, SESSIONS_MANAGE).await
+        training.allowed(db, manager, COMPANY, SESSIONS_MANAGE).await,
+        training.allowed(db, viewer, COMPANY, SESSIONS_MANAGE).await
     );
 
     // Other slices may archive the shared second company. Own this cross-company
     // fixture so the catalog proof stays independent of their final state.
     let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
     let other_company = match companies
-        .create_company(
+        .create_company(db,
             admin,
             &NewCompany {
                 name: "Training scope proof".into(),
@@ -138,7 +137,7 @@ pub(crate) async fn run(
     let safety = show(
         "manager adds course safety-101",
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -153,7 +152,7 @@ pub(crate) async fn run(
     let first_aid = show(
         "manager adds course first-aid without a description",
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -168,7 +167,7 @@ pub(crate) async fn run(
     show(
         "manager adds safety-101 again",
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -182,7 +181,7 @@ pub(crate) async fn run(
     show(
         "manager adds a course with the code 'Bad Code!' and a blank name",
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -196,7 +195,7 @@ pub(crate) async fn run(
     show(
         "viewer adds a course",
         training
-            .create_course(
+            .create_course(db,
                 viewer,
                 COMPANY,
                 &NewCourse {
@@ -210,7 +209,7 @@ pub(crate) async fn run(
     show(
         &format!("manager adds a course in company {OTHER_TENANT_COMPANY} (another tenant's)"),
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 OTHER_TENANT_COMPANY,
                 &NewCourse {
@@ -224,7 +223,7 @@ pub(crate) async fn run(
     let onboarding = show(
         &format!("manager adds course onboarding in company {other_company} (tenant-wide reach)"),
         training
-            .create_course(
+            .create_course(db,
                 manager,
                 other_company,
                 &NewCourse {
@@ -239,7 +238,7 @@ pub(crate) async fn run(
     show(
         "manager renames safety-101 and sets its description",
         training
-            .update_course(
+            .update_course(db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -254,7 +253,7 @@ pub(crate) async fn run(
     show(
         "manager clears safety-101's description with an empty text",
         training
-            .update_course(
+            .update_course(db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -268,7 +267,7 @@ pub(crate) async fn run(
     show(
         "manager renames safety-101 to a 161-character name",
         training
-            .update_course(
+            .update_course(db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -282,30 +281,30 @@ pub(crate) async fn run(
     show(
         "manager deactivates first-aid",
         training
-            .set_course_active(manager, COMPANY, first_aid.id, false)
+            .set_course_active(db, manager, COMPANY, first_aid.id, false)
             .await,
     );
     show(
         "manager updates course #999",
         training
-            .set_course_active(manager, COMPANY, 999, false)
+            .set_course_active(db, manager, COMPANY, 999, false)
             .await,
     );
     show(
         &format!("manager updates the company {other_company} course from company {COMPANY}"),
         training
-            .set_course_active(manager, COMPANY, onboarding.id, false)
+            .set_course_active(db, manager, COMPANY, onboarding.id, false)
             .await,
     );
     show(
         "viewer deactivates safety-101",
         training
-            .set_course_active(viewer, COMPANY, safety.id, false)
+            .set_course_active(db, viewer, COMPANY, safety.id, false)
             .await,
     );
     if let Some(courses) = show(
         &format!("manager lists company {COMPANY}'s courses"),
-        training.courses(manager, COMPANY).await,
+        training.courses(db, manager, COMPANY).await,
     ) {
         for course in &courses {
             println!(
@@ -320,18 +319,18 @@ pub(crate) async fn run(
     }
     show(
         "viewer lists courses",
-        training.courses(viewer, COMPANY).await,
+        training.courses(db, viewer, COMPANY).await,
     );
     show(
         "manager lists the active courses an event may deliver",
-        training.event_courses(manager, COMPANY).await,
+        training.event_courses(db, manager, COMPANY).await,
     );
 
     // Events.
     let event = show(
         "manager adds event 'Safety cohort A' for safety-101, capacity 12",
         training
-            .create_event(
+            .create_event(db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -346,7 +345,7 @@ pub(crate) async fn run(
     show(
         "manager adds an event for the inactive first-aid course",
         training
-            .create_event(
+            .create_event(db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -362,7 +361,7 @@ pub(crate) async fn run(
             "manager adds an event in company {COMPANY} for the company {other_company} course"
         ),
         training
-            .create_event(
+            .create_event(db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -376,7 +375,7 @@ pub(crate) async fn run(
     show(
         "manager adds an event with capacity 0",
         training
-            .create_event(
+            .create_event(db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -389,12 +388,12 @@ pub(crate) async fn run(
     );
     show(
         &format!("manager lists company {COMPANY}'s events"),
-        training.events(manager, COMPANY).await,
+        training.events(db, manager, COMPANY).await,
     );
 
     // The company's own zone, then sessions entered in it and elsewhere.
     {
-        let mut client = db.get().await?;
+        let mut client = db.get_mut().await?;
         let mut tx = mutations
             .begin(
                 &mut client,
@@ -416,12 +415,12 @@ pub(crate) async fn run(
     }
     show(
         &format!("company {COMPANY}'s zone after the admin sets {ZONE}"),
-        training.company_zone(manager, COMPANY).await,
+        training.company_zone(db, manager, COMPANY).await,
     );
     let morning = show(
         "manager adds session 'Morning run' 2026-11-03 09:00 to 12:00 Asia/Kuala_Lumpur",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -438,7 +437,7 @@ pub(crate) async fn run(
     show(
         "manager adds session 'Night run' 2026-11-30 22:00 to 2026-12-01 02:00 Asia/Kuala_Lumpur (crosses the month)",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -454,7 +453,7 @@ pub(crate) async fn run(
     show(
         "manager adds session 'London run' 2026-11-10 09:00:00 to 17:00:00 Europe/London (seconds given)",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -470,7 +469,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session with capacity 20 on an event of 12",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &NewSession {
@@ -489,7 +488,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session ending before it starts",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -505,7 +504,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session starting 2026-03-29 01:30 Europe/London (inside the spring gap)",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -521,7 +520,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session starting 2026-10-25 01:30 Europe/London (inside the autumn overlap)",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -537,7 +536,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session in the zone 'Mars/Olympus'",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -553,7 +552,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session with the clock '2026-11-04 nine'",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -569,7 +568,7 @@ pub(crate) async fn run(
     show(
         "manager adds a session for event #999",
         training
-            .create_session(
+            .create_session(db,
                 manager,
                 COMPANY,
                 &new_session(999, "Nowhere", ZONE, "2026-11-04T09:00", "2026-11-04T12:00"),
@@ -579,7 +578,7 @@ pub(crate) async fn run(
     show(
         "viewer adds a session",
         training
-            .create_session(
+            .create_session(db,
                 viewer,
                 COMPANY,
                 &new_session(
@@ -601,24 +600,24 @@ pub(crate) async fn run(
     if let Some((from, until, zone)) = show(
         "manager asks the company-zone bounds of November 2026",
         training
-            .company_day_bounds(manager, COMPANY, november, december)
+            .company_day_bounds(db, manager, COMPANY, november, december)
             .await,
     ) {
         println!("  window [{from}, {until}) in {zone}");
         if let Some(sessions) = show(
             "manager reads the November 2026 calendar",
-            training.calendar(manager, COMPANY, from, until).await,
+            training.calendar(db, manager, COMPANY, from, until).await,
         ) {
             print_sessions("November 2026", &sessions);
         }
         show(
             "manager reads a calendar whose end is its start",
-            training.calendar(manager, COMPANY, from, from).await,
+            training.calendar(db, manager, COMPANY, from, from).await,
         );
         show(
             "manager reads a calendar of 367 days",
             training
-                .calendar(
+                .calendar(db,
                     manager,
                     COMPANY,
                     from,
@@ -630,7 +629,7 @@ pub(crate) async fn run(
         if let Some(sessions) = show(
             "manager reads a calendar of exactly 366 days",
             training
-                .calendar(
+                .calendar(db,
                     manager,
                     COMPANY,
                     from,
@@ -643,18 +642,18 @@ pub(crate) async fn run(
         }
         show(
             "viewer reads the November 2026 calendar",
-            training.calendar(viewer, COMPANY, from, until).await,
+            training.calendar(db, viewer, COMPANY, from, until).await,
         );
     }
     if let Some((from, until, _)) = show(
         "manager asks the company-zone bounds of December 2026",
         training
-            .company_day_bounds(manager, COMPANY, december, january)
+            .company_day_bounds(db, manager, COMPANY, december, january)
             .await,
     ) {
         if let Some(sessions) = show(
             "manager reads the December 2026 calendar",
-            training.calendar(manager, COMPANY, from, until).await,
+            training.calendar(db, manager, COMPANY, from, until).await,
         ) {
             print_sessions("December 2026 (the night run crosses into it)", &sessions);
         }
@@ -670,15 +669,15 @@ pub(crate) async fn run(
         .checked_add(jiff::Span::new().nanoseconds(1))
         .map_err(|_| Error::Internal)?;
     let at_start = training
-        .calendar(manager, COMPANY, before_start, morning.starts_at)
+        .calendar(db, manager, COMPANY, before_start, morning.starts_at)
         .await
         .map_err(|_| Error::Internal)?;
     let just_after_start = training
-        .calendar(manager, COMPANY, before_start, after_start)
+        .calendar(db, manager, COMPANY, before_start, after_start)
         .await
         .map_err(|_| Error::Internal)?;
     let at_end = training
-        .calendar(
+        .calendar(db,
             manager,
             COMPANY,
             morning.ends_at,
@@ -703,7 +702,7 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?;
     if !matches!(
         training
-            .calendar(manager, COMPANY, morning.starts_at, over_limit)
+            .calendar(db, manager, COMPANY, morning.starts_at, over_limit)
             .await,
         Err(TrainingError::InvalidCalendarRange)
     ) {
@@ -713,7 +712,7 @@ pub(crate) async fn run(
 
     // The same sealed scope loses authority as soon as its grant is revoked.
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -721,10 +720,10 @@ pub(crate) async fn run(
         )
         .await?;
     let revoked = training
-        .set_course_active(manager, COMPANY, safety.id, false)
+        .set_course_active(db, manager, COMPANY, safety.id, false)
         .await;
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -795,9 +794,10 @@ pub(crate) async fn run(
 }
 
 walkthrough_step!("training", after = ["claim_workflow"], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // PT1: the Training catalog, under the ctx.manager's and ctx.viewer's scopes.
     crate::training::run(
+        &mut ctx.db,
         &ctx.services,
         &client,
         &ctx.admin,

@@ -25,13 +25,12 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) const PAGES: &str = "people/attendance.my_pages";
 const PERMISSION: &str = "You no longer have permission to use attendance self-service here.";
 struct Core {
-    db: Db,
     attendance: Arc<Attendance>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { db, attendance }))
+    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
+        Self(Arc::new(Core { attendance }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -42,7 +41,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = MyAttendance::new(self.0.clone(), r.query)?;
             state
-                .load(r.scope.ok_or(Error::Unauthorized)?, true)
+                .load(r.db, r.scope.ok_or(Error::Unauthorized)?, true)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -147,16 +146,21 @@ impl MyAttendance {
             flash: None,
         })
     }
-    async fn read(&self, scope: &Scope, company: i64) -> crate::Result<Records> {
+    async fn read(
+        &self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> crate::Result<Records> {
         let a = &self.core.attendance;
-        let days = a.self_days(scope, company).await?;
-        let rules = a.rules(scope, company).await?;
+        let days = a.self_days(db, scope, company).await?;
+        let rules = a.rules(db, scope, company).await?;
         let zone = TimeZone::get(&rules.timezone).map_err(|_| AttendanceError::InvalidTime)?;
         let today = Timestamp::now().to_zoned(zone).date();
         let shifts = a
-            .self_roster(scope, company, today, SELF_ROSTER_DAYS)
+            .self_roster(db, scope, company, today, SELF_ROSTER_DAYS)
             .await?;
-        let requests = a.self_adjustments(scope, company).await?;
+        let requests = a.self_adjustments(db, scope, company).await?;
         Ok(Records {
             rules,
             days,
@@ -165,10 +169,15 @@ impl MyAttendance {
             can_clock: scope.impersonator().is_none() && scope.agent().is_none(),
         })
     }
-    async fn load(&mut self, scope: &Scope, rows_changed: bool) -> Result<()> {
+    async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        rows_changed: bool,
+    ) -> Result<()> {
         self.company = scope.current_company().map(|id| id.get());
         self.records = match self.company {
-            Some(company) => match self.read(scope, company).await {
+            Some(company) => match self.read(db, scope, company).await {
                 Ok(records) => Some(records),
                 Err(AttendanceError::Failed(error)) => return Err(error),
                 Err(_) => None,
@@ -192,12 +201,12 @@ impl MyAttendance {
     fn success(&mut self, message: &str) {
         self.flash = Some((StatusKind::Success, message.into()));
     }
-    async fn permitted(&mut self, scope: &Scope) -> Result<bool> {
+    async fn permitted(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let Some(company) = self.company else {
             self.error(PERMISSION);
             return Ok(false);
         };
-        let c = self.core.db.get().await?;
+        let c = db.get().await?;
         match authorization::authorize(&**c, scope, company, SELF_VIEW).await {
             Ok(_) => Ok(true),
             Err(bilibi_people_workforce::WorkforceError::Failed(e)) => Err(e),
@@ -209,7 +218,12 @@ impl MyAttendance {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if kind == "clear-flash" {
             if self
@@ -234,7 +248,7 @@ impl MyAttendance {
             let _: ColumnsOutcome = self.columns[index].handle(&values);
             return Ok(false);
         }
-        if !self.permitted(scope).await? {
+        if !self.permitted(db, scope).await? {
             return Ok(true);
         }
         let Some(company) = self.company else {
@@ -286,7 +300,7 @@ impl MyAttendance {
                     self.error("Clock event could not be recorded.");
                     return Ok(true);
                 };
-                match self.core.attendance.self_clock(scope, company, event_type, &self.clock_key, coordinates.0, coordinates.1).await {
+                match self.core.attendance.self_clock(db, scope, company, event_type, &self.clock_key, coordinates.0, coordinates.1).await {
                     Ok(_) => { self.clock_key = uuid::Uuid::new_v4().to_string(); self.success("Clock event recorded."); }
                     Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self.error("A valid location is required to clock here. Try again, or request an adjustment below."),
                     Err(AttendanceError::OutsideClockingLocation) => self.error("You are outside this company's approved clocking locations. Move to an approved location and try again, or request an adjustment below."),
@@ -315,7 +329,7 @@ impl MyAttendance {
                 match self
                     .core
                     .attendance
-                    .submit_adjustment(scope, company, &new)
+                    .submit_adjustment(db, scope, company, &new)
                     .await
                 {
                     Ok(_) => {
@@ -349,7 +363,7 @@ impl MyAttendance {
                     match self
                         .core
                         .attendance
-                        .cancel_adjustment(scope, company, id)
+                        .cancel_adjustment(db, scope, company, id)
                         .await
                     {
                         Ok(_) => self.success("Adjustment request cancelled."),
@@ -669,13 +683,13 @@ impl LiveState<Scope, Error> for MyAttendance {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // Re-read authority, link and rules before every event, including delayed location reports.
-            self.load(r.scope, false).await?;
+            self.load(r.db, r.scope, false).await?;
             let changed = match r.input {
-                LiveInput::Event(payload) => self.event(r.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(r.db, r.scope, payload).await?,
                 _ => true,
             };
             if changed {
-                self.load(r.scope, true).await?;
+                self.load(r.db, r.scope, true).await?;
             }
             Ok(LiveBody {
                 html: self.render()?,

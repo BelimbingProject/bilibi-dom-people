@@ -17,7 +17,7 @@ use bilibi_people_reference_data::{
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
 
-pub(crate) async fn run(
+pub(crate) async fn run(db: &mut bilibi_database::Db,
     services: &Services,
     grants: &Grants,
     client: &tokio_postgres::Client,
@@ -28,7 +28,7 @@ pub(crate) async fn run(
     let references = services.get::<ReferenceData>(REFERENCES_SERVICE)?;
     println!("-- reference data");
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             REFERENCES_MANAGE,
@@ -41,22 +41,22 @@ pub(crate) async fn run(
 
     show(
         "manager lists company 1's entries before any",
-        references.list_entries(manager, COMPANY).await,
+        references.list_entries(db, manager, COMPANY).await,
     );
     show(
         "viewer (no grant) lists company 1's calendar exceptions",
-        references.list_calendar_exceptions(viewer, COMPANY).await,
+        references.list_calendar_exceptions(db, viewer, COMPANY).await,
     );
     show(
         "viewer adds an entry",
         references
-            .create_entry(viewer, COMPANY, &NewEntry::new("employment_type", "x", "X"))
+            .create_entry(db, viewer, COMPANY, &NewEntry::new("employment_type", "x", "X"))
             .await,
     );
     let full_time = saved(show(
         "manager adds the employment_type entry full_time",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -66,7 +66,7 @@ pub(crate) async fn run(
     show(
         "manager adds the employment_type entry contractor",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "contractor", "Contractor"),
@@ -76,7 +76,7 @@ pub(crate) async fn run(
     show(
         "manager adds full_time again",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -86,7 +86,7 @@ pub(crate) async fn run(
     show(
         "manager adds an entry with a blank code and a 81-character kind",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 COMPANY,
                 &NewEntry::new("k".repeat(81), "  ", "Label"),
@@ -96,7 +96,7 @@ pub(crate) async fn run(
     let other = saved(show(
         "manager adds full_time at company 2 (tenant-wide reach)",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 OTHER_COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -105,46 +105,46 @@ pub(crate) async fn run(
     ))?;
     show(
         "viewer reads company 1's employment_type entries",
-        references.list(viewer, COMPANY, "employment_type").await,
+        references.list(db, viewer, COMPANY, "employment_type").await,
     );
     show(
         "viewer reads company 1's entries of an unused kind",
-        references.list(viewer, COMPANY, "nothing").await,
+        references.list(db, viewer, COMPANY, "nothing").await,
     );
 
     show(
         "manager adds the alias Permanent to full_time",
         references
-            .add_alias(manager, COMPANY, full_time.id, " Permanent ")
+            .add_alias(db, manager, COMPANY, full_time.id, " Permanent ")
             .await,
     );
     show(
         "manager adds the alias Permanent again",
         references
-            .add_alias(manager, COMPANY, full_time.id, "Permanent")
+            .add_alias(db, manager, COMPANY, full_time.id, "Permanent")
             .await,
     );
     show(
         "manager aliases company 2's entry at company 1",
         references
-            .add_alias(manager, COMPANY, other.id, "Staff")
+            .add_alias(db, manager, COMPANY, other.id, "Staff")
             .await,
     );
     show(
         "manager adds a blank alias",
         references
-            .add_alias(manager, COMPANY, full_time.id, "")
+            .add_alias(db, manager, COMPANY, full_time.id, "")
             .await,
     );
     show(
         "manager lists company 1's aliases",
-        references.list_aliases(manager, COMPANY).await,
+        references.list_aliases(db, manager, COMPANY).await,
     );
 
     show(
         "manager adds the calendar exception 2026-12-25 Company day",
         references
-            .create_calendar_exception(
+            .create_calendar_exception(db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Company day"),
@@ -154,7 +154,7 @@ pub(crate) async fn run(
     show(
         "manager adds the same exception again",
         references
-            .create_calendar_exception(
+            .create_calendar_exception(db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Company day"),
@@ -164,7 +164,7 @@ pub(crate) async fn run(
     show(
         "manager adds a second label on 2026-12-25",
         references
-            .create_calendar_exception(
+            .create_calendar_exception(db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Inventory"),
@@ -174,7 +174,7 @@ pub(crate) async fn run(
     show(
         "manager adds an exception with a blank label",
         references
-            .create_calendar_exception(
+            .create_calendar_exception(db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 1, 1), " "),
@@ -183,17 +183,17 @@ pub(crate) async fn run(
     );
     show(
         "viewer reads company 1's calendar exceptions",
-        references.list_calendar_exceptions(viewer, COMPANY).await,
+        references.list_calendar_exceptions(db, viewer, COMPANY).await,
     );
 
     show(
         "manager reads another tenant's company 100",
-        references.list_entries(manager, OTHER_TENANT_COMPANY).await,
+        references.list_entries(db, manager, OTHER_TENANT_COMPANY).await,
     );
     show(
         "manager adds an entry at another tenant's company 100",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 OTHER_TENANT_COMPANY,
                 &NewEntry::new("employment_type", "x", "X"),
@@ -203,12 +203,12 @@ pub(crate) async fn run(
 
     // A grant revoked while a page stays open refuses the very next write.
     grants
-        .set_direct(admin, MANAGER, REFERENCES_MANAGE, None)
+        .set_direct(db, admin, MANAGER, REFERENCES_MANAGE, None)
         .await?;
     show(
         "manager adds an entry after the grant is revoked",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "temp", "Temp"),
@@ -216,7 +216,7 @@ pub(crate) async fn run(
             .await,
     );
     grants
-        .set_direct(
+        .set_direct(db,
             admin,
             MANAGER,
             REFERENCES_MANAGE,
@@ -237,7 +237,7 @@ pub(crate) async fn run(
     show(
         "manager adds an entry at archived company 2",
         references
-            .create_entry(
+            .create_entry(db,
                 manager,
                 OTHER_COMPANY,
                 &NewEntry::new("employment_type", "temp", "Temp"),
@@ -246,7 +246,7 @@ pub(crate) async fn run(
     );
     show(
         "manager reads archived company 2's entries",
-        references.list_entries(manager, OTHER_COMPANY).await,
+        references.list_entries(db, manager, OTHER_COMPANY).await,
     );
     client
         .execute(
@@ -295,8 +295,9 @@ walkthrough_step!(
     "references",
     after = ["claims_all_status"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         crate::references::run(
+            &mut ctx.db,
             &ctx.services,
             ctx.services.get::<Grants>("base/authz.grants")?.as_ref(),
             &client,

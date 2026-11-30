@@ -131,8 +131,15 @@ impl PolicyPage {
             type_draft: HashMap::new(),
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        self.company.load(&self.core, scope, POLICY_MANAGE).await?;
+    pub(super) async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        changed: bool,
+    ) -> Result<()> {
+        self.company
+            .load(db, &self.core, scope, POLICY_MANAGE)
+            .await?;
         self.available = false;
         self.policy = None;
         self.types.clear();
@@ -144,7 +151,7 @@ impl PolicyPage {
         self.can_requests = false;
         self.can_perform = false;
         if let Some(c) = self.company.selected.as_ref() {
-            match self.core.skills.policy(scope, c.id).await {
+            match self.core.skills.policy(db, scope, c.id).await {
                 Ok(p) => {
                     self.policy = Some(p);
                     self.available = true;
@@ -154,39 +161,39 @@ impl PolicyPage {
             if self.available {
                 self.can_types = self
                     .company
-                    .allowed(&self.core, scope, CATALOG_MANAGE)
+                    .allowed(db, &self.core, scope, CATALOG_MANAGE)
                     .await;
                 self.can_remind = self
                     .company
-                    .allowed(&self.core, scope, REMINDERS_SEND)
+                    .allowed(db, &self.core, scope, REMINDERS_SEND)
                     .await;
                 self.can_requests = self
                     .company
-                    .allowed(&self.core, scope, REASSESSMENTS_SUBMIT)
+                    .allowed(db, &self.core, scope, REASSESSMENTS_SUBMIT)
                     .await
                     || self
                         .company
-                        .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                        .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                         .await;
                 self.can_perform = self
                     .company
-                    .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                    .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                     .await
                     && self
                         .company
-                        .allowed(&self.core, scope, ASSESSMENTS_SUBMIT)
+                        .allowed(db, &self.core, scope, ASSESSMENTS_SUBMIT)
                         .await;
                 self.types = self
                     .core
                     .skills
-                    .list_action_types(scope, c.id)
+                    .list_action_types(db, scope, c.id)
                     .await
                     .unwrap_or_default();
                 if self.can_requests {
                     self.requests = self
                         .core
                         .skills
-                        .pending_reassessments(scope, c.id)
+                        .pending_reassessments(db, scope, c.id)
                         .await
                         .unwrap_or_default();
                 }
@@ -194,13 +201,13 @@ impl PolicyPage {
                     self.due = self
                         .core
                         .skills
-                        .due_reminders(scope, c.id, None)
+                        .due_reminders(db, scope, c.id, None)
                         .await
                         .unwrap_or_default();
                     self.ledger = self
                         .core
                         .skills
-                        .reminder_ledger(scope, c.id, 300)
+                        .reminder_ledger(db, scope, c.id, 300)
                         .await
                         .unwrap_or_default();
                 }
@@ -220,7 +227,7 @@ impl PolicyPage {
         }
         Ok(())
     }
-    async fn authorize(&mut self, scope: &Scope, cap: &str) -> bool {
+    async fn authorize(&mut self, db: &bilibi_database::Db, scope: &Scope, cap: &str) -> bool {
         let previously_allowed = match cap {
             CATALOG_MANAGE => self.can_types,
             REMINDERS_SEND => self.can_remind,
@@ -228,12 +235,15 @@ impl PolicyPage {
             ASSESSMENTS_SUBMIT => self.can_perform,
             _ => self.available,
         };
-        let ok = self.company.allowed(&self.core, scope, POLICY_MANAGE).await
-            && (self.company.allowed(&self.core, scope, cap).await
+        let ok = self
+            .company
+            .allowed(db, &self.core, scope, POLICY_MANAGE)
+            .await
+            && (self.company.allowed(db, &self.core, scope, cap).await
                 || (cap == REASSESSMENTS_SUBMIT
                     && self
                         .company
-                        .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                        .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                         .await));
         if !ok {
             self.pending = None;
@@ -246,7 +256,12 @@ impl PolicyPage {
         ok
     }
 
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type") {
             "clear-flash" => self.flash.clear(payload),
             "types_grid" => self.types_table.event(payload)?,
@@ -256,7 +271,7 @@ impl PolicyPage {
             "dismiss_confirm" => self.pending = None,
             "hide_reassessment" => self.selected_reassessment = None,
             "show_reassessment" => {
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 self.selected_reassessment = id(payload, "id").filter(|id| {
                     self.can_perform && self.requests.iter().any(|r| r.request.id == *id)
                 });
@@ -271,7 +286,7 @@ impl PolicyPage {
                 return Ok(true);
             }
             "save_policy" => {
-                if !self.authorize(scope, POLICY_MANAGE).await {
+                if !self.authorize(db, scope, POLICY_MANAGE).await {
                     return Ok(true);
                 }
                 for (name, _, _, _) in FIELDS {
@@ -288,7 +303,7 @@ impl PolicyPage {
                     Ok(c) => {
                         self.core
                             .skills
-                            .put_policy(scope, self.company.id.unwrap_or_default(), &c)
+                            .put_policy(db, scope, self.company.id.unwrap_or_default(), &c)
                             .await
                     }
                     Err(e) => Err(e),
@@ -299,7 +314,7 @@ impl PolicyPage {
                 return Ok(true);
             }
             "create_action_type" => {
-                if !self.authorize(scope, CATALOG_MANAGE).await {
+                if !self.authorize(db, scope, CATALOG_MANAGE).await {
                     return Ok(true);
                 }
                 self.type_draft = HashMap::from([
@@ -325,7 +340,7 @@ impl PolicyPage {
                     &mut self.flash,
                     self.core
                         .skills
-                        .create_action_type(scope, self.company.id.unwrap_or_default(), &input)
+                        .create_action_type(db, scope, self.company.id.unwrap_or_default(), &input)
                         .await,
                     "Action type added.",
                 ) {
@@ -334,7 +349,7 @@ impl PolicyPage {
                 return Ok(true);
             }
             "toggle_action_type" => {
-                if !self.authorize(scope, CATALOG_MANAGE).await {
+                if !self.authorize(db, scope, CATALOG_MANAGE).await {
                     return Ok(true);
                 }
                 let active = match text(payload, "active") {
@@ -345,7 +360,7 @@ impl PolicyPage {
                         return Ok(false);
                     }
                 };
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 let Some(t) = self.types.iter().find(|t| Some(t.id) == id(payload, "id")) else {
                     self.flash.error("That record is not available to you.");
                     return Ok(false);
@@ -355,6 +370,7 @@ impl PolicyPage {
                     self.core
                         .skills
                         .set_action_type_active(
+                            db,
                             scope,
                             self.company.id.unwrap_or_default(),
                             t.id,
@@ -369,6 +385,7 @@ impl PolicyPage {
                 let perform = text(payload, "type") == "perform_reassessment";
                 if !self
                     .authorize(
+                        db,
                         scope,
                         if perform {
                             REASSESSMENTS_EXECUTE
@@ -380,10 +397,10 @@ impl PolicyPage {
                 {
                     return Ok(true);
                 }
-                if perform && !self.authorize(scope, ASSESSMENTS_SUBMIT).await {
+                if perform && !self.authorize(db, scope, ASSESSMENTS_SUBMIT).await {
                     return Ok(true);
                 }
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 let Some(r) = self
                     .requests
                     .iter()
@@ -430,7 +447,7 @@ impl PolicyPage {
                 });
             }
             "run_reminders" | "retry_reminders" => {
-                if !self.authorize(scope, REMINDERS_SEND).await {
+                if !self.authorize(db, scope, REMINDERS_SEND).await {
                     return Ok(true);
                 }
                 let run = text(payload, "type") == "run_reminders";
@@ -439,7 +456,7 @@ impl PolicyPage {
             "confirm" => {
                 if let Some(p) = self.pending.take() {
                     if Some(p.company) != self.company.id
-                        || !self.authorize(scope, p.command.cap()).await
+                        || !self.authorize(db, scope, p.command.cap()).await
                     {
                         return Ok(true);
                     }
@@ -449,18 +466,18 @@ impl PolicyPage {
                                 &mut self.flash,
                                 self.core
                                     .skills
-                                    .cancel_reassessment(scope, p.company, id)
+                                    .cancel_reassessment(db, scope, p.company, id)
                                     .await,
                                 "Reassessment request cancelled.",
                             );
                         }
                         Command::Perform(id, input) => {
-                            if self.authorize(scope, ASSESSMENTS_SUBMIT).await {
+                            if self.authorize(db, scope, ASSESSMENTS_SUBMIT).await {
                                 policy_result(
                                     &mut self.flash,
                                     self.core
                                         .skills
-                                        .perform_reassessment(scope, p.company, id, &input)
+                                        .perform_reassessment(db, scope, p.company, id, &input)
                                         .await,
                                     "Reassessment submitted.",
                                 );
@@ -469,7 +486,10 @@ impl PolicyPage {
                         Command::Run => {
                             policy_result(
                                 &mut self.flash,
-                                self.core.skills.enqueue_reminders(scope, p.company).await,
+                                self.core
+                                    .skills
+                                    .enqueue_reminders(db, scope, p.company)
+                                    .await,
                                 "Reminders queued.",
                             );
                         }
@@ -478,7 +498,7 @@ impl PolicyPage {
                                 &mut self.flash,
                                 self.core
                                     .skills
-                                    .retry_reminders(scope, p.company, None)
+                                    .retry_reminders(db, scope, p.company, None)
                                     .await,
                                 "Failed reminders retried.",
                             );
@@ -867,7 +887,7 @@ impl LiveState<Scope, Error> for PolicyPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
                 LiveInput::Params(q) => {
                     self.company.id = params::positive_id(q.get("company_id").map(String::as_str));
                     self.pending = None;
@@ -878,7 +898,7 @@ impl LiveState<Scope, Error> for PolicyPage {
                 }
                 LiveInput::Refresh => true,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.company.query(),

@@ -12,7 +12,7 @@ mod web;
 pub use contributions::{CAPABILITIES, POLICY_MANAGE, POLICY_VIEW, SELF_VIEW};
 pub use types::*;
 
-use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{Error, MutationBoundary, MutationTransaction};
 use bilibi_people_performance::Performance;
 use bilibi_people_skills::Skills;
 use bilibi_people_workforce::{NotCurrent, Workforce, WorkforceError};
@@ -148,7 +148,6 @@ impl From<bilibi_company::WriteError> for ProgressionError {
     }
 }
 pub struct Progression {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     workforce: Arc<Workforce>,
     skills: Arc<Skills>,

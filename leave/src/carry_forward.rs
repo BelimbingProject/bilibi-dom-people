@@ -4,6 +4,7 @@ use crate::{
     MutationTransaction, Result, Rules, Scope, POLICIES_MANAGE,
 };
 use bilibi_database::Change;
+use bilibi_database::Db;
 use bilibi_queue::Execution;
 use serde::Serialize;
 use serde_json::json;
@@ -37,15 +38,17 @@ impl Leave {
     /// excess. Zero carry entries close years too; negative deficits stay.
     pub async fn carry_forward(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         from_year: i32,
     ) -> Result<CarryForwardCounts> {
-        self.carry_forward_run(scope, company_id, from_year, None)
+        self.carry_forward_run(db, scope, company_id, from_year, None)
             .await
     }
     pub(super) async fn carry_forward_run(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         year: i32,
@@ -54,18 +57,18 @@ impl Leave {
         if !(1900..=9997).contains(&year) {
             return Err(LeaveError::InvalidYear);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = match execution {
             Some(execution) => {
                 let tx = execution
-                    .begin(&mut client, "people.leave.carry_forward")
+                    .begin(client, "people.leave.carry_forward")
                     .await?;
                 crate::entries::serialize(tx.sql(), scope, company_id).await?;
                 bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
                 tx
             }
             None => {
-                self.begin(&mut client, scope, company_id, "people.leave.carry_forward")
+                self.begin(client, scope, company_id, "people.leave.carry_forward")
                     .await?
             }
         };
@@ -222,11 +225,12 @@ impl Leave {
     /// Number of balances carried from a year (a closing row lives next year).
     pub async fn carried_forward_count(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from_year: i32,
     ) -> Result<i64> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         let next_year = from_year.checked_add(1).ok_or(LeaveError::InvalidYear)?;
         Ok(client.query_one("SELECT count(*) FROM people_leave_ledger_entries WHERE tenant_id=$1 AND company_id=$2 AND source='carry_forward' AND entry_type='carried_forward' AND leave_year=$3",&[&scope.tenant(),&company_id,&next_year]).await.map_err(Error::from)?.get(0))
@@ -234,10 +238,11 @@ impl Leave {
     /// Latest skipped years, oldest first, bounded to 200 plus the full count.
     pub async fn carry_forward_skipped(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<CarryForwardSkipped> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         // One snapshot keeps total and rows consistent during a worker run.
@@ -262,6 +267,7 @@ impl Leave {
     /// Queues carry-forward as this operator; every execution rechecks access.
     pub async fn enqueue_carry_forward(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         from_year: i32,
@@ -269,10 +275,10 @@ impl Leave {
         if company_id <= 0 || !(1900..=9997).contains(&from_year) {
             return Err(LeaveError::InvalidCarryForward);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 "people.leave.enqueue_carry_forward",

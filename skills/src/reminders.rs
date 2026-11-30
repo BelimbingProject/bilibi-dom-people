@@ -195,6 +195,7 @@ pub(super) async fn compute(
 }
 
 pub(super) async fn claim(
+    db: &mut bilibi_database::Db,
     skills: &Skills,
     scope: &Scope,
     company: i64,
@@ -203,9 +204,9 @@ pub(super) async fn claim(
     as_of: Date,
     execution: Option<&Execution>,
 ) -> Result<Option<i64>> {
-    let mut client = skills.db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let mut w = skills
-        .begin_reminders(&mut client, scope, company, "claim_reminder", execution)
+        .begin_reminders(client, scope, company, "claim_reminder", execution)
         .await?;
     let key = period(&item.rule, as_of);
     let exists = w.sql().query_opt("SELECT id FROM people_skill_reminders WHERE tenant_id=$1 AND company_id=$2 AND rule=$3 AND employee_id IS NOT DISTINCT FROM $4 AND skill_id=$5 AND action_id IS NOT DISTINCT FROM $6 AND period_key=$7 AND recipient_user_id=$8", &[&w.tenant,&company,&item.rule,&item.employee_id,&item.skill_id,&item.action_id,&key,&recipient]).await.map_err(Error::from)?.is_some();
@@ -283,6 +284,7 @@ fn notice(row: &Reminder, skill: &str) -> Result<Notice> {
 }
 
 pub(super) async fn deliver(
+    db: &mut bilibi_database::Db,
     skills: &Skills,
     scope: &Scope,
     company: i64,
@@ -290,10 +292,10 @@ pub(super) async fn deliver(
     retry_as_of: Option<Date>,
     execution: Option<&Execution>,
 ) -> Result<Delivery> {
-    let mut client = skills.db.get().await.map_err(Error::from)?;
+    let client = db.get_mut().await.map_err(Error::from)?;
     let failure = {
         let mut w = skills
-            .begin_reminders(&mut client, scope, company, "send_reminder", execution)
+            .begin_reminders(client, scope, company, "send_reminder", execution)
             .await?;
         let row = locked(&w, id).await?;
         let eligible = match retry_as_of {
@@ -356,7 +358,7 @@ pub(super) async fn deliver(
         }
     };
     let mut w = skills
-        .begin_reminders(&mut client, scope, company, "fail_reminder", execution)
+        .begin_reminders(client, scope, company, "fail_reminder", execution)
         .await?;
     let row = locked(&w, id).await?;
     if row.state == "sent" {

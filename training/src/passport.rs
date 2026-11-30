@@ -1,6 +1,7 @@
 //! Mirrors Bilimbi Training.Passport. Latest attendance, original-revision evidence.
 use crate::{passport_store as store, *};
 use bilibi_artifacts::{Metadata, Reference};
+use bilibi_database::Db;
 use bilibi_people_workforce::{Employee, ReadResult, WorkforceError};
 use serde::Serialize;
 use serde_json::json;
@@ -114,11 +115,12 @@ impl Training {
     /// Native Workforce is current; retain freshness for the self-only stale read contract.
     pub async fn passport_employees(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         audience: PassportAudience,
     ) -> Result<PassportDirectory> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let company_row =
             authorization::authorize_company(&**client, scope, company, audience.capability())
                 .await?;
@@ -166,13 +168,16 @@ impl Training {
     }
     pub async fn passport(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         audience: PassportAudience,
         employee: i64,
         params: &HashMap<String, String>,
     ) -> Result<Passport> {
-        let directory = self.passport_employees(scope, company, audience).await?;
+        let directory = self
+            .passport_employees(db, scope, company, audience)
+            .await?;
         let employee = directory
             .employees
             .into_iter()
@@ -183,7 +188,7 @@ impl Training {
             .stable_id
             .parse::<i64>()
             .map_err(|_| TrainingError::NotFound)?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         let page = store::passport(&**client, scope.tenant(), company, employee_id, params).await?;
         Ok(Passport {
             employee,
@@ -195,18 +200,19 @@ impl Training {
     /// rendering, reservation and publication; the owner holds the employment proof.
     pub async fn generate_passport(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         audience: PassportAudience,
         employee: i64,
     ) -> Result<Metadata> {
         let passport = self
-            .passport(scope, company, audience, employee, &HashMap::new())
+            .passport(db, scope, company, audience, employee, &HashMap::new())
             .await?;
         if passport.freshness != Freshness::Current {
             return Err(TrainingError::WorkforceNotCurrent(passport.freshness));
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, PASSPORT_GENERATE)
             .await
             .map_err(|error| match error {
@@ -214,23 +220,16 @@ impl Training {
                 other => other,
             })?;
         let guard = self
-            .passport_document_guard(&mut client, scope, company, Some(audience.capability()))
+            .passport_document_guard(client, scope, company, Some(audience.capability()))
             .await?;
         let rows = store::all_passport(guard.sql(), scope.tenant(), company, employee).await?;
-        let mut artifact_client = self
-            .db
-            .try_get_detached(
-                "the Artifacts connection beside the passport guard's transaction; refused at once on a full pool",
-            )
-            .await
-            .map_err(Error::from)?;
-        let owner = self.document_owner();
+        guard.rollback().await?;
+        let owner = self.passport_document_owner(Some(audience.capability()));
         let generated = self.artifacts.for_owner(scope, OrganisationId::new(company)?, &owner).generate_pdf(
-            &mut artifact_client,
+            client,
             Reference { subject: audience.subject(employee), kind: "passport".into() },
             &json!({"employee": passport.employee.display_name, "employee_id": employee, "generated": clock::whole_second(Timestamp::now()).to_string(), "rows": rows}),
         ).await;
-        guard.rollback().await?;
         generated.map_err(|error| match TrainingError::from(error) {
             TrainingError::Unauthorized => TrainingError::DocumentForbidden,
             other => other,
@@ -239,32 +238,25 @@ impl Training {
     /// Used by both My and Team download routes; the reference retains its audience.
     pub async fn read_passport(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         artifact: &str,
     ) -> Result<bilibi_artifacts::Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let capability = self
             .passport_read_capability(&**client, scope, company)
             .await;
         let guard = self
-            .passport_document_guard(&mut client, scope, company, Some(capability))
+            .passport_document_guard(client, scope, company, Some(capability))
             .await?;
-        let mut artifact_client = self
-            .db
-            .try_get_detached(
-                "the Artifacts connection beside the passport guard's transaction; refused at once on a full pool",
-            )
-            .await
-            .map_err(Error::from)?;
-        let owner = self.document_owner();
+        guard.rollback().await?;
+        let owner = self.passport_document_owner(Some(capability));
         let document = self
             .artifacts
             .for_owner(scope, OrganisationId::new(company)?, &owner)
-            .read(&mut artifact_client, artifact)
-            .await;
-        guard.rollback().await?;
-        let document = document?;
+            .read(client, artifact)
+            .await?;
         if document.metadata.reference.kind != "passport" {
             return Err(TrainingError::NotFound);
         }
@@ -274,11 +266,12 @@ impl Training {
     /// current direct report's fact. The PDF and provenance stay revision-bound.
     pub async fn read_passport_evidence(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         artifact: &str,
     ) -> Result<bilibi_artifacts::Document> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let capability = if authorization::allowed(&**client, scope, company, RECORDS_VIEW).await {
             None
         } else {
@@ -288,23 +281,15 @@ impl Training {
             )
         };
         let guard = self
-            .passport_document_guard(&mut client, scope, company, capability)
+            .passport_document_guard(client, scope, company, capability)
             .await?;
-        let mut artifact_client = self
-            .db
-            .try_get_detached(
-                "the Artifacts connection beside the passport guard's transaction; refused at once on a full pool",
-            )
-            .await
-            .map_err(Error::from)?;
-        let owner = self.document_owner();
+        guard.rollback().await?;
+        let owner = self.passport_document_owner(capability);
         let document = self
             .artifacts
             .for_owner(scope, OrganisationId::new(company)?, &owner)
-            .read(&mut artifact_client, artifact)
-            .await;
-        guard.rollback().await?;
-        let document = document?;
+            .read(client, artifact)
+            .await?;
         if document.metadata.reference.kind != "evidence" {
             return Err(TrainingError::NotFound);
         }
@@ -322,10 +307,9 @@ impl Training {
             PASSPORT_TEAM_VIEW
         }
     }
-    /// Artifacts requires a plain Client for durable file reservations. Hold the
-    /// company's lock and the re-proved self employment on a separate, rollback-only
-    /// boundary until Artifacts completes. It writes all actual changes through its
-    /// own boundary. Account relinking, archive and employment writes wait here.
+    /// Prove the company and employment while taking the passport snapshot.
+    /// Artifacts repeats these locks inside its own transactions before
+    /// touching any file row.
     async fn passport_document_guard<'a>(
         &self,
         client: &'a mut tokio_postgres::Client,

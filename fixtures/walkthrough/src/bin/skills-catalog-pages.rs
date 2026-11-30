@@ -25,11 +25,13 @@ fn saved<T>(result: bilibi_people_skills::Result<T>) -> Result<T> {
     })
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     page: &mut Box<dyn LiveState<Scope, Error>>,
     scope: &Scope,
     value: Value,
 ) -> Result<LiveBody> {
     page.update(LiveRequest {
+        db,
         scope,
         credential: "walkthrough",
         input: LiveInput::Event(&value),
@@ -37,6 +39,7 @@ async fn event(
     .await
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     operation: &'static str,
@@ -51,6 +54,7 @@ async fn mount(
     let mut page = pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -61,6 +65,7 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
+        db,
         scope,
         credential: "walkthrough",
         input: LiveInput::Refresh,
@@ -76,14 +81,23 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(&url)?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if command == "prepare" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -91,7 +105,7 @@ async fn main() -> Result<()> {
             .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
             .set_enforced(false);
     }
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, 1, 4, "walkthrough".into())
@@ -103,7 +117,7 @@ async fn main() -> Result<()> {
     if command == "archive" {
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-            .archive_company(&admin, 2, Some("PK4 disposable browser proof"))
+            .archive_company(db, &admin, 2, Some("PK4 disposable browser proof"))
             .await
             .map_err(|e| {
                 eprintln!("PK4 archive refusal: {e}");
@@ -124,6 +138,7 @@ async fn main() -> Result<()> {
         };
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -140,6 +155,7 @@ async fn main() -> Result<()> {
     for cap in [CATALOG_VIEW, CATALOG_MANAGE, PROFILES_PUBLISH] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -153,6 +169,7 @@ async fn main() -> Result<()> {
         let person = services
             .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
             .create(
+                db,
                 &admin,
                 &bilibi_person::PersonInput {
                     name: "PK4 catalog reader".into(),
@@ -166,6 +183,7 @@ async fn main() -> Result<()> {
         let affiliation = services
             .get::<bilibi_affiliation::AffiliationService>(bilibi_affiliation::SERVICE)?
             .create(
+                db,
                 &admin,
                 &bilibi_affiliation::AffiliationInput {
                     person_id: person.id,
@@ -180,6 +198,7 @@ async fn main() -> Result<()> {
             )
             .await?;
         bilibi_people_walkthrough::give_staff_desk(
+            db,
             services
                 .get::<bilibi_user::UserService>("core/user.accounts")?
                 .as_ref(),
@@ -192,6 +211,7 @@ async fn main() -> Result<()> {
         .map_err(|_| Error::Internal)?;
         grants
             .set_direct(
+                db,
                 &admin,
                 2,
                 CATALOG_VIEW,
@@ -202,7 +222,7 @@ async fn main() -> Result<()> {
             .await?;
         for cap in [CATALOG_MANAGE, PROFILES_PUBLISH] {
             grants
-                .set_direct(&admin, 2, cap, Some(bilibi_authz::grants::Direct::Deny))
+                .set_direct(db, &admin, 2, cap, Some(bilibi_authz::grants::Direct::Deny))
                 .await?;
         }
         println!(
@@ -211,13 +231,14 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let skills = services.get::<Skills>(bilibi_people_skills::SERVICE)?;
-    let mut catalog = mount(&services, &manager, "catalog", None, 1).await?;
-    let bad=event(&mut catalog,&manager,json!({"type":"create_category","category[code]":"UPPER","category[name]":"Keep this draft"})).await?;
+    let mut catalog = mount(db, &services, &manager, "catalog", None, 1).await?;
+    let bad=event(db, &mut catalog, &manager, json!({"type":"create_category","category[code]":"UPPER","category[name]":"Keep this draft"})).await?;
     check(
         bad.html.contains("Keep this draft") && bad.html.contains("skill-category-form-errors"),
         "invalid category retains values and shows field errors",
     )?;
     let h = event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"create_category","category[code]":"pk4","category[name]":"PK4 category"}),
@@ -227,16 +248,17 @@ async fn main() -> Result<()> {
         h.html.contains("Category added."),
         "category created through live form",
     )?;
-    let category = saved(skills.list_categories(&manager, 1).await)?
+    let category = saved(skills.list_categories(db, &manager, 1).await)?
         .into_iter()
         .find(|c| c.code == "pk4")
         .ok_or(Error::Internal)?;
-    event(&mut catalog,&manager,json!({"type":"create_skill","skill[category_id]":category.id.to_string(),"skill[code]":"pk4","skill[name]":"PK4 skill","skill[definition]":"Observable work"})).await?;
-    let skill = saved(skills.list_skills(&manager, 1).await)?
+    event(db, &mut catalog, &manager, json!({"type":"create_skill","skill[category_id]":category.id.to_string(),"skill[code]":"pk4","skill[name]":"PK4 skill","skill[definition]":"Observable work"})).await?;
+    let skill = saved(skills.list_skills(db, &manager, 1).await)?
         .into_iter()
         .find(|s| s.code == "pk4")
         .ok_or(Error::Internal)?;
     let h = event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"set_category_active","id":category.id.to_string()}),
@@ -247,16 +269,18 @@ async fn main() -> Result<()> {
         "category with active skills refuses deactivation",
     )?;
     event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"create_scale","scale[code]":"pk4","scale[name]":"PK4 scale"}),
     )
     .await?;
-    let scale = saved(skills.list_scales(&manager, 1).await)?
+    let scale = saved(skills.list_scales(db, &manager, 1).await)?
         .into_iter()
         .find(|s| s.code == "pk4")
         .ok_or(Error::Internal)?;
     let h = event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"scale_publish","id":scale.id.to_string()}),
@@ -266,24 +290,26 @@ async fn main() -> Result<()> {
         h.html.contains("skills-catalog-confirm"),
         "scale publication opens confirmation",
     )?;
-    event(&mut catalog, &manager, json!({"type":"confirm"})).await?;
+    event(db, &mut catalog, &manager, json!({"type":"confirm"})).await?;
     check(
-        saved(skills.list_scales(&manager, 1).await)?
+        saved(skills.list_scales(db, &manager, 1).await)?
             .iter()
             .find(|s| s.id == scale.id)
             .is_some_and(|s| s.status == "draft"),
         "invalid scale stays draft",
     )?;
     for (n, name) in [(0, "Learning"), (1, "Independent")] {
-        event(&mut catalog,&manager,json!({"type":"put_level","level[scale_id]":scale.id.to_string(),"level[level]":n.to_string(),"level[name]":name,"level[anchor]":"Observable behaviour","level[authority]":"Recorded authority"})).await?;
+        event(db, &mut catalog, &manager, json!({"type":"put_level","level[scale_id]":scale.id.to_string(),"level[level]":n.to_string(),"level[name]":name,"level[anchor]":"Observable behaviour","level[authority]":"Recorded authority"})).await?;
     }
     event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"scale_publish","id":scale.id.to_string()}),
     )
     .await?;
     let replaced = event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"scale_publish","id":i64::MAX.to_string()}),
@@ -296,51 +322,55 @@ async fn main() -> Result<()> {
                 .contains("That record is not available to you."),
         "invalid replacement selection clears the earlier confirmation",
     )?;
-    event(&mut catalog, &manager, json!({"type":"confirm"})).await?;
+    event(db, &mut catalog, &manager, json!({"type":"confirm"})).await?;
     check(
-        saved(skills.list_scales(&manager, 1).await)?
+        saved(skills.list_scales(db, &manager, 1).await)?
             .iter()
             .find(|s| s.id == scale.id)
             .is_some_and(|s| s.status == "draft"),
         "a cleared confirmation cannot publish the previous selection",
     )?;
     event(
+        db,
         &mut catalog,
         &manager,
         json!({"type":"scale_publish","id":scale.id.to_string()}),
     )
     .await?;
-    let h = event(&mut catalog, &manager, json!({"type":"confirm"})).await?;
+    let h = event(db, &mut catalog, &manager, json!({"type":"confirm"})).await?;
     check(
         h.html.contains("Scale published."),
         "valid scale publishes after confirmation",
     )?;
-    event(&mut catalog,&manager,json!({"type":"create_profile","profile[code]":"pk4","profile[name]":"PK4 profile","profile[scale_id]":scale.id.to_string()})).await?;
-    let profile = saved(skills.list_profiles(&manager, 1).await)?
+    event(db, &mut catalog, &manager, json!({"type":"create_profile","profile[code]":"pk4","profile[name]":"PK4 profile","profile[scale_id]":scale.id.to_string()})).await?;
+    let profile = saved(skills.list_profiles(db, &manager, 1).await)?
         .into_iter()
         .find(|p| p.code == "pk4")
         .ok_or(Error::Internal)?;
-    let mut page = mount(&services, &manager, "profile", Some(profile.id), 1).await?;
-    event(&mut page,&manager,json!({"type":"put_item","item[skill_id]":skill.id.to_string(),"item[required_level]":"1","item[criticality]":"essential","item[weight_percent]":"60","item[mandatory]":"true"})).await?;
+    let mut page = mount(db, &services, &manager, "profile", Some(profile.id), 1).await?;
+    event(db, &mut page, &manager, json!({"type":"put_item","item[skill_id]":skill.id.to_string(),"item[required_level]":"1","item[criticality]":"essential","item[weight_percent]":"60","item[mandatory]":"true"})).await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"add_selector","selector[target]":"company"}),
     )
     .await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"publish","effective_from":"2026-01-01"}),
     )
     .await?;
-    let h = event(&mut page, &manager, json!({"type":"confirm"})).await?;
+    let h = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
         h.html.contains("Requirement weights must total 100."),
         "publication refuses weights other than 100",
     )?;
-    event(&mut page,&manager,json!({"type":"put_item","item[skill_id]":skill.id.to_string(),"item[required_level]":"1","item[criticality]":"essential","item[weight_percent]":"100","item[mandatory]":"true"})).await?;
+    event(db, &mut page, &manager, json!({"type":"put_item","item[skill_id]":skill.id.to_string(),"item[required_level]":"1","item[criticality]":"essential","item[weight_percent]":"100","item[mandatory]":"true"})).await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"publish","effective_from":"2026-01-01"}),
@@ -348,19 +378,20 @@ async fn main() -> Result<()> {
     .await?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             PROFILES_PUBLISH,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let h = event(&mut page, &manager, json!({"type":"confirm"})).await?;
+    let h = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
         h.html.contains("You cannot publish or retire"),
         "revoked publisher refuses confirmation in an already mounted page",
     )?;
     check(
-        saved(skills.get_profile(&manager, 1, profile.id).await)?
+        saved(skills.get_profile(db, &manager, 1, profile.id).await)?
             .profile
             .status
             == "draft",
@@ -368,6 +399,7 @@ async fn main() -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             PROFILES_PUBLISH,
@@ -377,18 +409,20 @@ async fn main() -> Result<()> {
         )
         .await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"publish","effective_from":"2026-01-01"}),
     )
     .await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"confirm","effective_from":"2030-01-01","company_id":"100","id":"99999"}),
     )
     .await?;
-    let stored = saved(skills.get_profile(&manager, 1, profile.id).await)?;
+    let stored = saved(skills.get_profile(db, &manager, 1, profile.id).await)?;
     check(
         stored.profile.status == "published"
             && stored.profile.effective_from.map(|d| d.to_string()) == Some("2026-01-01".into()),
@@ -399,7 +433,7 @@ async fn main() -> Result<()> {
         sql.is_err(),
         "PostgreSQL refuses editing published requirements",
     )?;
-    let h = event(&mut page, &manager, json!({"type":"new_version"})).await?;
+    let h = event(db, &mut page, &manager, json!({"type":"new_version"})).await?;
     check(
         h.path
             .as_deref()
@@ -407,14 +441,15 @@ async fn main() -> Result<()> {
             && h.html.contains("New draft version added."),
         "new version opens copied draft with its canonical path",
     )?;
-    event(&mut page, &manager, json!({"type":"discard"})).await?;
-    let h = event(&mut page, &manager, json!({"type":"confirm"})).await?;
+    event(db, &mut page, &manager, json!({"type":"discard"})).await?;
+    let h = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
         h.redirect.as_deref() == Some("/people/skills?company_id=1") && h.flash.is_some(),
         "discard redirects with success flash",
     )?;
-    let mut page = mount(&services, &manager, "profile", Some(profile.id), 100).await?;
+    let mut page = mount(db, &services, &manager, "profile", Some(profile.id), 100).await?;
     let h = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"publish","effective_from":"2026-01-01"}),
@@ -427,13 +462,14 @@ async fn main() -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             CATALOG_MANAGE,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let h=event(&mut catalog,&manager,json!({"type":"create_category","category[code]":"revoked","category[name]":"Never created"})).await?;
+    let h=event(db, &mut catalog, &manager, json!({"type":"create_category","category[code]":"revoked","category[name]":"Never created"})).await?;
     check(
         h.html.contains("You cannot change this company")
             && !h.html.contains("id=\"skill-category-form\""),
@@ -441,6 +477,7 @@ async fn main() -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             CATALOG_MANAGE,

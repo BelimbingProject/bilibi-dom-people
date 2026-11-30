@@ -124,9 +124,9 @@ impl Catalog {
             pending: None,
         })
     }
-    async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope, changed: bool) -> Result<()> {
         let previous = self.company.id;
-        self.company.load(&self.core, scope, true).await?;
+        self.company.load(db, &self.core, scope, true).await?;
         if previous != self.company.id {
             self.drafts = Drafts::default();
             self.pending = None;
@@ -140,10 +140,10 @@ impl Catalog {
         if let Some(c) = self.company.id {
             let s = &self.core.skills;
             if let (Ok(categories), Ok(skills), Ok(scales), Ok(profiles)) = (
-                s.list_categories(scope, c).await,
-                s.list_skills(scope, c).await,
-                s.list_scales(scope, c).await,
-                s.list_profiles(scope, c).await,
+                s.list_categories(db, scope, c).await,
+                s.list_skills(db, scope, c).await,
+                s.list_scales(db, scope, c).await,
+                s.list_profiles(db, scope, c).await,
             ) {
                 self.categories = categories;
                 self.skills = skills;
@@ -152,7 +152,7 @@ impl Catalog {
                 self.available = true;
                 self.can_manage = self
                     .company
-                    .allowed(&self.core, scope, CATALOG_MANAGE)
+                    .allowed(db, &self.core, scope, CATALOG_MANAGE)
                     .await;
             }
         }
@@ -191,10 +191,10 @@ impl Catalog {
         }
         Ok(())
     }
-    async fn authorize(&mut self, scope: &Scope) -> bool {
+    async fn authorize(&mut self, db: &bilibi_database::Db, scope: &Scope) -> bool {
         if self
             .company
-            .allowed(&self.core, scope, CATALOG_MANAGE)
+            .allowed(db, &self.core, scope, CATALOG_MANAGE)
             .await
         {
             true
@@ -204,7 +204,12 @@ impl Catalog {
             false
         }
     }
-    async fn event(&mut self, scope: &Scope, p: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        p: &Value,
+    ) -> Result<bool> {
         let event = text(p, "type");
         match event {
             "dismiss_flash" => {
@@ -262,7 +267,7 @@ impl Catalog {
             | "confirm" => {}
             _ => return Ok(false),
         }
-        if !self.authorize(scope).await {
+        if !self.authorize(db, scope).await {
             return Ok(true);
         }
         if event != "confirm" {
@@ -282,6 +287,7 @@ impl Catalog {
                     f,
                     &mut self.flash,
                     s.create_category(
+                        db,
                         scope,
                         c,
                         &NewCategory {
@@ -318,7 +324,7 @@ impl Catalog {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.create_skill(scope, c, &new).await,
+                    s.create_skill(db, scope, c, &new).await,
                     "Skill added.",
                     "Choose an active category and enter a unique code, a name and a definition.",
                 );
@@ -328,7 +334,7 @@ impl Catalog {
                     self.drafts.result(
                         "",
                         &mut self.flash,
-                        s.set_category_active(scope, c, category.id, !category.active)
+                        s.set_category_active(db, scope, c, category.id, !category.active)
                             .await,
                         "Category updated.",
                         "Deactivate the category's active skills first.",
@@ -337,7 +343,9 @@ impl Catalog {
             }
             "set_skill_active" => {
                 if let Some(skill) = self.skills.iter().find(|r| Some(r.id) == id(p, "id")) {
-                    let result = s.set_skill_active(scope, c, skill.id, !skill.active).await;
+                    let result = s
+                        .set_skill_active(db, scope, c, skill.id, !skill.active)
+                        .await;
                     if matches!(result, Err(SkillsError::CategoryUnavailable)) {
                         self.flash.error("Reactivate the skill's category first.");
                     } else {
@@ -358,6 +366,7 @@ impl Catalog {
                     f,
                     &mut self.flash,
                     s.create_scale(
+                        db,
                         scope,
                         c,
                         &NewScale {
@@ -383,7 +392,7 @@ impl Catalog {
                 self.drafts.result(
                     &f,
                     &mut self.flash,
-                    s.put_scale_level(scope, c, scale, &level).await,
+                    s.put_scale_level(db, scope, c, scale, &level).await,
                     "Level saved.",
                     "Enter a level from 0 to 20 with a name, observable anchor and authority.",
                 );
@@ -395,6 +404,7 @@ impl Catalog {
                     f,
                     &mut self.flash,
                     s.create_profile(
+                        db,
                         scope,
                         c,
                         &NewProfile {
@@ -414,7 +424,7 @@ impl Catalog {
                     .iter()
                     .find(|r| Some(r.id) == id(p, "id") && r.status == "published")
                 {
-                    let result = s.new_scale_version(scope, c, scale.id).await;
+                    let result = s.new_scale_version(db, scope, c, scale.id).await;
                     self.scale_result(result, "New scale draft added.");
                 }
             }
@@ -465,19 +475,19 @@ impl Catalog {
                 if let Some(pending) = self.pending.take().filter(|p| p.company == c) {
                     match pending.command {
                         Command::Publish(id) => {
-                            let r = s.publish_scale(scope, c, id).await;
+                            let r = s.publish_scale(db, scope, c, id).await;
                             self.scale_result(r, "Scale published.");
                         }
                         Command::Retire(id) => {
-                            let r = s.retire_scale(scope, c, id).await;
+                            let r = s.retire_scale(db, scope, c, id).await;
                             self.scale_result(r, "Scale retired.");
                         }
                         Command::Discard(id) => {
-                            let r = s.discard_scale(scope, c, id).await;
+                            let r = s.discard_scale(db, scope, c, id).await;
                             self.scale_result(r, "Scale draft discarded.");
                         }
                         Command::DeleteLevel(id, level) => {
-                            let r = s.delete_scale_level(scope, c, id, level).await;
+                            let r = s.delete_scale_level(db, scope, c, id, level).await;
                             self.scale_result(r, "Level removed.");
                         }
                     }
@@ -951,9 +961,9 @@ impl LiveState<Scope, Error> for Catalog {
                     self.company.id = company;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.company.query(),

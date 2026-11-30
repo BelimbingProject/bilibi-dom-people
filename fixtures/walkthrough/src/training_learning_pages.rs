@@ -11,7 +11,7 @@ use bilibi_people_workforce::Workforce;
 use bilibi_tenancy::Scope;
 use bilibi_user::UserService;
 
-pub async fn run(
+pub async fn run(db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -20,7 +20,7 @@ pub async fn run(
     let grants = services.get::<Grants>("base/authz.grants")?;
     for user in [MANAGER, STAFF, VIEWER] {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 user,
                 LEARNING_VIEW,
@@ -37,7 +37,7 @@ pub async fn run(
         BUDGETS_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 admin,
                 VIEWER,
                 cap,
@@ -47,7 +47,6 @@ pub async fn run(
             )
             .await?;
     }
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
     let client = db.get().await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let employment = workforce
@@ -58,14 +57,14 @@ pub async fn run(
         .map_err(|_| Error::Internal)?;
     let users = services.get::<UserService>("core/user.accounts")?;
     users
-        .link_person(
+        .link_person(db,
             admin,
             STAFF,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         admin,
         STAFF,
@@ -76,7 +75,7 @@ pub async fn run(
     .await
     .map_err(|_| Error::Internal)?;
     let training = services.get::<Training>(SERVICE)?;
-    if !training.allowed(manager, COMPANY, LEARNING_VIEW).await {
+    if !training.allowed(db, manager, COMPANY, LEARNING_VIEW).await {
         return Err(Error::Internal);
     }
     // The viewer can open the task hub while requests.submit still refuses.
@@ -93,10 +92,13 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", std::sync::Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -116,7 +118,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
     match action {
         "deny-submit" | "allow-submit" => {
             grants
-                .set_direct(
+                .set_direct(db,
                     &admin,
                     STAFF,
                     bilibi_people_training::REQUESTS_SUBMIT,
@@ -130,7 +132,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
         }
         "deny-budget-manage" | "allow-budget-manage" => {
             grants
-                .set_direct(
+                .set_direct(db,
                     &admin,
                     MANAGER,
                     bilibi_people_training::BUDGETS_MANAGE,
@@ -145,7 +147,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
         "unlink-staff" => {
             services
                 .get::<UserService>("core/user.accounts")?
-                .unlink(&admin, STAFF)
+                .unlink(db, &admin, STAFF)
                 .await
                 .map_err(|_| Error::Internal)?;
         }
@@ -174,7 +176,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
                 .map_err(|_| Error::Internal)?;
             let users = services.get::<UserService>("core/user.accounts")?;
             users
-                .link_person(
+                .link_person(db,
                     &admin,
                     STAFF,
                     bilibi_party_ids::PersonId::new(employment.person_id)
@@ -182,7 +184,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
                 )
                 .await
                 .map_err(|_| Error::Internal)?;
-            crate::give_staff_desk(
+            crate::give_staff_desk(db,
                 &users,
                 &admin,
                 STAFF,
@@ -197,7 +199,7 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
         "archive-company-three" => {
             services
                 .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-                .archive_company(&admin, 3, Some("PT8 mounted-page archive refusal proof"))
+                .archive_company(db, &admin, 3, Some("PT8 mounted-page archive refusal proof"))
                 .await
                 .map_err(|_| Error::Internal)?;
         }
@@ -213,6 +215,7 @@ walkthrough_step!(
     |ctx| async move {
         // PT8: independent Learning page browser setup after prior unlink proofs.
         crate::training_learning_pages::run(
+            &mut ctx.db,
             &ctx.services,
             &ctx.admin,
             &ctx.manager,

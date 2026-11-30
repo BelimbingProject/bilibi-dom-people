@@ -22,7 +22,7 @@ pub use contributions::{
 pub use inputs::*;
 pub use types::*;
 
-use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
+use bilibi_database::{Error, MutationBoundary, MutationTransaction};
 use bilibi_people_organisation::Organisation;
 use bilibi_people_skills::Skills;
 use bilibi_people_workforce::{NotCurrent, Workforce, WorkforceError};
@@ -146,7 +146,6 @@ impl From<bilibi_company::WriteError> for PerformanceError {
 }
 
 pub struct Performance {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     workforce: Arc<Workforce>,
     organisation: Arc<Organisation>,

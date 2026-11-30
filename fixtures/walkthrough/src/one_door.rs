@@ -2,7 +2,8 @@
 //! Creates its own people and records through the public owners; no fixture accounts.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::{pool};
 use bilibi_module_registry::Services;
 use bilibi_people_workforce::{NewEmployment, Workforce};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -30,7 +31,7 @@ fn fail(e: impl std::fmt::Display) -> Error {
     eprintln!("one-door proof: {e}");
     Error::Invalid
 }
-async fn invited_account(
+async fn invited_account(db: &mut bilibi_database::Db,
     services: &Services,
     users: &UserService,
     admin: &Scope,
@@ -41,7 +42,7 @@ async fn invited_account(
     let mailbox = mailer.dev_mailbox().ok_or(Error::Invalid)?;
     let before = mailbox.entries().map_err(|_| Error::Internal)?.len();
     let invitation = users
-        .invite_member(
+        .invite_member(db,
             admin,
             &InvitationInput {
                 name: name.into(),
@@ -64,7 +65,7 @@ async fn invited_account(
                 .filter(|token| token.len() == 64)
                 .ok_or(Error::Internal)?;
             let accepted = users
-                .accept_new_member_invitation(token, "bilibi-dev")
+                .accept_new_member_invitation(db, token, "bilibi-dev")
                 .await
                 .map_err(fail)?;
             return (accepted == invitation.user)
@@ -75,10 +76,9 @@ async fn invited_account(
     }
     Err(Error::Internal)
 }
-async fn operation(services: &Services, email: &str, key: &str, input: Value) -> Result<()> {
+async fn operation(db: &mut bilibi_database::Db, services: &Services, email: &str, key: &str, input: Value) -> Result<()> {
     let users = services.get::<UserService>("core/user.accounts")?;
-    let login = users.login(email, "bilibi-dev").await.map_err(fail)?;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
+    let login = users.login(db, email, "bilibi-dev").await.map_err(fail)?;
     let client = db.get().await?;
     let scope = users.sessions.check(&**client, &login.token).await?;
     drop(client);
@@ -91,18 +91,18 @@ async fn operation(services: &Services, email: &str, key: &str, input: Value) ->
         key: key.into(),
         input,
     }];
-    let preview = plans.preview(&authority, &operations).await.map_err(fail)?;
+    let preview = plans.preview(db, &authority, &operations).await.map_err(fail)?;
     if preview["valid"] != true {
         return Err(fail(format!("{key}: invalid preview")));
     }
     plans
-        .commit(&scope, &authority, &operations)
+        .commit(db, &scope, &authority, &operations)
         .await
         .map_err(fail)?;
     println!("agent preview and commit passed: {key}");
     Ok(())
 }
-async fn account(
+async fn account(db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     company: i64,
@@ -113,7 +113,7 @@ async fn account(
 ) -> Result<(i64, i64)> {
     let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
     let person = persons
-        .create(
+        .create(db,
             admin,
             &bilibi_person::PersonInput {
                 name: name.into(),
@@ -128,6 +128,7 @@ async fn account(
         services.get::<bilibi_affiliation::AffiliationService>("core/affiliation.affiliations")?;
     let affiliation = affiliations
         .create(
+            db,
             admin,
             &bilibi_affiliation::AffiliationInput {
                 person_id: person.id,
@@ -141,13 +142,13 @@ async fn account(
         .await
         .map_err(fail)?;
     let users = services.get::<UserService>("core/user.accounts")?;
-    let user = invited_account(services, &users, admin, name, email).await?;
+    let user = invited_account(db, services, &users, admin, name, email).await?;
     users
-        .link_person(admin, user, person.id)
+        .link_person(db, admin, user, person.id)
         .await
         .map_err(fail)?;
     users
-        .set_desk(admin, company, person.id.get(), true)
+        .set_desk(db, admin, company, person.id.get(), true)
         .await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let mut input = NewEmployment::new(
@@ -159,27 +160,26 @@ async fn account(
     );
     input.supervisor_employment_id = supervisor;
     let employment = workforce
-        .create_employment(admin, company, &input)
+        .create_employment(db, admin, company, &input)
         .await
         .map_err(fail)?;
     Ok((user, employment.id))
 }
-async fn login_scope(services: &Services, email: &str) -> Result<Scope> {
+async fn login_scope(db: &mut bilibi_database::Db, services: &Services, email: &str) -> Result<Scope> {
     let users = services.get::<UserService>("core/user.accounts")?;
-    let login = users.login(email, "bilibi-dev").await.map_err(fail)?;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
+    let login = users.login(db, email, "bilibi-dev").await.map_err(fail)?;
     let client = db.get().await?;
     users.sessions.check(&**client, &login.token).await
 }
-async fn services(url: &str) -> Result<Services> {
+async fn services(pool: &bilibi_database_pool::Pool) -> Result<Services> {
     bilibi_base::link();
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -188,11 +188,14 @@ async fn services(url: &str) -> Result<Services> {
     Ok(services)
 }
 async fn run(url: &str) -> Result<()> {
-    let services = services(url).await?;
-    let admin = login_scope(&services, "ai@agent.my").await?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
+    let services = services(&pool).await?;
+    let admin = login_scope(db, &services, "ai@agent.my").await?;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let company = match companies
-        .create_company(
+        .create_company(db,
             &admin,
             &bilibi_company::NewCompany {
                 name: "One-door proof".into(),
@@ -208,14 +211,14 @@ async fn run(url: &str) -> Result<()> {
     };
     services
         .get::<UserService>("core/user.accounts")?
-        .set_desk(
+        .set_desk(db,
             &admin,
             company,
             admin.actor().person().ok_or(Error::Invalid)?.get(),
             true,
         )
         .await?;
-    let (manager_id, manager_employee) = account(
+    let (manager_id, manager_employee) = account(db,
         &services,
         &admin,
         company,
@@ -225,7 +228,7 @@ async fn run(url: &str) -> Result<()> {
         None,
     )
     .await?;
-    let (staff_id, staff_employee) = account(
+    let (staff_id, staff_employee) = account(db,
         &services,
         &admin,
         company,
@@ -243,7 +246,7 @@ async fn run(url: &str) -> Result<()> {
         .chain(bilibi_people_leave::CAPABILITIES)
     {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 manager_id,
                 key,
@@ -261,7 +264,7 @@ async fn run(url: &str) -> Result<()> {
         bilibi_people_leave::SELF_VIEW,
     ] {
         grants
-            .set_direct(
+            .set_direct(db,
                 &admin,
                 staff_id,
                 key,
@@ -271,15 +274,15 @@ async fn run(url: &str) -> Result<()> {
             )
             .await?;
     }
-    let manager = login_scope(&services, "onedoor-reviewer@example.test").await?;
-    let staff = login_scope(&services, "onedoor-employee@example.test").await?;
+    let manager = login_scope(db, &services, "onedoor-reviewer@example.test").await?;
+    let staff = login_scope(db, &services, "onedoor-employee@example.test").await?;
     let claims = services.get::<bilibi_people_claims::Claims>(bilibi_people_claims::SERVICE)?;
     claims
-        .put_currencies(&admin, company, &["USD".into()])
+        .put_currencies(db, &admin, company, &["USD".into()])
         .await
         .map_err(fail)?;
     let category = claims
-        .create_category(
+        .create_category(db,
             &admin,
             company,
             &bilibi_people_claims::NewCategory {
@@ -290,7 +293,7 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     let kind = claims
-        .create_claim_type(
+        .create_claim_type(db,
             &admin,
             company,
             &bilibi_people_claims::NewClaimType {
@@ -304,7 +307,7 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     claims
-        .create_policy(
+        .create_policy(db,
             &admin,
             company,
             &bilibi_people_claims::NewPolicy {
@@ -321,46 +324,46 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     for amount in ["10", "20", "30"] {
-        operation(&services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
+        operation(db, &services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
     }
-    let own = claims.self_requests(&staff, company).await.map_err(fail)?;
+    let own = claims.self_requests(db, &staff, company).await.map_err(fail)?;
     let paid = own[0].id;
     let withdrawn = own[1].id;
     let pending_claim = own[2].id;
-    operation(
+    operation(db,
         &services,
         "onedoor-reviewer@example.test",
         "people.claims.request.approve",
         json!({"company_id":company,"request_id":paid}),
     )
     .await?;
-    operation(
+    operation(db,
         &services,
         "onedoor-reviewer@example.test",
         "people.claims.request.reimburse",
         json!({"company_id":company,"request_id":paid,"payment_reference":"OD-paid"}),
     )
     .await?;
-    operation(
+    operation(db,
         &services,
         "onedoor-employee@example.test",
         "people.claims.request.withdraw",
         json!({"company_id":company,"request_id":withdrawn}),
     )
     .await?;
-    operation(&services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
+    operation(db, &services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
     let manager_claim = claims
-        .self_requests(&manager, company)
+        .self_requests(db, &manager, company)
         .await
         .map_err(fail)?[0]
         .id;
     if !claims
-        .requests(&staff, company, false, "", None, Some(manager_claim))
+        .requests(db, &staff, company, false, "", None, Some(manager_claim))
         .await
         .map_err(fail)?
         .is_empty()
         || claims
-            .requests(&staff, company, true, "", None, None)
+            .requests(db, &staff, company, true, "", None, None)
             .await
             .is_ok()
     {
@@ -368,7 +371,7 @@ async fn run(url: &str) -> Result<()> {
     }
     for offset in 0_i64..501 {
         claims
-            .submit_request(
+            .submit_request(db,
                 &staff,
                 company,
                 &bilibi_people_claims::NewRequest {
@@ -385,15 +388,15 @@ async fn run(url: &str) -> Result<()> {
             .map_err(fail)?;
     }
     let mine = claims
-        .requests(&staff, company, false, "", None, None)
+        .requests(db, &staff, company, false, "", None, None)
         .await
         .map_err(fail)?;
     let team = claims
-        .requests(&manager, company, true, "", None, None)
+        .requests(db, &manager, company, true, "", None, None)
         .await
         .map_err(fail)?;
     let employees = claims
-        .request_employees(&manager, company, "")
+        .request_employees(db, &manager, company, "")
         .await
         .map_err(fail)?;
     if mine.len() != 504
@@ -408,11 +411,11 @@ async fn run(url: &str) -> Result<()> {
     let training =
         services.get::<bilibi_people_training::Training>(bilibi_people_training::SERVICE)?;
     training
-        .put_learning_currencies(&admin, company, &["USD".into()])
+        .put_learning_currencies(db, &admin, company, &["USD".into()])
         .await
         .map_err(fail)?;
     training
-        .create_budget_policy(
+        .create_budget_policy(db,
             &admin,
             company,
             &bilibi_people_training::NewBudgetPolicy {
@@ -426,10 +429,10 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     for need in ["Agent learning proof", "Browser learning proof"] {
-        operation(&services,"onedoor-employee@example.test","people.training.request.create",json!({"company_id":company,"request":{"need":need,"objective":"Learn the workflow","expected_result":"Complete the proof","proposed_on":"2026-11-20","estimated_cost":"10","currency":"USD"}})).await?;
+        operation(db, &services,"onedoor-employee@example.test","people.training.request.create",json!({"company_id":company,"request":{"need":need,"objective":"Learn the workflow","expected_result":"Complete the proof","proposed_on":"2026-11-20","estimated_cost":"10","currency":"USD"}})).await?;
     }
     let requests = training
-        .learning_requests(
+        .learning_requests(db,
             &staff,
             company,
             bilibi_people_training::LearningAudience::SelfService,
@@ -447,7 +450,7 @@ async fn run(url: &str) -> Result<()> {
         ("ai@agent.my", "review"),
         ("ai@agent.my", "approve"),
     ] {
-        operation(
+        operation(db,
             &services,
             email,
             &format!("people.training.request.{key}"),
@@ -456,7 +459,7 @@ async fn run(url: &str) -> Result<()> {
         .await?;
     }
     if training
-        .learning_requests(
+        .learning_requests(db,
             &staff,
             company,
             bilibi_people_training::LearningAudience::Hr,
@@ -468,7 +471,7 @@ async fn run(url: &str) -> Result<()> {
     }
     let leave = services.get::<bilibi_people_leave::Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
-        .create_type(
+        .create_type(db,
             &admin,
             company,
             &bilibi_people_leave::NewLeaveType::new("onedoor", "Proof leave", "day"),
@@ -476,7 +479,7 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     leave
-        .record_entry(
+        .record_entry(db,
             &admin,
             company,
             staff_employee,
@@ -496,10 +499,10 @@ async fn run(url: &str) -> Result<()> {
         ("2026-11-20", "agent-leave"),
         ("2026-11-23", "browser-leave"),
     ] {
-        operation(&services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":date,"ends_on":date,"request_key":key,"reason":"One-door leave proof"})).await?;
+        operation(db, &services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":date,"ends_on":date,"request_key":key,"reason":"One-door leave proof"})).await?;
     }
-    operation(&services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":"2026-11-20","ends_on":"2026-11-20","request_key":"agent-leave","reason":"One-door leave proof"})).await?;
-    let requests = leave.self_requests(&staff, company).await.map_err(fail)?;
+    operation(db, &services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":"2026-11-20","ends_on":"2026-11-20","request_key":"agent-leave","reason":"One-door leave proof"})).await?;
+    let requests = leave.self_requests(db, &staff, company).await.map_err(fail)?;
     let agent_leave = requests
         .iter()
         .find(|r| r.starts_on.to_string() == "2026-11-20")
@@ -511,7 +514,7 @@ async fn run(url: &str) -> Result<()> {
         .ok_or(Error::NotFound)?
         .id;
     let replayed = leave
-        .submit_request(
+        .submit_request(db,
             &staff,
             company,
             &bilibi_people_leave::NewRequest {
@@ -529,23 +532,23 @@ async fn run(url: &str) -> Result<()> {
     if replayed.id != agent_leave {
         return Err(fail("Leave request replay failed"));
     }
-    operation(
+    operation(db,
         &services,
         "onedoor-reviewer@example.test",
         "people.leave.request.approve",
         json!({"company_id":company,"request_id":agent_leave,"note":"One-door proof"}),
     )
     .await?;
-    if leave.request(&manager, company, agent_leave).await.is_ok()
+    if leave.request(db, &manager, company, agent_leave).await.is_ok()
         || leave
-            .request(&staff, company, agent_leave)
+            .request(db, &staff, company, agent_leave)
             .await
             .map_err(fail)?
             .request
             .status
             != "approved"
         || leave
-            .request(&manager, company, browser_leave)
+            .request(db, &manager, company, browser_leave)
             .await
             .map_err(fail)?
             .request
@@ -554,7 +557,7 @@ async fn run(url: &str) -> Result<()> {
     {
         return Err(fail("Leave owner or pending-reviewer visibility failed"));
     }
-    operation(
+    operation(db,
         &services,
         "onedoor-employee@example.test",
         "people.leave.request.cancel",
@@ -562,13 +565,13 @@ async fn run(url: &str) -> Result<()> {
     )
     .await?;
     if leave
-        .request(&staff, company, agent_leave)
+        .request(db, &staff, company, agent_leave)
         .await
         .map_err(fail)?
         .request
         .status
         != "cancelled"
-        || leave.request(&manager, company, agent_leave).await.is_ok()
+        || leave.request(db, &manager, company, agent_leave).await.is_ok()
     {
         return Err(fail("Leave decided history privacy failed"));
     }

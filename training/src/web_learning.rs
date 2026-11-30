@@ -3,7 +3,7 @@
 use crate::*;
 use askama::Template;
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
@@ -202,7 +202,9 @@ impl Page<Scope, Error> for Pages {
                 &query,
             )?;
             state.workspace = req.framed;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -395,8 +397,8 @@ impl Learning {
             }
         }
     }
-    async fn load(&mut self, scope: &Scope) -> DbResult<()> {
-        let client = self.training.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> DbResult<()> {
+        let client = db.get().await?;
         self.companies.clear();
         let caps = if self.task.kind() == "request" {
             vec![LEARNING_VIEW, REQUESTS_RECOMMEND, REQUESTS_VIEW]
@@ -447,23 +449,29 @@ impl Learning {
         let Some(company) = self.company else {
             self.modal = false;
             self.pending = None;
-            self.evaluations.load(&self.training, scope, None).await;
+            self.evaluations.load(db, &self.training, scope, None).await;
             self.error = Some("Choose an active company.".into());
             return Ok(());
         };
         if self.task.kind() == "request" {
-            let mine = self.training.allowed(scope, company, LEARNING_VIEW).await;
+            let mine = self
+                .training
+                .allowed(db, scope, company, LEARNING_VIEW)
+                .await;
             self.linked = self
                 .training
                 .workforce
-                .self_employee(&**self.training.db.get().await?, scope, company)
+                .self_employee(&**db.get().await?, scope, company)
                 .await
                 .is_ok();
             let team = self
                 .training
-                .allowed(scope, company, REQUESTS_RECOMMEND)
+                .allowed(db, scope, company, REQUESTS_RECOMMEND)
                 .await;
-            let hr = self.training.allowed(scope, company, REQUESTS_VIEW).await;
+            let hr = self
+                .training
+                .allowed(db, scope, company, REQUESTS_VIEW)
+                .await;
             let requested = self.list.filters["audience"].as_str();
             self.task = match requested {
                 "mine" if mine && self.linked => Task::My,
@@ -486,6 +494,7 @@ impl Learning {
         }
         self.evaluations
             .load(
+                db,
                 &self.training,
                 scope,
                 if self.task == Task::My && self.record.is_none() {
@@ -514,7 +523,7 @@ impl Learning {
             BUDGETS_VIEW,
         ] {
             self.flags
-                .insert(cap, self.training.allowed(scope, company, cap).await);
+                .insert(cap, self.training.allowed(db, scope, company, cap).await);
         }
         for task in Task::ALL {
             if self.can(task.cap()) && !matches!(task, Task::My | Task::Team) {
@@ -546,7 +555,7 @@ impl Learning {
                 "people.training.effectiveness.view",
             ),
         ] {
-            if self.training.allowed(scope, company, cap).await {
+            if self.training.allowed(db, scope, company, cap).await {
                 self.tabs.push((
                     label.into(),
                     params::address(
@@ -557,7 +566,7 @@ impl Learning {
                 ));
             }
         }
-        let client = self.training.db.get().await?;
+        let client = db.get().await?;
         self.clock = Some(
             bilibi_datetime::DisplayPolicy::new(self.training.settings.clone())
                 .display(
@@ -576,23 +585,23 @@ impl Learning {
         drop(client);
         let result = match self.task.kind() {
             "request" if self.record.is_some() => self
-                .resolve_record(scope, company, self.record.ok_or(Error::NotFound)?)
+                .resolve_record(db, scope, company, self.record.ok_or(Error::NotFound)?)
                 .await
                 .map(|row| vec![Record::Request(row)]),
             "request" if self.show_records() => self
                 .training
-                .learning_requests(scope, company, self.task.audience())
+                .learning_requests(db, scope, company, self.task.audience())
                 .await
                 .map(|rows| rows.into_iter().map(Record::Request).collect()),
             "request" => Ok(vec![]),
             "plan" => self
                 .training
-                .learning_plans(scope, company, self.task.audience())
+                .learning_plans(db, scope, company, self.task.audience())
                 .await
                 .map(|rows| rows.into_iter().map(Record::Plan).collect()),
             _ => self
                 .training
-                .learning_budgets(scope, company)
+                .learning_budgets(db, scope, company)
                 .await
                 .map(|rows| rows.into_iter().map(Record::Budget).collect()),
         };
@@ -612,12 +621,7 @@ impl Learning {
             if let Ok(read) = self
                 .training
                 .workforce
-                .employees_at_any_status(
-                    &**self.training.db.get().await?,
-                    scope,
-                    company,
-                    Some(ids),
-                )
+                .employees_at_any_status(&**db.get().await?, scope, company, Some(ids))
                 .await
             {
                 if let Ok(employees) = read.require_current() {
@@ -658,7 +662,7 @@ impl Learning {
             };
             match self
                 .training
-                .learning_histories(scope, company, kind, &visible, self.task.audience())
+                .learning_histories(db, scope, company, kind, &visible, self.task.audience())
                 .await
             {
                 Ok(h) => self.histories = h,
@@ -669,7 +673,7 @@ impl Learning {
             }
         }
         if self.task == Task::Budgets {
-            match self.training.learning_currencies(scope, company).await {
+            match self.training.learning_currencies(db, scope, company).await {
                 Ok(c) => self.currencies = c.join(", "),
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -719,6 +723,7 @@ impl Learning {
     }
     async fn resolve_record(
         &mut self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -745,7 +750,7 @@ impl Learning {
             }
             match self
                 .training
-                .learning_request(scope, company, id, audience)
+                .learning_request(db, scope, company, id, audience)
                 .await
             {
                 Ok(row) => {
@@ -756,7 +761,7 @@ impl Learning {
                         && self.can(REQUESTS_RECOMMEND)
                         && self
                             .training
-                            .learning_request(scope, company, id, LearningAudience::Team)
+                            .learning_request(db, scope, company, id, LearningAudience::Team)
                             .await
                             .is_ok()
                     {
@@ -820,7 +825,13 @@ impl Learning {
             .filter(|(_, _, cap)| self.can(cap))
             .collect()
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, payload: &Value) -> DbResult<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> DbResult<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if event == "clear-flash" {
             if self
@@ -835,7 +846,7 @@ impl Learning {
         if self.task == Task::My && self.evaluations.handles(event) {
             if let Some(message) = self
                 .evaluations
-                .event(&self.training, scope, payload)
+                .event(db, &self.training, scope, payload)
                 .await?
             {
                 self.flash = Some(message);
@@ -864,7 +875,7 @@ impl Learning {
                 &params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?,
             );
-            self.load(scope).await?;
+            self.load(db, scope).await?;
             if old != self.company || self.task.kind() == "request" {
                 self.modal = false;
                 self.pending = None;
@@ -894,7 +905,7 @@ impl Learning {
         match event {
             "open_entry"|"add_item"|"save_entry"|"save_plan_entry"|"save_budget_entry"|"save_currencies"=> {
                 let Some(cap)=self.task.create_cap() else { self.fail(NO_WRITE); return Ok(()); };
-                if !self.training.allowed(scope,company,cap).await { self.fail(NO_WRITE); return Ok(()); }
+                if !self.training.allowed(db, scope, company, cap).await { self.fail(NO_WRITE); return Ok(()); }
                 match event {
                     "open_entry"=> {
                         self.prior_id=None;
@@ -908,17 +919,17 @@ impl Learning {
                     },
                     "add_item"=>{ if self.modal && self.task==Task::Plans { self.item_count=(self.item_count+1).min(300); } },
                     "save_currencies"=> {
-                        if self.task != Task::Budgets || !self.training.allowed(scope, company, BUDGETS_MANAGE).await { self.fail(NO_WRITE); return Ok(()); }
+                        if self.task != Task::Budgets || !self.training.allowed(db, scope, company, BUDGETS_MANAGE).await { self.fail(NO_WRITE); return Ok(()); }
                         let raw=posted(payload,"currencies[values]");
                         let codes:Vec<String>=raw.split(|c:char|c.is_whitespace()||c==',').filter(|s|!s.is_empty()).map(str::to_owned).collect();
-                        let result=self.training.put_learning_currencies(scope,company,&codes).await;
+                        let result=self.training.put_learning_currencies(db, scope, company, &codes).await;
                         self.finish(result,"Currencies saved.");
                     },
                     "save_entry"|"save_plan_entry"|"save_budget_entry"=> {
                         if !self.modal { self.fail("Choose a learning task first."); return Ok(()); }
                         // Do not use form_values: learning text allows 4,000 characters and plans up to 300 items.
                         self.draft=payload.as_object().into_iter().flat_map(|o|o.iter()).filter(|(k,_)|k.starts_with("entry[")||k.starts_with("items[")).filter_map(|(k,v)|v.as_str().filter(|s|s.len()<=16_000).map(|s|(k.clone(),s.to_owned()))).collect();
-                        let result=self.save_entry(scope,credential,company).await;
+                        let result=self.save_entry(db, scope, credential, company).await;
                         if !self.finish(result,"Learning record created.") {
                             self.summary=ErrorSummary::new("learning-errors");
                             let target=if self.task==Task::Plans { "entry-objectives" } else if self.task==Task::Budgets { "entry-effective_from" } else { "entry-need" };
@@ -933,7 +944,7 @@ impl Learning {
                 let action=values.get("action").map(String::as_str).unwrap_or("");
                 let eligible=self.records.iter().find(|r|Some(r.id())==id).and_then(|r|self.actions(r).into_iter().find(|(_,a,_)|*a==action));
                 let Some((_,_,cap))=eligible else { self.fail(NO_WRITE); return Ok(()); };
-                if !self.training.allowed(scope,company,cap).await { self.fail(NO_WRITE); return Ok(()); }
+                if !self.training.allowed(db, scope, company, cap).await { self.fail(NO_WRITE); return Ok(()); }
                 // Read the full explanation, beyond params::form_values' 1 KiB limit.
                 let reason=posted(payload,"decision[reason]");
                 if reason.trim().is_empty() || reason.len()>4000 { self.fail("Enter a reason for this decision."); return Ok(()); }
@@ -941,8 +952,8 @@ impl Learning {
             },
             "confirm_decision"|"confirm_plan_decision"=> {
                 let Some(pending)=self.pending.take() else { return Ok(()); };
-                if !self.training.allowed(scope,company,pending.capability).await { self.fail(NO_WRITE); return Ok(()); }
-                let result=if self.task.kind()=="request" { self.contracts.submit(&bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_decision",contract:crate::learning_agent::decision_key(&pending.action,pending.capability)},serde_json::json!({"company_id":company,"request_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error) } else { self.training.decide_learning_plan(scope,company,pending.id,&pending.action,&pending.reason).await.map(|_|()) };
+                if !self.training.allowed(db, scope, company, pending.capability).await { self.fail(NO_WRITE); return Ok(()); }
+                let result=if self.task.kind()=="request" { self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_decision",contract:crate::learning_agent::decision_key(&pending.action,pending.capability)}, serde_json::json!({"company_id":company,"request_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error) } else { self.training.decide_learning_plan(db, scope,company,pending.id,&pending.action,&pending.reason).await.map(|_|()) };
                 self.finish(result,"Decision recorded.");
             },
             _=>self.fail("That action is unavailable in the record's current state. Refresh and review it again."),
@@ -955,7 +966,13 @@ impl Learning {
             .cloned()
             .unwrap_or_default()
     }
-    async fn save_entry(&self, scope: &Scope, credential: &str, company: i64) -> crate::Result<()> {
+    async fn save_entry(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        company: i64,
+    ) -> crate::Result<()> {
         match self.task {
             Task::My => {
                 let request = NewLearningRequest {
@@ -969,6 +986,7 @@ impl Learning {
                 };
                 self.contracts
                     .submit(
+                        db,
                         &bilibi_agent_api::page::Call {
                             scope,
                             credential,
@@ -992,11 +1010,11 @@ impl Learning {
                 };
                 if let Some(id) = self.prior_id {
                     self.training
-                        .supersede_budget_policy(scope, company, id, &input)
+                        .supersede_budget_policy(db, scope, company, id, &input)
                         .await
                 } else {
                     self.training
-                        .create_budget_policy(scope, company, &input)
+                        .create_budget_policy(db, scope, company, &input)
                         .await
                 }
                 .map(|_| ())
@@ -1029,11 +1047,11 @@ impl Learning {
                     .collect::<Vec<_>>();
                 if let Some(id) = self.prior_id {
                     self.training
-                        .amend_learning_plan(scope, company, id, &input, &items)
+                        .amend_learning_plan(db, scope, company, id, &input, &items)
                         .await
                 } else {
                     self.training
-                        .create_learning_plan(scope, company, &input, &items)
+                        .create_learning_plan(db, scope, company, &input, &items)
                         .await
                 }
                 .map(|_| ())
@@ -1623,7 +1641,7 @@ impl LiveState<Scope, Error> for Learning {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             // Refresh the visible audience and grants before decoding every event.
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             match req.input {
                 LiveInput::Refresh => {}
                 LiveInput::Params(query) => {
@@ -1634,9 +1652,12 @@ impl LiveState<Scope, Error> for Learning {
                     self.pending = None;
                     self.prior_id = None;
                 }
-                LiveInput::Event(payload) => self.event(req.scope, req.credential, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(req.db, req.scope, req.credential, payload)
+                        .await?
+                }
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             let mut query = self.list.to_params();
             query.extend(self.evaluations.list.to_params());
             Ok(LiveBody {

@@ -1,7 +1,8 @@
 //! PK7 executable proof: real facade, recipient notifications and Queue executor.
 use super::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::{pool};
 use bilibi_module_registry::Services;
 use bilibi_people_skills::{
     ActionInput, ActionPlan, ActionSource, AssessmentInput, NewActionType, PolicyChanges,
@@ -37,9 +38,12 @@ pub async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
+    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     let services = Arc::new(services);
@@ -48,7 +52,7 @@ pub async fn run(url: &str) -> Result<()> {
             .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
             .set_enforced(false);
     }
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
@@ -70,7 +74,7 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(
+    crate::give_staff_desk(db,
         &users,
         &admin,
         STAFF,
@@ -84,7 +88,7 @@ pub async fn run(url: &str) -> Result<()> {
         .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -94,7 +98,7 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             ASSESSMENTS_MANAGE,
@@ -105,7 +109,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     // This sender must not need the employment-page permission.
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             EMPLOYMENT_VIEW,
@@ -114,7 +118,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     must(
         skills
-            .put_policy(
+            .put_policy(db,
                 &admin,
                 COMPANY,
                 &PolicyChanges {
@@ -132,11 +136,11 @@ pub async fn run(url: &str) -> Result<()> {
         .checked_add(jiff::Span::new().days(1))
         .map_err(|_| Error::Invalid)?;
     let profile =
-        must(skills.requirements(&admin, COMPANY, None, today).await)?.ok_or(Error::Internal)?;
+        must(skills.requirements(db, &admin, COMPANY, None, today).await)?.ok_or(Error::Internal)?;
     let requirement = profile.items.first().ok_or(Error::Internal)?;
     let assessment = must(
         skills
-            .submit_assessment(
+            .submit_assessment(db,
                 &manager,
                 COMPANY,
                 &AssessmentInput {
@@ -154,17 +158,17 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         skills
-            .review_assessment(&admin, COMPANY, assessment.id, ReviewDecision::Verify, None)
+            .review_assessment(db, &admin, COMPANY, assessment.id, ReviewDecision::Verify, None)
             .await,
     )?;
     must(
         skills
-            .finalize_assessment(&admin, COMPANY, assessment.id)
+            .finalize_assessment(db, &admin, COMPANY, assessment.id)
             .await,
     )?;
     let action_type = must(
         skills
-            .create_action_type(
+            .create_action_type(db,
                 &admin,
                 COMPANY,
                 &NewActionType {
@@ -182,7 +186,7 @@ pub async fn run(url: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     let action = must(
         skills
-            .propose_action(
+            .propose_action(db,
                 &manager,
                 COMPANY,
                 &ActionInput {
@@ -211,10 +215,10 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    must(skills.approve_action(&admin, COMPANY, action.id).await)?;
+    must(skills.approve_action(db, &admin, COMPANY, action.id).await)?;
     let due = must(
         skills
-            .due_reminders(&manager, COMPANY, Some(tomorrow))
+            .due_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     for rule in [
@@ -243,20 +247,20 @@ pub async fn run(url: &str) -> Result<()> {
     check(
         "ungranted sender refused",
         matches!(
-            skills.issue_reminders(&viewer, COMPANY, None).await,
+            skills.issue_reminders(db, &viewer, COMPANY, None).await,
             Err(SkillsError::Unauthorized)
         ),
     )?;
     check(
         "foreign company refused",
-        skills.due_reminders(&manager, 100, None).await.is_err(),
+        skills.due_reminders(db, &manager, 100, None).await.is_err(),
     )?;
 
     // Deliberate notification failure: business rows still come from the facade.
     client.batch_execute("CREATE FUNCTION pg_temp.pk7_refuse_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'PK7 injected notification failure'; END $$; CREATE TRIGGER pk7_notice_failure BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION pg_temp.pk7_refuse_notice();").await?;
     let failed = must(
         skills
-            .issue_reminders(&manager, COMPANY, Some(tomorrow))
+            .issue_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check(
@@ -275,7 +279,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let recovered = must(
         skills
-            .retry_reminders(&manager, COMPANY, Some(tomorrow))
+            .retry_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check(
@@ -286,7 +290,7 @@ pub async fn run(url: &str) -> Result<()> {
         "second retry ignores sent rows",
         must(
             skills
-                .retry_reminders(&manager, COMPANY, Some(tomorrow))
+                .retry_reminders(db, &manager, COMPANY, Some(tomorrow))
                 .await,
         )?
         .sent
@@ -294,7 +298,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let repeated = must(
         skills
-            .issue_reminders(&manager, COMPANY, Some(tomorrow))
+            .issue_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check(
@@ -314,7 +318,7 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?,
     )?;
-    let inbox = must(skills.reminder_inbox(&staff, COMPANY, 50).await)?;
+    let inbox = must(skills.reminder_inbox(db, &staff, COMPANY, 50).await)?;
     check(
         "inbox is recipient-scoped",
         !inbox.is_empty()
@@ -346,10 +350,17 @@ pub async fn run(url: &str) -> Result<()> {
     let next_week = tomorrow
         .checked_add(jiff::Span::new().days(7))
         .map_err(|_| Error::Invalid)?;
-    let (a, b) = tokio::join!(
-        skills.issue_reminders(&manager, COMPANY, Some(next_week)),
-        skills.issue_reminders(&manager, COMPANY, Some(next_week))
-    );
+    let first_request = {
+        let skills = skills.clone();
+        let manager = manager.clone();
+        move |mut unit| async move { skills.issue_reminders(&mut unit, &manager, COMPANY, Some(next_week)).await }
+    };
+    let second_request = {
+        let skills = skills.clone();
+        let manager = manager.clone();
+        move |mut unit| async move { skills.issue_reminders(&mut unit, &manager, COMPANY, Some(next_week)).await }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     let (a, b) = (must(a)?, must(b)?);
     check("concurrent issuers create no duplicate period keys",a.sent+b.sent>0&&count(&client,"SELECT count(*) FROM (SELECT company_id,rule,employee_id,skill_id,action_id,period_key,recipient_user_id FROM people_skill_reminders GROUP BY 1,2,3,4,5,6,7 HAVING count(*)>1) d").await?==0)?;
 
@@ -361,9 +372,10 @@ pub async fn run(url: &str) -> Result<()> {
     let task = tokio::spawn({
         let skills = skills.clone();
         let manager = manager.clone();
+        let mut work = pool.open();
         async move {
             skills
-                .issue_reminders(&manager, COMPANY, Some(stalled_day))
+                .issue_reminders(&mut work, &manager, COMPANY, Some(stalled_day))
                 .await
         }
     });
@@ -394,7 +406,7 @@ pub async fn run(url: &str) -> Result<()> {
         "fresh pending rows are not retried",
         must(
             skills
-                .retry_reminders(&manager, COMPANY, Some(stalled_day))
+                .retry_reminders(db, &manager, COMPANY, Some(stalled_day))
                 .await,
         )?
         .sent
@@ -406,7 +418,7 @@ pub async fn run(url: &str) -> Result<()> {
         "old pending row excluded from another period",
         must(
             skills
-                .retry_reminders(&manager, COMPANY, Some(tomorrow))
+                .retry_reminders(db, &manager, COMPANY, Some(tomorrow))
                 .await,
         )?
         .sent
@@ -419,18 +431,19 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?
         .get(0);
-    let recipient_account = users.company_account(&admin, COMPANY, recipient).await?;
+    let recipient_account = users.company_account(db, &admin, COMPANY, recipient).await?;
     users
-        .unlink(&admin, recipient)
+        .unlink(db, &admin, recipient)
         .await
         .map_err(|_| Error::Internal)?;
     let absent = must(
         skills
-            .retry_reminders(&admin, COMPANY, Some(stalled_day))
+            .retry_reminders(db, &admin, COMPANY, Some(stalled_day))
             .await,
     )?;
     check("missing recipient is a visible failed row", absent.failed == 1 && count(&client,"SELECT count(*) FROM people_skill_reminders WHERE state='failed' AND failure='recipient not found'").await? == 1)?;
     crate::give_staff_desk(
+        db,
         &users,
         &admin,
         recipient,
@@ -443,7 +456,7 @@ pub async fn run(url: &str) -> Result<()> {
         "stalled pending claim recovers once after recipient returns",
         must(
             skills
-                .retry_reminders(&manager, COMPANY, Some(stalled_day))
+                .retry_reminders(db, &manager, COMPANY, Some(stalled_day))
                 .await,
         )?
         .sent
@@ -452,11 +465,11 @@ pub async fn run(url: &str) -> Result<()> {
     // Complete the period, then remove every linked manager from its audience.
     must(
         skills
-            .issue_reminders(&manager, COMPANY, Some(stalled_day))
+            .issue_reminders(db, &manager, COMPANY, Some(stalled_day))
             .await,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             ASSESSMENTS_MANAGE,
@@ -465,7 +478,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let gaps = must(
         skills
-            .due_reminders(&manager, COMPANY, Some(tomorrow))
+            .due_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check(
@@ -475,12 +488,12 @@ pub async fn run(url: &str) -> Result<()> {
             .all(|r| !r.recipients.contains(&MANAGER)),
     )?;
     users
-        .unlink(&admin, STAFF)
+        .unlink(db, &admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
     let unlinked = must(
         skills
-            .due_reminders(&manager, COMPANY, Some(tomorrow))
+            .due_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check(
@@ -489,7 +502,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let current = must(
         skills
-            .issue_reminders(&manager, COMPANY, Some(tomorrow))
+            .issue_reminders(db, &manager, COMPANY, Some(tomorrow))
             .await,
     )?;
     check("unaddressed due items are counted", current.unaddressed > 0)?;
@@ -498,6 +511,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         skills
             .issue_reminders(
+                db,
                 &manager,
                 COMPANY,
                 Some("2027-01-01".parse::<Date>().map_err(|_| Error::Invalid)?),
@@ -514,9 +528,9 @@ pub async fn run(url: &str) -> Result<()> {
             > 0,
     )?;
 
-    let job = must(skills.enqueue_reminders(&manager, COMPANY).await)?;
+    let job = must(skills.enqueue_reminders(db, &manager, COMPANY).await)?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -526,12 +540,12 @@ pub async fn run(url: &str) -> Result<()> {
     check(
         "grant revoked before direct retry refuses next write",
         matches!(
-            skills.retry_reminders(&manager, COMPANY, None).await,
+            skills.retry_reminders(db, &manager, COMPANY, None).await,
             Err(SkillsError::Unauthorized)
         ),
     )?;
     let executor = Executor::from_services(
-        &services,
+        &services, &pool,
         Config {
             poll_interval: Duration::from_millis(20),
             ..Default::default()
@@ -560,7 +574,7 @@ pub async fn run(url: &str) -> Result<()> {
         cancelled,
     )?;
     grants
-        .set_direct(
+        .set_direct(db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -569,9 +583,9 @@ pub async fn run(url: &str) -> Result<()> {
             )),
         )
         .await?;
-    let job = must(skills.enqueue_reminders(&manager, COMPANY).await)?;
+    let job = must(skills.enqueue_reminders(db, &manager, COMPANY).await)?;
     let executor = Executor::from_services(
-        &services,
+        &services, &pool,
         Config {
             poll_interval: Duration::from_millis(20),
             ..Default::default()
