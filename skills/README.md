@@ -64,8 +64,7 @@ object on the absent side, so audit names it `created` or `deleted`. A
 write that would change nothing (deactivating an inactive category, moving
 the first requirement up) rolls back and answers the current record.
 
-No capability is granted to a system role: an administrator grants the
-seventeen keys, split across roles where duties need separate people. The
+Tenant Owner and Staff hold all seventeen keys (Bilimbi gave them to no system role); split them across custom roles, copied from Staff, where duties need separate people. The
 Authz domain is `people`; `submit`, `review`, `approve` and `send` are the
 verbs this module declares because Base does not.
 

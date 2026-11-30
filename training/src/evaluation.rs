@@ -37,7 +37,7 @@ inventory::submit! {
             bilibi_authz::CapabilityDefinition::tenant(EFFECTIVENESS_VIEW),bilibi_authz::CapabilityDefinition::tenant(EVALUATION_SUBMIT),
             bilibi_authz::CapabilityDefinition::tenant(EFFECTIVENESS_ANSWER),bilibi_authz::CapabilityDefinition::tenant(EFFECTIVENESS_SUMMARY_VIEW),
             bilibi_authz::CapabilityDefinition::tenant(EVALUATION_POLICY_MANAGE),bilibi_authz::CapabilityDefinition::tenant(EVALUATION_REMINDERS_MANAGE),
-        ],roles:&[],system_principals:&[],
+        ],roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[EFFECTIVENESS_VIEW, EVALUATION_SUBMIT, EFFECTIVENESS_ANSWER, EFFECTIVENESS_SUMMARY_VIEW, EVALUATION_POLICY_MANAGE, EVALUATION_REMINDERS_MANAGE] }, bilibi_authz::RoleDefinition::staff(&[EFFECTIVENESS_VIEW, EVALUATION_SUBMIT, EFFECTIVENESS_ANSWER, EFFECTIVENESS_SUMMARY_VIEW, EVALUATION_POLICY_MANAGE, EVALUATION_REMINDERS_MANAGE])],system_principals:&[],
     })
 }
 fn checkpoints_valid(days: &[i32]) -> bool {

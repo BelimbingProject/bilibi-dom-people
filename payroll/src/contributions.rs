@@ -49,7 +49,7 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, "people/payroll.vocabulary", provenance!(), &VocabularyContribution {
     domains: &["people"], verbs: &["approve"],
     capabilities: &[C::tenant(VIEW), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(ATTENDANCE_MAPPINGS_MANAGE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, MANAGE, APPROVE] }], system_principals: &[],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)], system_principals: &[],
 }) }
 pub(crate) fn currencies_valid(value: &Value) -> bool {
     value.as_array().is_some_and(|codes| {
