@@ -199,10 +199,12 @@ pub(super) async fn run(
         state(db, "pl5-rollback").await?,
         (0, 0),
     )?;
-    // Separate plans competing for one source/key cannot insert twice.
+    // Different entries competing for one source/key cannot insert twice.
     let mut race = input.clone();
     race["entry_key"] = json!("race");
-    let race_ops = [op(race)];
+    let race_ops = [op(race.clone())];
+    race["quantity"] = json!("8.25");
+    let rival_ops = [op(race)];
     let _first_review = preview(db, &plans, &browser, &race_ops).await?;
     let second_login = users
         .login(db, "manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
@@ -212,7 +214,7 @@ pub(super) async fn run(
         users: &users,
         token: &second_login.token,
     };
-    let _second_review = preview(db, &plans, &second_browser, &race_ops).await?;
+    let _second_review = preview(db, &plans, &second_browser, &rival_ops).await?;
     let first_request = {
         let plans = plans.clone();
         let scope = scope.clone();
@@ -226,7 +228,7 @@ pub(super) async fn run(
         let scope = scope.clone();
         let users = users.clone();
         let token = second_login.token.clone();
-        let ops = race_ops.clone();
+        let ops = rival_ops;
         move |mut unit| async move { plans.commit(&mut unit, &scope, &Browser { users: &users, token: &token }, &ops).await }
     };
     let (a_result, b_result) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
