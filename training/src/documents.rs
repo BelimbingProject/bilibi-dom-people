@@ -181,14 +181,16 @@ async fn permit(
 }
 
 impl artifacts::PdfOwner for DocumentOwner {
-    fn render_pdf<'a>(
+    type PdfData = artifacts::pdf::Document;
+
+    fn pdf_data<'a>(
         &'a self,
         _client: &'a dyn bilibi_tenancy::ReadClient,
         _scope: &'a Scope,
         _company: OrganisationId,
         reference: &'a Reference,
         data: &'a serde_json::Value,
-    ) -> artifacts::RenderFuture<'a> {
+    ) -> artifacts::PdfDataFuture<'a, Self::PdfData> {
         Box::pin(async move {
             use artifacts::pdf::{Block, Document, Metadata};
             if reference.kind != "passport" {
@@ -223,13 +225,17 @@ impl artifacts::PdfOwner for DocumentOwner {
                         .collect::<std::result::Result<Vec<_>, _>>()
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            artifacts::pdf::render(&Document {
+            Ok(Document {
                 title: "Training passport".into(), metadata: Metadata::default(),
                 blocks: vec![Block::Text(text("employee")?), Block::Text(format!("Employee: {employee_id}")), Block::Text(format!("Generated: {}",text("generated")?)),
                     Block::Text("Latest attendance revisions at generation. Evidence remains attached to its original revision.".into()),
                     Block::Table { headers: ["Course","Session","Completed (UTC)","Attendance"].map(str::to_owned).to_vec(), rows }],
             })
         })
+    }
+
+    fn render_pdf(&self, document: Self::PdfData) -> artifacts::RenderFuture<'_> {
+        Box::pin(async move { artifacts::pdf::render(&document) })
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{
     Document, Payroll, PayrollError, Result, MANAGE, VIEW,
 };
 use bilibi_artifacts::{
-    self as artifacts, pdf, Operation, Owner, PdfOwner, Reference, RenderFuture,
+    self as artifacts, pdf, Operation, Owner, PdfDataFuture, PdfOwner, Reference, RenderFuture,
 };
 use bilibi_database::{Db, Error};
 use bilibi_party_ids::OrganisationId;
@@ -57,14 +57,16 @@ impl Owner for DocumentOwner {
     }
 }
 impl PdfOwner for DocumentOwner {
-    fn render_pdf<'a>(
+    type PdfData = pdf::Document;
+
+    fn pdf_data<'a>(
         &'a self,
         client: &'a dyn bilibi_tenancy::ReadClient,
         scope: &'a Scope,
         company: OrganisationId,
         reference: &'a Reference,
         data: &'a Value,
-    ) -> RenderFuture<'a> {
+    ) -> PdfDataFuture<'a, Self::PdfData> {
         Box::pin(async move {
             let employee = match data.get("employee_id") {
                 None | Some(Value::Null) => None,
@@ -101,12 +103,16 @@ impl PdfOwner for DocumentOwner {
                     total.employee_id, total.earning, total.deduction, total.net, total.employer
                 )));
             }
-            pdf::render(&pdf::Document {
+            Ok(pdf::Document {
                 title: format!("Payroll {} - run {}", reference.kind, reference.subject),
                 metadata: pdf::Metadata::default(),
                 blocks,
             })
         })
+    }
+
+    fn render_pdf(&self, document: Self::PdfData) -> RenderFuture<'_> {
+        Box::pin(async move { pdf::render(&document) })
     }
 }
 fn reference_run(reference: &Reference) -> Option<i64> {
@@ -223,8 +229,9 @@ impl Payroll {
         let metadata = self
             .artifacts
             .for_owner(scope, company_id, &owner)
-            .generate_pdf(c, reference, &json!({"employee_id": employee}))
+            .generate_pdf(db, reference, &json!({"employee_id": employee}))
             .await?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .begin(
                 c,

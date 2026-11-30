@@ -226,7 +226,7 @@ impl Training {
         guard.rollback().await?;
         let owner = self.passport_document_owner(Some(audience.capability()));
         let generated = self.artifacts.for_owner(scope, OrganisationId::new(company)?, &owner).generate_pdf(
-            client,
+            db,
             Reference { subject: audience.subject(employee), kind: "passport".into() },
             &json!({"employee": passport.employee.display_name, "employee_id": employee, "generated": clock::whole_second(Timestamp::now()).to_string(), "rows": rows}),
         ).await;
