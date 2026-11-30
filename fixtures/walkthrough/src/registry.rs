@@ -1,6 +1,6 @@
 //! Fixture-only collection: each proof owns its registration and ordering edges.
 use crate::{Employment, Scope, Services};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 /// Records from the shared Workforce setup. Module-specific proof state stays

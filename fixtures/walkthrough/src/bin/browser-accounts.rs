@@ -2,7 +2,6 @@
 //! Mirrors Bilimbi's manager and viewer permission states, through Base Authz.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Authentication;
 use std::sync::Arc;

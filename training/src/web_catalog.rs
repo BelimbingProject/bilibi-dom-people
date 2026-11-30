@@ -299,7 +299,6 @@ impl Catalog {
                 )
                 .await?,
         );
-        drop(client);
         let result = if self.courses_page {
             self.training
                 .courses(db, scope, company)

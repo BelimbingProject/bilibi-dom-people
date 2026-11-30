@@ -420,7 +420,6 @@ impl Learning {
                 }
             }
         }
-        drop(client);
         let selected = self
             .list
             .filters
@@ -582,7 +581,6 @@ impl Learning {
         self.banner = instance
             .banner("learning-instance", "")
             .map_err(|_| Error::Internal)?;
-        drop(client);
         let result = match self.task.kind() {
             "request" if self.record.is_some() => self
                 .resolve_record(db, scope, company, self.record.ok_or(Error::NotFound)?)

@@ -2,7 +2,6 @@
 //! Real page commands, operator jobs and optional Finance event delivery.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::pool;
 use bilibi_module_registry::{
     contributions::{Route, ROUTES},
     Catalog, Services,

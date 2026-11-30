@@ -192,7 +192,6 @@ async fn prepare(
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 1, "training-records-proof".into())
         .await?;
-    drop(client);
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in CAPABILITIES {
         grants
@@ -359,7 +358,7 @@ async fn prepare(
         let mut connection = db.get_mut().await?;
         let mut tx = mutations
             .begin(
-                &mut connection,
+                connection,
                 admin.mutation_context("people.training.browser.configure"),
             )
             .await?;

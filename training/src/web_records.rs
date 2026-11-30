@@ -369,7 +369,6 @@ impl Records {
                 UploadSpec::new("evidence", max).accept([".pdf"])
             ]));
         }
-        drop(client);
         if self.task == Task::Records {
             if self.can(RECORDS_VIEW) {
                 match self.training.sessions(db, scope, company).await {

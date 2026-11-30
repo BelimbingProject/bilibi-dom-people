@@ -2,7 +2,6 @@
 //! Uses mounted pages, current grants and PostgreSQL guards, never product seeds.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
@@ -379,7 +378,7 @@ async fn revoke_queued_settings(
     let mut client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("walkthrough.pv1.queued_settings"),
         )
         .await?;
@@ -441,7 +440,7 @@ async fn archive_queued_write(
 ) -> Result<()> {
     // Company 062 belongs to the Platform's disposable fixture. Hold only a
     // read lock here; Core owns the actual archive and its audit mutation.
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let tx = client.transaction().await?;
     let row = tx
         .query_one(
@@ -527,7 +526,7 @@ async fn queued_refusal<F: std::future::Future<Output = bool> + Send + 'static>(
     let mut client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("walkthrough.pv1.queued_owner"),
         )
         .await?;

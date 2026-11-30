@@ -168,7 +168,6 @@ impl Insights {
                 )
                 .await?,
         );
-        drop(client);
         if !self.can_drill {
             match self
                 .training

@@ -53,7 +53,6 @@ async fn main() -> Outcome<()> {
     let client = db.get().await?;
     let manager = auth.authenticate(&**client, 1, 1, "PV3".into()).await?;
     let admin = auth.authenticate(&**client, 1, 4, "PV3".into()).await?;
-    drop(client);
     for key in grants.vocabulary().capabilities.keys() {
         if key.starts_with("people.") {
             grants

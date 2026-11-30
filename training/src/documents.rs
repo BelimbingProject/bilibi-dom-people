@@ -374,7 +374,7 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .list_purge_holds(&client)
+            .list_purge_holds(client)
             .await?)
     }
     pub async fn retry_purge(

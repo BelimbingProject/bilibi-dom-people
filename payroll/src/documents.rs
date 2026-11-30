@@ -301,7 +301,7 @@ impl Payroll {
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
                 &DocumentOwner {},
             )
-            .list_purge_holds(&c)
+            .list_purge_holds(c)
             .await?)
     }
     pub async fn retry_purge(

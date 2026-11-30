@@ -3,7 +3,6 @@
 //! `skips` creates >200 real skipped balances through the Leave facade.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{Leave, NewEntry, NewLeaveType, NewPolicy, POLICIES_MANAGE};
 use bilibi_people_workforce::Workforce;

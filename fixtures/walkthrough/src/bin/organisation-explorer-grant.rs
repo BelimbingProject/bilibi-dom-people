@@ -3,7 +3,6 @@
 //! Organisation page stays open. Never use against a real installation.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_organisation::MANAGE;
 use bilibi_tenancy::Authentication;
