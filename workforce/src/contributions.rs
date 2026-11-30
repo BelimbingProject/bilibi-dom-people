@@ -94,7 +94,7 @@ inventory::submit! {
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
             capabilities: &TENANT_OWNER,
-        }],
+        }, RoleDefinition::staff(&TENANT_OWNER)],
         system_principals: &[],
     })
 }
