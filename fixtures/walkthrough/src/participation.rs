@@ -287,10 +287,10 @@ pub(crate) async fn run(
         ("artifacts.retention_days", json!(30)),
         ("artifacts.purge_max_attempts", json!(1)),
     ] {
-        let mut connection = db.get_mut().await?;
+        let connection = db.get_mut().await?;
         let mut tx = mutations
             .begin(
-                &mut connection,
+                connection,
                 admin.mutation_context("people.training.proof.configure"),
             )
             .await?;

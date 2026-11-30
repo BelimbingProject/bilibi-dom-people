@@ -45,10 +45,10 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    let mut client = db.get_mut().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("walkthrough.attendance.location_rule"),
         )
         .await?;

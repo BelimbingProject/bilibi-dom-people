@@ -101,7 +101,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let manager = auth.authenticate(&**c, 1, 1, "PY5 proof".into()).await?;
     let viewer = auth.authenticate(&**c, 1, 2, "PY5 proof".into()).await?;
     let admin = auth.authenticate(&**c, 1, 4, "PY5 proof".into()).await?;
-    drop(c);
     for key in [
         VIEW,
         MANAGE,
@@ -498,10 +497,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
     std::fs::create_dir_all(&root).map_err(|_| Error::Internal)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
         .map_err(|_| Error::Internal)?;
-    let mut c = db.get_mut().await?;
+    let c = db.get_mut().await?;
     let mut tx = services
         .get::<MutationBoundary>("base/database.mutations")?
-        .begin(&mut c, admin.mutation_context("walkthrough.py5.storage"))
+        .begin(c, admin.mutation_context("walkthrough.py5.storage"))
         .await?;
     for (key, value) in [
         ("artifacts.storage_root", json!(root)),
@@ -513,7 +512,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     tx.commit().await?;
-    drop(c);
     let html = send(db, &mut *page, &manager, json!({"type":"generate_report"})).await?;
     prove(
         "report generation through page",

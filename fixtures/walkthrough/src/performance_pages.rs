@@ -1,6 +1,6 @@
 //! PM2 executable proof: real page mounts and live events over disposable data.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_performance::{self as pm, Performance};
 use bilibi_tenancy::{Authentication, Scope};

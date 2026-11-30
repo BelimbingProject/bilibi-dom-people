@@ -393,10 +393,10 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
 
     // The company's own zone, then sessions entered in it and elsewhere.
     {
-        let mut client = db.get_mut().await?;
+        let client = db.get_mut().await?;
         let mut tx = mutations
             .begin(
-                &mut client,
+                client,
                 admin.mutation_context("people.training.walkthrough.company_zone"),
             )
             .await?;

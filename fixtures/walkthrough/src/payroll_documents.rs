@@ -52,11 +52,11 @@ fn denied<T>(
     }
 }
 async fn setting(db: &mut bilibi_database::Db, services: &Services, admin: &Scope, key: &str, value: Value) -> Result<()> {
-    let mut c = db.get_mut().await?;
+    let c = db.get_mut().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
-            &mut c,
+            c,
             admin.mutation_context("walkthrough.payroll.documents.settings"),
         )
         .await?;

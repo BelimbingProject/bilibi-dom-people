@@ -81,7 +81,6 @@ async fn operation(db: &mut bilibi_database::Db, services: &Services, email: &st
     let login = users.login(db, email, "bilibi-dev").await.map_err(fail)?;
     let client = db.get().await?;
     let scope = users.sessions.check(&**client, &login.token).await?;
-    drop(client);
     let authority = Browser {
         users: &users,
         token: &login.token,

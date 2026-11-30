@@ -67,7 +67,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let viewer = auth
         .authenticate(&**c, 1, 2, "payroll pages proof".into())
         .await?;
-    drop(c);
     for key in [
         VIEW,
         MANAGE,

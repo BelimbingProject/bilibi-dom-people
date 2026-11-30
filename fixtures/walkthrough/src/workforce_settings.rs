@@ -268,10 +268,10 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     // Change a Core contact on the caller's audited transaction, then roll it
     // back. The port must see the pending owner write without another rental.
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut contact_client = db.get_mut().await?;
+    let contact_client = db.get_mut().await?;
     let mut contact_tx = mutations
         .begin(
-            &mut contact_client,
+            contact_client,
             admin.mutation_context("people.workforce.directory_visibility_proof"),
         )
         .await?;

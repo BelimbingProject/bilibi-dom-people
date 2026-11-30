@@ -26,7 +26,6 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
     let manager = auth
         .authenticate(&**client, TENANT, MANAGER, "claim-operations-proof".into())
         .await?;
-    drop(client);
     // The default walkthrough intentionally unlinks staff at its end.
     // Read employment facts from Workforce and restore the account through Core.
     let workforce =
@@ -70,7 +69,6 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
     let staff = auth
         .authenticate(&**client, TENANT, STAFF, "claim-operations-proof".into())
         .await?;
-    drop(client);
     let grants = services.get::<Grants>("base/authz.grants")?;
     // Viewer can read the queue but cannot pay, batch, or export.
     grants
@@ -298,7 +296,6 @@ async fn command(url: &str, command: Option<&str>) -> Result<()> {
         println!("PC5 manager grant {capability}: {enabled}");
         Ok(())
     } else {
-        drop(client);
         run(db, &services).await
     }
 }
