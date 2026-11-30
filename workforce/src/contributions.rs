@@ -5,7 +5,7 @@
 //! `people.workforce.working_statuses` company setting.
 use crate::{Workforce, EMPLOYEE_STATUSES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{
     contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
     Contribution, Layer, Module, Provenance, Service,
@@ -56,7 +56,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Workforce {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     affiliations: services.get(bilibi_affiliation::SERVICE)?,
@@ -70,7 +69,6 @@ inventory::submit! {
         }, Service {
             id: PAGES,
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?,
             ))))),
         }],

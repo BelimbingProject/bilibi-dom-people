@@ -3,6 +3,7 @@ use crate::{
     assessments, reminders, DueReminder, Reminder, ReminderCounts, ReminderRetryCounts, Result,
     Skills, SkillsError, Write, REMINDERS_SEND,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_queue::Execution;
@@ -15,11 +16,12 @@ impl Skills {
     /// Computes all four rules without writing. None uses today's UTC date.
     pub async fn due_reminders(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         as_of: Option<Date>,
     ) -> Result<Vec<DueReminder>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, REMINDERS_SEND).await?;
         self.current_company(&**client, scope, company).await?;
         reminders::compute(
@@ -35,21 +37,24 @@ impl Skills {
     /// Claims one ledger row per item, recipient and period, then sends it.
     pub async fn issue_reminders(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         as_of: Option<Date>,
     ) -> Result<ReminderCounts> {
-        self.issue_reminders_run(scope, company, as_of, None).await
+        self.issue_reminders_run(db, scope, company, as_of, None)
+            .await
     }
     pub(super) async fn issue_reminders_run(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         as_of: Option<Date>,
         execution: Option<&Execution>,
     ) -> Result<ReminderCounts> {
         let as_of = as_of.unwrap_or_else(assessments::today);
-        let due = self.due_reminders(scope, company, Some(as_of)).await?;
+        let due = self.due_reminders(db, scope, company, Some(as_of)).await?;
         let mut counts = ReminderCounts::default();
         for item in due {
             if item.recipients.is_empty() {
@@ -57,13 +62,13 @@ impl Skills {
             }
             for &recipient in &item.recipients {
                 let Some(id) =
-                    reminders::claim(self, scope, company, &item, recipient, as_of, execution)
+                    reminders::claim(db, self, scope, company, &item, recipient, as_of, execution)
                         .await?
                 else {
                     counts.skipped += 1;
                     continue;
                 };
-                match reminders::deliver(self, scope, company, id, None, execution).await? {
+                match reminders::deliver(db, self, scope, company, id, None, execution).await? {
                     reminders::Delivery::Sent => counts.sent += 1,
                     reminders::Delivery::Failed => counts.failed += 1,
                     reminders::Delivery::Skipped => counts.skipped += 1,
@@ -77,19 +82,19 @@ impl Skills {
     /// Eligibility is checked again under the company and ledger row locks.
     pub async fn retry_reminders(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         as_of: Option<Date>,
     ) -> Result<ReminderRetryCounts> {
         let as_of = as_of.unwrap_or_else(assessments::today);
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, REMINDERS_SEND).await?;
         self.current_company(&**client, scope, company).await?;
         let ids = reminders::retry_ids(&**client, scope, company, as_of).await?;
-        drop(client);
         let mut counts = ReminderRetryCounts::default();
         for id in ids {
-            match reminders::deliver(self, scope, company, id, Some(as_of), None).await? {
+            match reminders::deliver(db, self, scope, company, id, Some(as_of), None).await? {
                 reminders::Delivery::Sent => counts.sent += 1,
                 reminders::Delivery::Failed => counts.failed += 1,
                 reminders::Delivery::Skipped => {}
@@ -101,6 +106,7 @@ impl Skills {
     /// Company delivery ledger for the policy operator, newest first (1–300).
     pub async fn reminder_ledger(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         limit: i64,
@@ -108,7 +114,7 @@ impl Skills {
         if !(1..=300).contains(&limit) {
             return Err(SkillsError::InvalidReminders);
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, REMINDERS_SEND).await?;
         self.current_company(&**client, scope, company).await?;
         reminders::ledger(&**client, scope, company, limit).await
@@ -117,6 +123,7 @@ impl Skills {
     /// Sent rows addressed to this signed-in account, newest first (1–300).
     pub async fn reminder_inbox(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         limit: i64,
@@ -124,7 +131,7 @@ impl Skills {
         if !(1..=300).contains(&limit) {
             return Err(SkillsError::InvalidReminders);
         }
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company).await?;
         bilibi_user::UserService::company_account_on(&**client, scope, company, scope.user())
             .await
@@ -141,15 +148,16 @@ impl Skills {
     /// Queues due reminders as this operator. No schedule or system actor.
     pub async fn enqueue_reminders(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
     ) -> Result<bilibi_queue::JobRef> {
         if company <= 0 {
             return Err(SkillsError::InvalidReminders);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin_reminders(&mut client, scope, company, "enqueue_reminders", None)
+            .begin_reminders(client, scope, company, "enqueue_reminders", None)
             .await?;
         let job = self
             .queue

@@ -11,7 +11,7 @@
 use super::{render, Core, Flash};
 use crate::{Alias, CalendarException, Entry, NewCalendarException, NewEntry, MANAGE};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::CompanySummary;
 use bilibi_people_workforce::{authorization, WorkforceError};
 use bilibi_tenancy::Scope;
@@ -148,8 +148,8 @@ impl References {
     /// The actor's current reach for the capability: the companies they may
     /// choose and whether the addressed one is among them. A company the
     /// actor lost, or never had, withdraws the controls and the records.
-    async fn refresh_access(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn refresh_access(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(&**client, scope, MANAGE, self.company_id)
             .await
             .or_else(|error| refusal(error).map(|_| Vec::new()))?;
@@ -168,12 +168,12 @@ impl References {
         Ok(())
     }
 
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.refresh_access(scope).await?;
-        self.read(scope).await
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.refresh_access(db, scope).await?;
+        self.read(db, scope).await
     }
 
-    async fn read(&mut self, scope: &Scope) -> Result<()> {
+    async fn read(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         let Some(company) = &self.company else {
             return Ok(());
         };
@@ -181,9 +181,13 @@ impl References {
             return Ok(());
         }
         let references = &self.core.references;
-        self.entries = or_empty(references.list_entries(scope, company.id).await)?;
-        self.aliases = or_empty(references.list_aliases(scope, company.id).await)?;
-        self.exceptions = or_empty(references.list_calendar_exceptions(scope, company.id).await)?;
+        self.entries = or_empty(references.list_entries(db, scope, company.id).await)?;
+        self.aliases = or_empty(references.list_aliases(db, scope, company.id).await)?;
+        self.exceptions = or_empty(
+            references
+                .list_calendar_exceptions(db, scope, company.id)
+                .await,
+        )?;
         self.entry_columns
             .load(&self.entries, |entry| entry.id.to_string());
         self.alias_columns
@@ -194,14 +198,19 @@ impl References {
     }
 
     /// Runs one event; a returned path is where the browser goes next.
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<Option<String>> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<Option<String>> {
         let kind = payload
             .get("type")
             .and_then(Value::as_str)
             .ok_or(Error::Invalid)?;
         // Access is judged afresh for every event, including those sent from
         // controls rendered before a grant was revoked.
-        self.refresh_access(scope).await?;
+        self.refresh_access(db, scope).await?;
         match kind {
             "entries_grid" => self.columns_event(payload, 0)?,
             "aliases_grid" => self.columns_event(payload, 1)?,
@@ -210,10 +219,10 @@ impl References {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
                 self.rows_changed = false;
             }
-            "select_company" => return self.select_company(scope, payload).await,
+            "select_company" => return self.select_company(db, scope, payload).await,
             "create_entry" | "add_alias" | "create_exception" => {
                 if self.company.is_some() {
-                    self.write(scope, kind, payload).await?;
+                    self.write(db, scope, kind, payload).await?;
                 } else {
                     self.flash.error(NO_PERMISSION);
                 }
@@ -240,9 +249,14 @@ impl References {
 
     /// Opens the chosen company's page when the actor may manage it now
     /// (Bilimbi `select_company`, which navigates).
-    async fn select_company(&mut self, scope: &Scope, payload: &Value) -> Result<Option<String>> {
+    async fn select_company(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<Option<String>> {
         let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         let authorized = match chosen {
             Some(id) => authorization::authorize_company(&**client, scope, id, MANAGE)
                 .await
@@ -260,7 +274,13 @@ impl References {
         }
     }
 
-    async fn write(&mut self, scope: &Scope, kind: &str, payload: &Value) -> Result<()> {
+    async fn write(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        kind: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let Some(company) = self.company.as_ref().map(|company| company.id) else {
             return Ok(());
         };
@@ -271,6 +291,7 @@ impl References {
                 let value = |key: &str| form.get(key).cloned().unwrap_or_default();
                 let result = references
                     .create_entry(
+                        db,
                         scope,
                         company,
                         &NewEntry::new(value("kind"), value("code"), value("label")),
@@ -296,7 +317,7 @@ impl References {
                 let entry_id = params::positive_id(form.get("entry_id").map(String::as_str));
                 let result = match entry_id {
                     Some(entry_id) => references
-                        .add_alias(scope, company, entry_id, &value("label"))
+                        .add_alias(db, scope, company, entry_id, &value("label"))
                         .await
                         .map(|_| ()),
                     // Bilimbi passes a missing choice on and the facade
@@ -320,6 +341,7 @@ impl References {
                 let result = match value("on_date").trim().parse::<Date>() {
                     Ok(on_date) => references
                         .create_calendar_exception(
+                            db,
                             scope,
                             company,
                             &NewCalendarException::new(on_date, value("label")),
@@ -506,11 +528,13 @@ impl LiveState<Scope, Error> for References {
             let mut redirect = None;
             match request.input {
                 LiveInput::Refresh | LiveInput::Params(_) => {
-                    self.refresh_access(request.scope).await?
+                    self.refresh_access(request.db, request.scope).await?
                 }
-                LiveInput::Event(payload) => redirect = self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    redirect = self.event(request.db, request.scope, payload).await?
+                }
             }
-            self.read(request.scope).await?;
+            self.read(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 rows: self.entries.len() + self.aliases.len() + self.exceptions.len(),

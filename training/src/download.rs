@@ -25,7 +25,7 @@ impl Download<Scope, Error> for EvidenceDownload {
                 _ => return Err(Error::NotFound),
             };
             if let Some(audience) = passport {
-                let client = self.training.db.get().await?;
+                let client = request.db.get().await?;
                 bilibi_people_workforce::authorization::authorize(
                     &**client,
                     request.scope,
@@ -38,19 +38,19 @@ impl Download<Scope, Error> for EvidenceDownload {
             let (document, name) = match request.operation {
                 "my_document" | "team_document" => (
                     self.training
-                        .read_passport(request.scope, company_id, artifact_id)
+                        .read_passport(request.db, request.scope, company_id, artifact_id)
                         .await,
                     "passport.pdf",
                 ),
                 "my_evidence" | "team_evidence" => (
                     self.training
-                        .read_passport_evidence(request.scope, company_id, artifact_id)
+                        .read_passport_evidence(request.db, request.scope, company_id, artifact_id)
                         .await,
                     "evidence.pdf",
                 ),
                 _ => (
                     self.training
-                        .read_evidence(request.scope, company_id, artifact_id)
+                        .read_evidence(request.db, request.scope, company_id, artifact_id)
                         .await,
                     "evidence.pdf",
                 ),

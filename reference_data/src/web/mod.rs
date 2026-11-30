@@ -9,7 +9,7 @@
 mod references;
 
 use crate::ReferenceData;
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
@@ -18,14 +18,13 @@ use bilibi_ui::{
 use std::sync::Arc;
 
 pub(crate) struct Core {
-    db: Db,
     references: ReferenceData,
 }
 
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, references: ReferenceData) -> Self {
-        Self(Arc::new(Core { db, references }))
+    pub(crate) fn new(references: ReferenceData) -> Self {
+        Self(Arc::new(Core { references }))
     }
 }
 
@@ -42,7 +41,7 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "references" => {
                     let mut page = references::References::new(self.0.clone(), request.path)?;
-                    page.load(scope).await?;
+                    page.load(request.db, scope).await?;
                     page.render()?
                 }
                 _ => return Err(Error::NotFound),

@@ -206,16 +206,18 @@ impl WriteHandler for RequestWrite {
             .map_err(LeaveError::from)
             .map_err(refusal)?;
             let leave = facade()?;
+            let connection = client.sql_client().await?;
             let record = if self.0 == "submit" {
                 let request = input.new_request()?;
                 let summary = leave
-                    .self_summary(scope, input.company_id, None)
+                    .self_summary_on(connection, scope, input.company_id, None)
                     .await
                     .map_err(refusal)?;
                 json!({"leave_year":summary.leave_year,"leave_type_id":request.leave_type_id,"starts_on":request.starts_on.to_string(),"ends_on":request.ends_on.to_string()})
             } else {
                 let row = leave
-                    .request(
+                    .request_on(
+                        connection,
                         scope,
                         input.company_id,
                         input.request_id.ok_or(Error::Invalid)?,

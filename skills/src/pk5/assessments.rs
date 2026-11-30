@@ -197,9 +197,9 @@ impl Assessments {
         self.perform_draft.clear();
         self.request_key = key();
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         self.company
-            .load(&self.core, scope, ASSESSMENTS_VIEW)
+            .load(db, &self.core, scope, ASSESSMENTS_VIEW)
             .await?;
         self.available = false;
         self.can_submit = false;
@@ -223,23 +223,23 @@ impl Assessments {
             let company = c.id;
             self.can_submit = self
                 .company
-                .allowed(&self.core, scope, ASSESSMENTS_SUBMIT)
+                .allowed(db, &self.core, scope, ASSESSMENTS_SUBMIT)
                 .await;
             self.can_review = self
                 .company
-                .allowed(&self.core, scope, ASSESSMENTS_REVIEW)
+                .allowed(db, &self.core, scope, ASSESSMENTS_REVIEW)
                 .await;
             self.can_finalize = self
                 .company
-                .allowed(&self.core, scope, ASSESSMENTS_APPROVE)
+                .allowed(db, &self.core, scope, ASSESSMENTS_APPROVE)
                 .await;
             self.can_request = self
                 .company
-                .allowed(&self.core, scope, REASSESSMENTS_SUBMIT)
+                .allowed(db, &self.core, scope, REASSESSMENTS_SUBMIT)
                 .await;
             self.can_perform = self
                 .company
-                .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                 .await;
             self.can_cancel = self.can_request || self.can_perform;
             // Mandatory reads decide availability. Optional capabilities never hide the register.
@@ -249,13 +249,16 @@ impl Assessments {
             };
             let data = async {
                 Ok::<_, SkillsError>((
-                    self.core.skills.assessment_queue(scope, company).await?,
                     self.core
                         .skills
-                        .list_assessments(scope, company, &filters)
+                        .assessment_queue(db, scope, company)
                         .await?,
-                    self.core.skills.gaps(scope, company).await?,
-                    self.core.skills.list_skills(scope, company).await?,
+                    self.core
+                        .skills
+                        .list_assessments(db, scope, company, &filters)
+                        .await?,
+                    self.core.skills.gaps(db, scope, company).await?,
+                    self.core.skills.list_skills(db, scope, company).await?,
                 ))
             }
             .await;
@@ -267,19 +270,19 @@ impl Assessments {
                 self.people = self
                     .core
                     .skills
-                    .assessable(scope, company)
+                    .assessable(db, scope, company)
                     .await
                     .unwrap_or_default();
                 self.requests = self
                     .core
                     .skills
-                    .pending_reassessments(scope, company)
+                    .pending_reassessments(db, scope, company)
                     .await
                     .unwrap_or_default();
                 self.coverage = self
                     .core
                     .skills
-                    .coverage(scope, company, today())
+                    .coverage(db, scope, company, today())
                     .await
                     .ok();
                 self.available = true;
@@ -302,15 +305,20 @@ impl Assessments {
             });
         Ok(())
     }
-    async fn allowed(&mut self, scope: &Scope, cap: &str) -> bool {
-        if self.company.allowed(&self.core, scope, cap).await {
+    async fn allowed(&mut self, db: &bilibi_database::Db, scope: &Scope, cap: &str) -> bool {
+        if self.company.allowed(db, &self.core, scope, cap).await {
             true
         } else {
             self.flash.error("You cannot do that for this company.");
             false
         }
     }
-    async fn event(&mut self, scope: &Scope, p: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        p: &Value,
+    ) -> Result<()> {
         let event = text(p, "type");
         if matches!(
             event,
@@ -324,7 +332,7 @@ impl Assessments {
         ) {
             // Another reviewer may have acted since the last render. Resolve
             // selections against the current scoped queue before holding them.
-            self.load(scope).await?;
+            self.load(db, scope).await?;
         }
         match event {
             "clear-flash" => self.flash.clear(p),
@@ -351,9 +359,9 @@ impl Assessments {
                 self.draft.clear();
                 self.request_key = key();
             }
-            "confirm" => self.commit(scope).await,
+            "confirm" => self.commit(db, scope).await,
             "start_correction" => {
-                if self.allowed(scope, ASSESSMENTS_SUBMIT).await {
+                if self.allowed(db, scope, ASSESSMENTS_SUBMIT).await {
                     self.correcting = self
                         .queue
                         .returned
@@ -365,7 +373,7 @@ impl Assessments {
                 }
             }
             "create_assessment" => {
-                if self.allowed(scope, ASSESSMENTS_SUBMIT).await {
+                if self.allowed(db, scope, ASSESSMENTS_SUBMIT).await {
                     self.draft = form_values(p, "assessment");
                     let input =
                         assessment_input(&self.draft, &self.request_key).map(|mut input| {
@@ -375,7 +383,10 @@ impl Assessments {
                         });
                     let result = match (self.company.id, input) {
                         (Some(c), Ok(input)) => {
-                            self.core.skills.submit_assessment(scope, c, &input).await
+                            self.core
+                                .skills
+                                .submit_assessment(db, scope, c, &input)
+                                .await
                         }
                         (_, Err(e)) => Err(e),
                         _ => Err(SkillsError::Unauthorized),
@@ -396,7 +407,7 @@ impl Assessments {
                 } else {
                     ASSESSMENTS_REVIEW
                 };
-                if self.allowed(scope, cap).await {
+                if self.allowed(db, scope, cap).await {
                     let rows = if event == "finalize_assessment" {
                         &self.queue.finalize
                     } else {
@@ -423,7 +434,7 @@ impl Assessments {
                 }
             }
             "return_assessment" => {
-                if self.allowed(scope, ASSESSMENTS_REVIEW).await {
+                if self.allowed(db, scope, ASSESSMENTS_REVIEW).await {
                     let note = text(p, "note").trim();
                     if note.is_empty() {
                         self.flash
@@ -446,7 +457,7 @@ impl Assessments {
                 }
             }
             "create_reassessment_request" => {
-                if self.allowed(scope, REASSESSMENTS_SUBMIT).await {
+                if self.allowed(db, scope, REASSESSMENTS_SUBMIT).await {
                     self.request_draft = form_values(p, "request");
                     let get = |k: &str| {
                         self.request_draft
@@ -461,6 +472,7 @@ impl Assessments {
                         .core
                         .skills
                         .request_reassessment(
+                            db,
                             scope,
                             self.company.id.unwrap_or_default(),
                             employee,
@@ -474,7 +486,7 @@ impl Assessments {
                 }
             }
             "start_perform" => {
-                if self.allowed(scope, REASSESSMENTS_EXECUTE).await {
+                if self.allowed(db, scope, REASSESSMENTS_EXECUTE).await {
                     self.performing = self
                         .requests
                         .iter()
@@ -484,8 +496,8 @@ impl Assessments {
                 }
             }
             "perform_reassessment" => {
-                if self.allowed(scope, REASSESSMENTS_EXECUTE).await
-                    && self.allowed(scope, ASSESSMENTS_SUBMIT).await
+                if self.allowed(db, scope, REASSESSMENTS_EXECUTE).await
+                    && self.allowed(db, scope, ASSESSMENTS_SUBMIT).await
                 {
                     self.perform_draft = form_values(p, "perform");
                     let input = assessment_input(&self.perform_draft, &self.request_key);
@@ -493,7 +505,7 @@ impl Assessments {
                         (Some(r), Some(c), Ok(input)) => {
                             self.core
                                 .skills
-                                .perform_reassessment(scope, c, r, &input)
+                                .perform_reassessment(db, scope, c, r, &input)
                                 .await
                         }
                         (_, _, Err(e)) => Err(e),
@@ -511,9 +523,9 @@ impl Assessments {
             "cancel_reassessment" => {
                 let executable = self
                     .company
-                    .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                    .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                     .await;
-                if !executable && !self.allowed(scope, REASSESSMENTS_SUBMIT).await {
+                if !executable && !self.allowed(db, scope, REASSESSMENTS_SUBMIT).await {
                     return Ok(());
                 }
                 if let Some(v) = self
@@ -537,7 +549,7 @@ impl Assessments {
         }
         Ok(())
     }
-    async fn commit(&mut self, scope: &Scope) {
+    async fn commit(&mut self, db: &mut bilibi_database::Db, scope: &Scope) {
         let Some(p) = self.pending.take() else {
             return;
         };
@@ -551,7 +563,7 @@ impl Assessments {
             Command::Cancel(_) => {
                 if self
                     .company
-                    .allowed(&self.core, scope, REASSESSMENTS_EXECUTE)
+                    .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
                     .await
                 {
                     REASSESSMENTS_EXECUTE
@@ -560,7 +572,7 @@ impl Assessments {
                 }
             }
         };
-        if !self.allowed(scope, cap).await {
+        if !self.allowed(db, scope, cap).await {
             return;
         }
         let success = p.command.success();
@@ -568,25 +580,32 @@ impl Assessments {
             Command::Verify(id) => self
                 .core
                 .skills
-                .review_assessment(scope, p.company, id, ReviewDecision::Verify, None)
+                .review_assessment(db, scope, p.company, id, ReviewDecision::Verify, None)
                 .await
                 .map(|_| ()),
             Command::Return(id, note) => self
                 .core
                 .skills
-                .review_assessment(scope, p.company, id, ReviewDecision::Return, Some(&note))
+                .review_assessment(
+                    db,
+                    scope,
+                    p.company,
+                    id,
+                    ReviewDecision::Return,
+                    Some(&note),
+                )
                 .await
                 .map(|_| ()),
             Command::Finalize(id) => self
                 .core
                 .skills
-                .finalize_assessment(scope, p.company, id)
+                .finalize_assessment(db, scope, p.company, id)
                 .await
                 .map(|_| ()),
             Command::Cancel(id) => self
                 .core
                 .skills
-                .cancel_reassessment(scope, p.company, id)
+                .cancel_reassessment(db, scope, p.company, id)
                 .await
                 .map(|_| ()),
         };
@@ -1179,7 +1198,7 @@ impl LiveState<Scope, Error> for Assessments {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
                 LiveInput::Params(q) => {
                     let company = params::positive_id(q.get("company_id").map(String::as_str));
                     if self.company.id != company {
@@ -1191,7 +1210,7 @@ impl LiveState<Scope, Error> for Assessments {
                 }
                 LiveInput::Refresh => (),
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.query(),

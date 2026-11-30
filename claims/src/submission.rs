@@ -4,7 +4,7 @@ use crate::{
     Claims, ClaimsError, FieldError, NewRequest, OpenClaimType, Request, SelfEmployee, SUBMIT,
 };
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -92,7 +92,7 @@ impl Submission {
         self.errors.clear();
         self.possible_duplicate = false;
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
         // This company comes only from the signed-in account, never from an event.
         self.company = scope.current_company().map(|id| id.get());
         let Some(company) = self.company else {
@@ -100,10 +100,16 @@ impl Submission {
             return Ok(());
         };
         let result = async {
-            let employee = self.claims.self_service_employee(scope, company).await?;
-            let open = self.claims.self_open_claim_types(scope, company).await?;
-            let types = self.claims.claim_types(scope, company).await?;
-            let requests = self.claims.self_requests(scope, company).await?;
+            let employee = self
+                .claims
+                .self_service_employee(db, scope, company)
+                .await?;
+            let open = self
+                .claims
+                .self_open_claim_types(db, scope, company)
+                .await?;
+            let types = self.claims.claim_types(db, scope, company).await?;
+            let requests = self.claims.self_requests(db, scope, company).await?;
             Ok::<_, ClaimsError>((employee, open, types, requests))
         }
         .await;
@@ -135,6 +141,7 @@ impl Submission {
     }
     pub(super) async fn event(
         &mut self,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         payload: &Value,
@@ -166,7 +173,7 @@ impl Submission {
         }
         // Recheck before parsing write input, then the facade rechecks under its locks.
         let permitted = if let Some(company) = self.company {
-            let client = self.claims.db.get().await?;
+            let client = db.get().await?;
             match authorization::authorize(&**client, scope, company, SUBMIT).await {
                 Ok(_) => true,
                 Err(bilibi_people_workforce::WorkforceError::Failed(error)) => return Err(error),
@@ -196,7 +203,7 @@ impl Submission {
                 self.errors.clear();
                 let result = parse_request(&self.form).map_err(ClaimsError::Invalid);
                 let result = match result {
-                    Ok(input) => self.contracts.submit(&bilibi_agent_api::page::Call {scope,credential,service:crate::operations_web::SERVICE,event:"submit_claim",contract:"people.claims.request.submit"},serde_json::json!({"company_id":company,"claim_type_id":input.claim_type_id,"incurred_on":input.incurred_on.to_string(),"amount":input.amount.to_string(),"currency":input.currency,"description":input.description.unwrap_or_default(),"receipt_number":input.receipt_number.unwrap_or_default(),"confirm_duplicate":input.confirm_duplicate})).await.map_err(crate::agent::page_error),
+                    Ok(input) => self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:crate::operations_web::SERVICE,event:"submit_claim",contract:"people.claims.request.submit"}, serde_json::json!({"company_id":company,"claim_type_id":input.claim_type_id,"incurred_on":input.incurred_on.to_string(),"amount":input.amount.to_string(),"currency":input.currency,"description":input.description.unwrap_or_default(),"receipt_number":input.receipt_number.unwrap_or_default(),"confirm_duplicate":input.confirm_duplicate})).await.map_err(crate::agent::page_error),
                     Err(error) => Err(error),
                 };
                 match result {
@@ -235,6 +242,7 @@ impl Submission {
                     match self
                         .contracts
                         .submit(
+                            db,
                             &bilibi_agent_api::page::Call {
                                 scope,
                                 credential,

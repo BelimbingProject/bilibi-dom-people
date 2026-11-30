@@ -27,15 +27,13 @@ const FORBIDDEN: &str = "You no longer have permission to change this company's 
 const END_FAILED: &str = "The assignment could not be ended on that date.";
 const ASSIGN_FAILED: &str = "The assignment could not be recorded with those details.";
 struct Core {
-    db: Db,
     organisation: Arc<Organisation>,
     workforce: Arc<Workforce>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, organisation: Arc<Organisation>, workforce: Arc<Workforce>) -> Self {
+    pub(crate) fn new(organisation: Arc<Organisation>, workforce: Arc<Workforce>) -> Self {
         Self(Arc::new(Core {
-            db,
             organisation,
             workforce,
         }))
@@ -49,7 +47,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = Explorer::new(self.0.clone(), request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -187,8 +185,8 @@ impl Explorer {
         self.errors.clear();
         self.employees.clear();
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
+        let client = db.get().await?;
         self.companies = match authorization::company_choices(
             &**client,
             scope,
@@ -221,7 +219,11 @@ impl Explorer {
                 .filters
                 .insert("company_id".into(), id.to_string());
             let result = async {
-                let total = self.core.organisation.count_positions(scope, id).await?;
+                let total = self
+                    .core
+                    .organisation
+                    .count_positions(db, scope, id)
+                    .await?;
                 let rows = self
                     .core
                     .organisation
@@ -266,13 +268,13 @@ impl Explorer {
         }
         Ok(())
     }
-    async fn may_write(&mut self, scope: &Scope) -> Result<bool> {
+    async fn may_write(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let Some(company) = self.company.as_ref().map(|c| c.id) else {
             self.clear_selection();
             self.message(StatusKind::Error, FORBIDDEN);
             return Ok(false);
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         for capability in [VIEW, MANAGE] {
             match authorization::authorize(&**client, scope, company, capability).await {
                 Ok(_) => {}
@@ -308,18 +310,13 @@ impl Explorer {
         }
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
-        let client = self
-            .core
-            .db
-            .get()
-            .await
-            .map_err(bilibi_database::Error::from)?;
+    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if matches!(
             event,
             "assign" | "end_assignment" | "review_assignment" | "confirm_assignment"
-        ) && !self.may_write(scope).await?
+        ) && !self.may_write(db, scope).await?
         {
             return Ok(());
         }
@@ -414,7 +411,7 @@ impl Explorer {
                         match self
                             .core
                             .organisation
-                            .assign(scope, company, position, &input)
+                            .assign(db, scope, company, position, &input)
                             .await
                         {
                             Ok(_) => {
@@ -432,7 +429,7 @@ impl Explorer {
                         match self
                             .core
                             .organisation
-                            .end_assignment(scope, company, assignment, day)
+                            .end_assignment(db, scope, company, assignment, day)
                             .await
                         {
                             Ok(_) => {
@@ -797,7 +794,7 @@ impl LiveState<Scope, Error> for Explorer {
         Box::pin(async move {
             // Mount is followed by Refresh; events always re-read company reach.
             if matches!(request.input, LiveInput::Event(_)) {
-                self.load(request.scope).await?;
+                self.load(request.db, request.scope).await?;
             }
             match request.input {
                 LiveInput::Refresh => {}
@@ -806,9 +803,9 @@ impl LiveState<Scope, Error> for Explorer {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.normalize();
                 }
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

@@ -2,7 +2,7 @@
 use super::{dates, quantity, render, unit, Core, Flash};
 use crate::{PendingRequest, REQUESTS_APPROVE, SELF_VIEW};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -45,7 +45,7 @@ impl Record {
             flash: Flash::default(),
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         if self.company == 0 {
             self.company = scope.current_company().map_or(0, |id| id.get());
         }
@@ -55,7 +55,7 @@ impl Record {
         let row = self
             .core
             .leave
-            .request(scope, self.company, self.id)
+            .request(db, scope, self.company, self.id)
             .await
             .map_err(|e| {
                 self.pending = None;
@@ -64,7 +64,7 @@ impl Record {
                     _ => Error::NotFound,
                 }
             })?;
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         self.instance_notice =
             bilibi_system::Instance::resolve(&self.core.leave.settings, &**client)
                 .await?
@@ -91,7 +91,7 @@ impl Record {
                         > self
                             .core
                             .leave
-                            .today(scope, self.company)
+                            .today(db, scope, self.company)
                             .await
                             .map_err(|_| Error::Invalid)?);
         if self.pending.as_ref().is_some_and(|(key, _)| {
@@ -106,7 +106,7 @@ impl Record {
         self.type_name = self
             .core
             .leave
-            .list_types(scope, self.company)
+            .list_types(db, scope, self.company)
             .await
             .map_err(|_| Error::Invalid)?
             .into_iter()
@@ -216,7 +216,7 @@ impl Record {
 impl LiveState<Scope, Error> for Record {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             let mut redirect = None;
             if let LiveInput::Event(payload) = req.input {
                 match payload.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -256,7 +256,14 @@ impl LiveState<Scope, Error> for Record {
                         if let Some((key, input)) = self.pending.take() {
                             match self
                                 .core
-                                .write(req.scope, req.credential, "confirm_record", key, input)
+                                .write(
+                                    req.db,
+                                    req.scope,
+                                    req.credential,
+                                    "confirm_record",
+                                    key,
+                                    input,
+                                )
                                 .await
                             {
                                 Ok(_) => {
@@ -287,7 +294,7 @@ impl LiveState<Scope, Error> for Record {
                     ..Default::default()
                 });
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 ..Default::default()

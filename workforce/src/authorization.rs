@@ -27,9 +27,9 @@
 //! commit for an employee the account no longer belongs to.
 use crate::{CompanySummary, Result, Workforce, WorkforceError};
 use bilibi_company::Directory;
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_party_ids::OrganisationId;
-use bilibi_tenancy::{OrganisationDirectory, ProofClient, Scope};
+use bilibi_tenancy::{OrganisationDirectory, ProofClient, ReadClient, Scope};
 use serde::Serialize;
 use std::{future::Future, pin::Pin};
 use tokio_postgres::GenericClient;
@@ -353,6 +353,7 @@ impl Workforce {
     /// `tx.mutate`, as every People write does.
     pub async fn with_self_employee_lock<T, F>(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         capability: &str,
@@ -365,10 +366,10 @@ impl Workforce {
             &'b SelfEmployee,
         ) -> SelfWrite<'b, T>,
     {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(&mut client, scope.mutation_context(action))
+            .begin(client, scope.mutation_context(action))
             .await?;
         let me = self
             .lock_self_employee(&tx, scope, company_id, capability)
@@ -454,7 +455,7 @@ impl Workforce {
     /// those locks again on a second connection. Settings is resolved afresh.
     pub async fn prove_self_or_direct_report(
         &self,
-        client: &dyn ProofClient,
+        client: &dyn ReadClient,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
@@ -465,20 +466,7 @@ impl Workforce {
             .person()
             .ok_or(WorkforceError::NotLinked)?
             .get();
-        // ProofClient only offers single-row reads; Settings needs ReadClient.
-        // Resolve configuration on a short separate checkout, refusing pool
-        // saturation rather than waiting while holding an Artifacts checkout.
-        let settings_client = self
-            .db
-            .try_get_detached(
-                "reads Settings while the caller holds its Artifacts connection; refused at once on a full pool",
-            )
-            .await
-            .map_err(Error::from)?;
-        let statuses = self
-            .working_statuses_of(&**settings_client, scope, company_id)
-            .await?;
-        drop(settings_client);
+        let statuses = self.working_statuses_of(client, scope, company_id).await?;
         let row = client.query_opt(
             "SELECT me.id FROM people_workforce_employments me
              JOIN people_workforce_employments subject ON subject.tenant_id=me.tenant_id AND subject.company_id=me.company_id

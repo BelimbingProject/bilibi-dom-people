@@ -2,6 +2,7 @@
 mod view;
 use super::*;
 use crate::{NewContribution, RunOutput, APPROVE};
+use bilibi_database::Db;
 use bilibi_ui::{Choice, ErrorSummary};
 use rust_decimal::Decimal;
 
@@ -10,9 +11,8 @@ const MANAGE_REFUSED: &str = "You cannot change this company's payroll runs.";
 const APPROVE_REFUSED: &str = "You cannot approve this company's payroll runs.";
 pub(crate) struct Runs(Arc<Core>);
 impl Runs {
-    pub(crate) fn new(db: Db, payroll: Arc<Payroll>) -> Self {
+    pub(crate) fn new(payroll: Arc<Payroll>) -> Self {
         Self(Arc::new(Core {
-            db,
             display: bilibi_datetime::DisplayPolicy::new(payroll.settings.clone()),
             payroll,
         }))
@@ -26,7 +26,7 @@ impl Page<Scope, Error> for Runs {
         Box::pin(async move {
             let mut state = RunState::new(self.0.clone(), request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -141,15 +141,14 @@ impl RunState {
             pending: None,
         })
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
-        let c = self.core.db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
+        let c = db.get().await?;
         self.companies =
             match authorization::company_choices(&**c, scope, VIEW, self.company_id).await {
                 Ok(companies) => companies,
                 Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
                 Err(_) => vec![],
             };
-        drop(c);
         if self.company_id.is_none() {
             self.company_id = self.companies.first().map(|c| c.id);
         }
@@ -161,12 +160,17 @@ impl RunState {
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
         {
-            self.setup = self.core.payroll.setup(scope, company).await.ok();
+            self.setup = self.core.payroll.setup(db, scope, company).await.ok();
             if self.setup.is_some() {
-                self.can_manage = self.core.payroll.allowed(scope, company, MANAGE).await;
-                self.can_approve = self.core.payroll.allowed(scope, company, APPROVE).await;
+                self.can_manage = self.core.payroll.allowed(db, scope, company, MANAGE).await;
+                self.can_approve = self.core.payroll.allowed(db, scope, company, APPROVE).await;
                 if let Some(run) = self.run_id {
-                    self.output = self.core.payroll.run_output(scope, company, run).await.ok();
+                    self.output = self
+                        .core
+                        .payroll
+                        .run_output(db, scope, company, run)
+                        .await
+                        .ok();
                 }
             }
         }
@@ -175,12 +179,17 @@ impl RunState {
         }
         Ok(())
     }
-    async fn authorized(&mut self, scope: &Scope, approve: bool) -> Option<(i64, i64)> {
+    async fn authorized(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        approve: bool,
+    ) -> Option<(i64, i64)> {
         if let Some(company) = self.company_id {
             if self
                 .core
                 .payroll
-                .allowed(scope, company, if approve { APPROVE } else { MANAGE })
+                .allowed(db, scope, company, if approve { APPROVE } else { MANAGE })
                 .await
             {
                 if let Some(run) = self.run_id {
@@ -220,7 +229,12 @@ impl RunState {
             Err(error) => self.flash.error(&error.to_string()),
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let event = text(payload, "type");
         match event.as_str() {
             "clear-flash" => {
@@ -232,7 +246,7 @@ impl RunState {
                 return Ok(());
             }
             "select_company" => {
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 let selected =
                     params::positive_id(payload.get("company_id").and_then(Value::as_str));
                 if self.companies.iter().any(|c| Some(c.id) == selected) {
@@ -244,7 +258,7 @@ impl RunState {
                 return Ok(());
             }
             "select_run" => {
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 let selected = params::positive_id(payload.get("run_id").and_then(Value::as_str));
                 if self
                     .setup
@@ -276,12 +290,12 @@ impl RunState {
             | "generate_report" | "generate_payslip" => false,
             _ => return Err(Error::Invalid),
         };
-        let Some((company, run)) = self.authorized(scope, approve).await else {
+        let Some((company, run)) = self.authorized(db, scope, approve).await else {
             return Ok(());
         };
         match event.as_str() {
             "prepare_lock" | "calculate" | "decide" => {
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 let action = match event.as_str() {
                     "prepare_lock"
                         if self
@@ -336,19 +350,19 @@ impl RunState {
                             Action::Lock => self
                                 .core
                                 .payroll
-                                .lock_run(scope, company, run)
+                                .lock_run(db, scope, company, run)
                                 .await
                                 .map(|_| ()),
                             Action::Calculate => self
                                 .core
                                 .payroll
-                                .calculate(scope, company, run)
+                                .calculate(db, scope, company, run)
                                 .await
                                 .map(|_| ()),
                             Action::Decide { outcome, reason } => self
                                 .core
                                 .payroll
-                                .decide_run(scope, company, run, &outcome, &reason)
+                                .decide_run(db, scope, company, run, &outcome, &reason)
                                 .await
                                 .map(|_| ()),
                         }
@@ -360,7 +374,7 @@ impl RunState {
             "intake" | "intake_mapped" | "intake_attendance" => {
                 self.drafts
                     .insert(event.clone(), Draft::read(payload, "input"));
-                let result = self.intake(scope, company, run, &event).await;
+                let result = self.intake(db, scope, company, run, &event).await;
                 self.outcome(&event, result);
             }
             "generate_report" | "generate_payslip" => {
@@ -371,6 +385,7 @@ impl RunState {
                     self.core
                         .payroll
                         .generate_document(
+                            db,
                             scope,
                             company,
                             run,
@@ -396,6 +411,7 @@ impl RunState {
     }
     async fn intake(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
@@ -427,6 +443,7 @@ impl RunState {
                 self.core
                     .payroll
                     .intake_mapped(
+                        db,
                         scope,
                         company,
                         run,
@@ -440,6 +457,7 @@ impl RunState {
                 self.core
                     .payroll
                     .intake_attendance_allowance(
+                        db,
                         scope,
                         company,
                         run,
@@ -448,7 +466,12 @@ impl RunState {
                     )
                     .await
             }
-            _ => self.core.payroll.intake(scope, company, run, &input).await,
+            _ => {
+                self.core
+                    .payroll
+                    .intake(db, scope, company, run, &input)
+                    .await
+            }
         }
         .map(|_| ())
     }
@@ -520,7 +543,7 @@ impl LiveState<Scope, Error> for RunState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(query) => {
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));
@@ -530,7 +553,7 @@ impl LiveState<Scope, Error> for RunState {
                 }
                 LiveInput::Refresh => {}
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             let mut query = HashMap::new();
             if let Some(id) = self.company_id {
                 query.insert("company_id".into(), id.to_string());

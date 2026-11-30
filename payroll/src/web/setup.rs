@@ -22,6 +22,7 @@ struct View<'a> {
 impl State {
     pub(super) async fn write(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         event: &str,
@@ -31,6 +32,7 @@ impl State {
         match event {
             "save_settings" => {
                 p.put_settings(
+                    db,
                     scope,
                     company,
                     d.get("country"),
@@ -44,6 +46,7 @@ impl State {
             }
             "create_classification" => p
                 .create_classification(
+                    db,
                     scope,
                     company,
                     &NewClassification {
@@ -57,6 +60,7 @@ impl State {
                 .map(|_| ()),
             "create_item" => p
                 .create_item(
+                    db,
                     scope,
                     company,
                     &NewItem {
@@ -78,6 +82,7 @@ impl State {
                 .map(|_| ()),
             "create_period" => p
                 .create_period(
+                    db,
                     scope,
                     company,
                     &NewPeriod {
@@ -95,6 +100,7 @@ impl State {
                     .split_once(':')
                     .ok_or(PayrollError::InvalidMapping)?;
                 p.create_mapping(
+                    db,
                     scope,
                     company,
                     &NewMapping {
@@ -110,6 +116,7 @@ impl State {
             }
             "create" => p
                 .create_attendance_allowance_mapping(
+                    db,
                     scope,
                     company,
                     &NewAttendanceAllowanceMapping {

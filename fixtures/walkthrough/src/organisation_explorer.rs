@@ -7,10 +7,16 @@ use bilibi_people_organisation::{NewPosition, NewVersion, Organisation, SERVICE,
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
 
-pub(crate) async fn run(services: &Services, admin: &Scope, manager: &Scope) -> Result<()> {
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    manager: &Scope,
+) -> Result<()> {
     services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             admin,
             2,
             VIEW,
@@ -24,6 +30,7 @@ pub(crate) async fn run(services: &Services, admin: &Scope, manager: &Scope) -> 
     services
         .get::<Grants>("base/authz.grants")?
         .set_direct(
+            db,
             admin,
             2,
             "admin.company.tenant-wide.manage",
@@ -37,6 +44,7 @@ pub(crate) async fn run(services: &Services, admin: &Scope, manager: &Scope) -> 
     for number in 1..=51 {
         let position = organisation
             .create_position(
+                db,
                 manager,
                 1,
                 &NewPosition::new(format!("EXPLORER-{number:03}")),
@@ -45,6 +53,7 @@ pub(crate) async fn run(services: &Services, admin: &Scope, manager: &Scope) -> 
             .map_err(|_| Error::Internal)?;
         organisation
             .record_version(
+                db,
                 manager,
                 1,
                 position.id,
@@ -64,6 +73,7 @@ pub(crate) async fn run(services: &Services, admin: &Scope, manager: &Scope) -> 
         if number == 1 {
             organisation
                 .record_version(
+                    db,
                     manager,
                     1,
                     position.id,
@@ -87,7 +97,8 @@ walkthrough_step!(
     after = ["training_governance"],
     |ctx| async move {
         // PO2: paginated explorer records and a read-only browser account.
-        crate::organisation_explorer::run(&ctx.services, &ctx.admin, &ctx.manager).await?;
+        crate::organisation_explorer::run(&mut ctx.db, &ctx.services, &ctx.admin, &ctx.manager)
+            .await?;
 
         Ok(())
     }

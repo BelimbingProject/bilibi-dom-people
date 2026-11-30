@@ -1,5 +1,6 @@
 //! Bilimbi Performance review creation, independent release and employee response.
 use crate::{store, tables::Table as T, validate as v, *};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -8,13 +9,14 @@ use serde_json::json;
 impl Performance {
     pub async fn draft_review(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &ReviewInput,
     ) -> Result<Review> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, REVIEWS_SUBMIT, "draft_review")
+            .begin(client, scope, company, REVIEWS_SUBMIT, "draft_review")
             .await?;
         let saved = self.create_review(&mut w, scope, input, None).await?;
         w.tx.commit().await?;
@@ -22,20 +24,15 @@ impl Performance {
     }
     pub async fn correct_review(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &ReviewCorrection,
     ) -> Result<Review> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                REVIEWS_SUBMIT,
-                "correct_review",
-            )
+            .begin(client, scope, company, REVIEWS_SUBMIT, "correct_review")
             .await?;
         let prior: Review = store::get(w.tx.sql(), scope, company, T::Review, id).await?;
         if prior.actor_user_id != scope.user() || prior.status != "released" {
@@ -217,16 +214,16 @@ impl Performance {
         }
         Ok(())
     }
-    pub async fn release_review(&self, scope: &Scope, company: i64, id: i64) -> Result<Review> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn release_review(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Review> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                REVIEWS_APPROVE,
-                "release_review",
-            )
+            .begin(client, scope, company, REVIEWS_APPROVE, "release_review")
             .await?;
         let prior: Review = store::get(w.tx.sql(), scope, company, T::Review, id).await?;
         if prior.status != "draft" {
@@ -284,14 +281,15 @@ impl Performance {
     /// Resolves the account's current link under the employment lock on every call.
     pub async fn respond(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         response: &str,
     ) -> Result<Response> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, SELF_VIEW, "respond")
+            .begin(client, scope, company, SELF_VIEW, "respond")
             .await?;
         let own = self
             .workforce

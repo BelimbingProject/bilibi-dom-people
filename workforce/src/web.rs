@@ -21,12 +21,11 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct Pages(Arc<Core>);
 struct Core {
-    db: Db,
     workforce: Arc<Workforce>,
 }
 impl Pages {
-    pub(crate) fn new(db: Db, workforce: Arc<Workforce>) -> Self {
-        Self(Arc::new(Core { db, workforce }))
+    pub(crate) fn new(workforce: Arc<Workforce>) -> Self {
+        Self(Arc::new(Core { workforce }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -37,7 +36,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = SettingsPage::new(self.0.clone(), req.query)?;
             state
-                .load(req.scope.ok_or(Error::Unauthorized)?, true)
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?, true)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -50,7 +49,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = SettingsPage::new(self.0.clone(), req.query)?;
             state
-                .load(req.scope.ok_or(Error::Unauthorized)?, true)
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?, true)
                 .await?;
             Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
         })
@@ -108,8 +107,8 @@ impl SettingsPage {
             flash: None,
         })
     }
-    async fn load(&mut self, scope: &Scope, choose_default: bool) -> Result<()> {
-        let client = self.core.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope, choose_default: bool) -> Result<()> {
+        let client = db.get().await?;
         self.companies =
             authorization::company_choices(&**client, scope, SETTINGS_MANAGE, self.company_id)
                 .await
@@ -151,7 +150,7 @@ impl SettingsPage {
         }
         Ok(())
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
         match payload
             .get("type")
             .and_then(Value::as_str)
@@ -173,7 +172,7 @@ impl SettingsPage {
             "select_company" => {
                 self.company_id =
                     params::positive_id(payload.get("company_id").and_then(Value::as_str));
-                self.load(scope, true).await?;
+                self.load(db, scope, true).await?;
             }
             "save_statuses" => {
                 // The company is the server's selection, never a company from
@@ -181,7 +180,7 @@ impl SettingsPage {
                 let Some(id) = self.company_id else {
                     return Ok(());
                 };
-                let client = self.core.db.get().await?;
+                let client = db.get().await?;
                 if authorization::authorize(&**client, scope, id, SETTINGS_MANAGE)
                     .await
                     .is_err()
@@ -190,10 +189,9 @@ impl SettingsPage {
                         StatusKind::Error,
                         "Working statuses could not be saved.".into(),
                     ));
-                    self.load(scope, false).await?;
+                    self.load(db, scope, false).await?;
                     return Ok(());
                 }
-                drop(client);
                 let selected =
                     params::form_values_checked(payload, "statuses", params::FIELD_LIMIT)
                         .map_err(bilibi_database::Error::refused)?;
@@ -205,7 +203,7 @@ impl SettingsPage {
                 let outcome = self
                     .core
                     .workforce
-                    .put_working_statuses(scope, id, &statuses)
+                    .put_working_statuses(db, scope, id, &statuses)
                     .await;
                 let (kind, message) = match outcome {
                     Ok(_) => (StatusKind::Success, "Working statuses saved."),
@@ -215,7 +213,7 @@ impl SettingsPage {
                     Err(_) => (StatusKind::Error, "Working statuses could not be saved."),
                 };
                 self.flash = Some((kind, message.into()));
-                self.load(scope, false).await?;
+                self.load(db, scope, false).await?;
                 if kind == StatusKind::Error {
                     self.statuses = statuses;
                 }
@@ -335,13 +333,13 @@ impl LiveState<Scope, Error> for SettingsPage {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match req.input {
-                LiveInput::Refresh => self.load(req.scope, false).await?,
+                LiveInput::Refresh => self.load(req.db, req.scope, false).await?,
                 LiveInput::Params(params) => {
                     self.company_id =
                         params::positive_id(params.get("company_id").map(String::as_str));
-                    self.load(req.scope, true).await?;
+                    self.load(req.db, req.scope, true).await?;
                 }
-                LiveInput::Event(payload) => self.event(req.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
             }
             Ok(LiveBody {
                 html: self.render()?,

@@ -22,6 +22,8 @@ fn saved<T>(result: std::result::Result<T, WorkspaceError>) -> Result<T> {
 }
 
 pub(super) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -43,6 +45,7 @@ pub(super) async fn run(
     ] {
         grants
             .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -54,10 +57,10 @@ pub(super) async fn run(
     }
     // Two first edits to an absent profile must not both claim version zero.
     let mut absent = None;
-    for row in saved(workspace.employees(manager, COMPANY).await)? {
+    for row in saved(workspace.employees(db, manager, COMPANY).await)? {
         if saved(
             workspace
-                .work_profile_record(manager, COMPANY, row.id)
+                .work_profile_record(db, manager, COMPANY, row.id)
                 .await,
         )?
         .id
@@ -68,24 +71,27 @@ pub(super) async fn run(
         }
     }
     let absent = absent.ok_or(Error::Internal)?;
-    let (a, b) = tokio::join!(
-        workspace.update_work_profile(
-            manager,
-            COMPANY,
-            absent,
-            0,
-            "notes",
-            "First concurrent edit"
-        ),
-        workspace.update_work_profile(
-            manager,
-            COMPANY,
-            absent,
-            0,
-            "notes",
-            "Second concurrent edit"
-        ),
-    );
+    let first_request = {
+        let workspace = workspace.clone();
+        let manager = manager.clone();
+        let text = "First concurrent edit";
+        move |mut unit| async move {
+            workspace
+                .update_work_profile(&mut unit, &manager, COMPANY, absent, 0, "notes", text)
+                .await
+        }
+    };
+    let second_request = {
+        let workspace = workspace.clone();
+        let manager = manager.clone();
+        let text = "Second concurrent edit";
+        move |mut unit| async move {
+            workspace
+                .update_work_profile(&mut unit, &manager, COMPANY, absent, 0, "notes", text)
+                .await
+        }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     prove(
         matches!(
             (&a, &b),
@@ -95,12 +101,13 @@ pub(super) async fn run(
     )?;
     let old = saved(
         workspace
-            .work_profile_record(manager, COMPANY, employee)
+            .work_profile_record(db, manager, COMPANY, employee)
             .await,
     )?;
     saved(
         workspace
             .update_work_profile(
+                db,
                 manager,
                 COMPANY,
                 employee,
@@ -114,6 +121,7 @@ pub(super) async fn run(
         matches!(
             workspace
                 .update_work_profile(
+                    db,
                     manager,
                     COMPANY,
                     employee,
@@ -128,7 +136,7 @@ pub(super) async fn run(
     )?;
     let current = saved(
         workspace
-            .work_profile_record(manager, COMPANY, employee)
+            .work_profile_record(db, manager, COMPANY, employee)
             .await,
     )?;
     prove(
@@ -139,6 +147,7 @@ pub(super) async fn run(
     saved(
         workspace
             .update_work_profile(
+                db,
                 manager,
                 COMPANY,
                 employee,
@@ -150,7 +159,7 @@ pub(super) async fn run(
     )?;
     let profile = saved(
         workspace
-            .work_profile_record(manager, COMPANY, employee)
+            .work_profile_record(db, manager, COMPANY, employee)
             .await,
     )?;
     prove(
@@ -161,6 +170,7 @@ pub(super) async fn run(
         matches!(
             workspace
                 .update_work_profile(
+                    db,
                     manager,
                     COMPANY,
                     employee,
@@ -173,10 +183,15 @@ pub(super) async fn run(
         ),
         "profile validation refuses oversized inline values",
     )?;
-    let old_access = saved(workspace.access_record(manager, COMPANY, employee).await)?;
+    let old_access = saved(
+        workspace
+            .access_record(db, manager, COMPANY, employee)
+            .await,
+    )?;
     saved(
         workspace
             .update_access(
+                db,
                 manager,
                 COMPANY,
                 employee,
@@ -190,6 +205,7 @@ pub(super) async fn run(
         matches!(
             workspace
                 .update_access(
+                    db,
                     manager,
                     COMPANY,
                     employee,
@@ -202,10 +218,15 @@ pub(super) async fn run(
         ),
         "portal eligibility has an independent version fence",
     )?;
-    let access = saved(workspace.access_record(manager, COMPANY, employee).await)?;
+    let access = saved(
+        workspace
+            .access_record(db, manager, COMPANY, employee)
+            .await,
+    )?;
     saved(
         workspace
             .update_access(
+                db,
                 manager,
                 COMPANY,
                 employee,
@@ -216,7 +237,7 @@ pub(super) async fn run(
             .await,
     )?;
     prove(
-        saved(workspace.access(manager, COMPANY, employee).await)?
+        saved(workspace.access(db, manager, COMPANY, employee).await)?
             .is_some_and(|a| a.portal_enabled),
         "editing an access reason preserves eligibility",
     )?;
@@ -224,6 +245,7 @@ pub(super) async fn run(
         matches!(
             workspace
                 .update_work_profile(
+                    db,
                     viewer,
                     COMPANY,
                     employee,
@@ -243,6 +265,7 @@ pub(super) async fn run(
     let mut state = page
         .0
         .mount(PageRequest {
+            db,
             operation: "employee",
             scope: Some(manager),
             path: &path,
@@ -254,6 +277,7 @@ pub(super) async fn run(
         .ok_or(Error::Internal)?;
     let body = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -280,17 +304,24 @@ pub(super) async fn run(
     let restrictions = services
         .get::<bilibi_authz::restrictions::FieldRestrictions>("base/authz.field_restrictions")?;
     let previous = restrictions
-        .list(admin)
+        .list(db, admin)
         .await?
         .into_iter()
         .find(|r| r.table_id == "person_affiliations" && r.field_id == "work_email")
         .map(|r| r.role_ids);
     let owner_role = tenant_owner_role(client, admin).await?;
     restrictions
-        .put(admin, "person_affiliations", "work_email", &[owner_role])
+        .put(
+            db,
+            admin,
+            "person_affiliations",
+            "work_email",
+            &[owner_role],
+        )
         .await?;
     let masked = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -302,17 +333,18 @@ pub(super) async fn run(
     )?;
     if let Some(roles) = previous {
         restrictions
-            .put(admin, "person_affiliations", "work_email", &roles)
+            .put(db, admin, "person_affiliations", "work_email", &roles)
             .await?;
     } else {
         restrictions
-            .remove(admin, "person_affiliations", "work_email")
+            .remove(db, admin, "person_affiliations", "work_email")
             .await?;
     }
 
     let commit = json!({"type":"save_field","id":employee.to_string(),"field":"notes","value":"not saved","version":old.version.to_string()});
     let body = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&commit),
@@ -327,18 +359,24 @@ pub(super) async fn run(
     let submit = json!({"type":"request_change","request[field]":"full_name","request[proposed_value]":"PE2 approved proposal","request[reason]":"Detail proof"});
     state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&submit),
         })
         .await?;
-    let request = saved(workspace.change_requests(manager, COMPANY, employee).await)?
-        .into_iter()
-        .find(|r| r.proposed_value == "PE2 approved proposal")
-        .ok_or(Error::Internal)?;
+    let request = saved(
+        workspace
+            .change_requests(db, manager, COMPANY, employee)
+            .await,
+    )?
+    .into_iter()
+    .find(|r| r.proposed_value == "PE2 approved proposal")
+    .ok_or(Error::Internal)?;
     let open = json!({"type":"approve_change","value":request.id.to_string()});
     let body = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&open),
@@ -346,14 +384,19 @@ pub(super) async fn run(
         .await?;
     prove(
         body.html.contains("Approve profile change request?")
-            && saved(workspace.change_requests(manager, COMPANY, employee).await)?
-                .iter()
-                .any(|r| r.id == request.id && r.status == "pending"),
+            && saved(
+                workspace
+                    .change_requests(db, manager, COMPANY, employee)
+                    .await,
+            )?
+            .iter()
+            .any(|r| r.id == request.id && r.status == "pending"),
         "review selection opens confirmation without writing",
     )?;
     let cancel = json!({"type":"cancel_review"});
     state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&cancel),
@@ -362,19 +405,25 @@ pub(super) async fn run(
     let confirm = json!({"type":"confirm_review","id":"999999","decision":"rejected"});
     state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&confirm),
         })
         .await?;
     prove(
-        saved(workspace.change_requests(manager, COMPANY, employee).await)?
-            .iter()
-            .any(|r| r.id == request.id && r.status == "pending"),
+        saved(
+            workspace
+                .change_requests(db, manager, COMPANY, employee)
+                .await,
+        )?
+        .iter()
+        .any(|r| r.id == request.id && r.status == "pending"),
         "confirming after cancel cannot review a posted id",
     )?;
     state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&open),
@@ -382,19 +431,25 @@ pub(super) async fn run(
         .await?;
     state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&confirm),
         })
         .await?;
     prove(
-        saved(workspace.change_requests(manager, COMPANY, employee).await)?
-            .iter()
-            .any(|r| r.id == request.id && r.status == "approved"),
+        saved(
+            workspace
+                .change_requests(db, manager, COMPANY, employee)
+                .await,
+        )?
+        .iter()
+        .any(|r| r.id == request.id && r.status == "approved"),
         "confirmation uses the server-held id and decision",
     )?;
     let again = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&open),
@@ -405,10 +460,15 @@ pub(super) async fn run(
         "a reviewed request cannot be selected again",
     )?;
 
-    let access = saved(workspace.access_record(manager, COMPANY, employee).await)?;
+    let access = saved(
+        workspace
+            .access_record(db, manager, COMPANY, employee)
+            .await,
+    )?;
     let commit = json!({"type":"save_field","id":employee.to_string(),"field":"reason","value":"forbidden","version":access.version.to_string()});
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             MANAGE,
@@ -417,6 +477,7 @@ pub(super) async fn run(
         .await?;
     let body = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Event(&commit),
@@ -428,11 +489,18 @@ pub(super) async fn run(
         "revoking manage mid-page refuses the next edit and renders facts read-only",
     )?;
     prove(
-        saved(workspace.access_record(manager, COMPANY, employee).await)?.version == access.version,
+        saved(
+            workspace
+                .access_record(db, manager, COMPANY, employee)
+                .await,
+        )?
+        .version
+            == access.version,
         "a forbidden live commit makes no write",
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             MANAGE,
@@ -443,6 +511,7 @@ pub(super) async fn run(
         .await?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             VIEW,
@@ -451,6 +520,7 @@ pub(super) async fn run(
         .await?;
     let body = state
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "",
             input: LiveInput::Refresh,
@@ -464,6 +534,7 @@ pub(super) async fn run(
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             VIEW,
@@ -482,9 +553,11 @@ pub(super) async fn run(
 }
 
 walkthrough_step!("employee_detail", after = ["training"], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // PE2: independent detail-page proof block, defined at the end.
     crate::employee_detail::run(
+        &ctx.pool,
+        &mut ctx.db,
         &ctx.services,
         &client,
         &ctx.admin,

@@ -75,6 +75,7 @@ fn level(level: i32, name: &str, anchor: &str, authority: &str) -> Level {
 }
 
 async fn skills_catalog(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -88,6 +89,7 @@ async fn skills_catalog(
     for key in [CATALOG_VIEW, CATALOG_MANAGE] {
         grants
             .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -103,12 +105,13 @@ async fn skills_catalog(
     // written with `people.skills.policy.manage`.
     show_skills(
         "manager reads company 1's skills policy",
-        skills.policy(manager, COMPANY).await,
+        skills.policy(db, manager, COMPANY).await,
     );
     show_skills(
         "manager sets the backup minimum",
         skills
             .put_policy(
+                db,
                 manager,
                 COMPANY,
                 &PolicyChanges {
@@ -122,6 +125,7 @@ async fn skills_catalog(
         "admin sets the backup minimum to 3 and the critical multiplier to 4",
         skills
             .put_policy(
+                db,
                 admin,
                 COMPANY,
                 &PolicyChanges {
@@ -136,6 +140,7 @@ async fn skills_catalog(
         "admin sets the backup minimum to 0",
         skills
             .put_policy(
+                db,
                 admin,
                 COMPANY,
                 &PolicyChanges {
@@ -148,7 +153,7 @@ async fn skills_catalog(
     show_skills(
         "admin sets nothing",
         skills
-            .put_policy(admin, COMPANY, &PolicyChanges::default())
+            .put_policy(db, admin, COMPANY, &PolicyChanges::default())
             .await,
     );
 
@@ -157,6 +162,7 @@ async fn skills_catalog(
         "viewer adds the category 'technical'",
         skills
             .create_category(
+                db,
                 viewer,
                 COMPANY,
                 &NewCategory {
@@ -171,6 +177,7 @@ async fn skills_catalog(
         "manager adds the category 'technical'",
         skills
             .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -185,6 +192,7 @@ async fn skills_catalog(
         "manager adds the category 'technical' again",
         skills
             .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -199,6 +207,7 @@ async fn skills_catalog(
         "manager adds a category with the code 'Bad Code!' and no name",
         skills
             .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -213,6 +222,7 @@ async fn skills_catalog(
         "manager adds the category 'soft'",
         skills
             .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -227,6 +237,7 @@ async fn skills_catalog(
         "manager renames 'soft' to 'Behavioural skills'",
         skills
             .update_category(
+                db,
                 manager,
                 COMPANY,
                 soft.id,
@@ -243,6 +254,7 @@ async fn skills_catalog(
         "manager adds the skill 'welding' under 'technical'",
         skills
             .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -261,6 +273,7 @@ async fn skills_catalog(
         "manager adds the skill 'forklift' under 'technical'",
         skills
             .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -279,6 +292,7 @@ async fn skills_catalog(
         "manager adds a skill under a category that does not exist",
         skills
             .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -297,6 +311,7 @@ async fn skills_catalog(
         "manager adds a skill reassessed every 0 months with the code 'welding'",
         skills
             .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -315,6 +330,7 @@ async fn skills_catalog(
         "manager revises 'welding' (name, interval 18 months)",
         skills
             .update_skill(
+                db,
                 manager,
                 COMPANY,
                 welding.id,
@@ -332,19 +348,20 @@ async fn skills_catalog(
     show_skills(
         "manager deactivates 'technical' while it has active skills",
         skills
-            .set_category_active(manager, COMPANY, technical.id, false)
+            .set_category_active(db, manager, COMPANY, technical.id, false)
             .await,
     );
     show_skills(
         "manager deactivates 'soft'",
         skills
-            .set_category_active(manager, COMPANY, soft.id, false)
+            .set_category_active(db, manager, COMPANY, soft.id, false)
             .await,
     );
     show_skills(
         "manager adds a skill under the inactive 'soft'",
         skills
             .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -361,13 +378,13 @@ async fn skills_catalog(
     );
     if let Some(list) = show_skills(
         "manager lists the categories",
-        skills.list_categories(manager, COMPANY).await,
+        skills.list_categories(db, manager, COMPANY).await,
     ) {
         println!("  {} category(ies)", list.len());
     }
     if let Some(list) = show_skills(
         "viewer lists the skills",
-        skills.list_skills(viewer, COMPANY).await,
+        skills.list_skills(db, viewer, COMPANY).await,
     ) {
         println!("  {} skill(s)", list.len());
     }
@@ -377,6 +394,7 @@ async fn skills_catalog(
         "manager starts the scale 'proficiency'",
         skills
             .create_scale(
+                db,
                 manager,
                 COMPANY,
                 &NewScale {
@@ -390,6 +408,7 @@ async fn skills_catalog(
         "manager starts the scale 'proficiency' again",
         skills
             .create_scale(
+                db,
                 manager,
                 COMPANY,
                 &NewScale {
@@ -401,12 +420,13 @@ async fn skills_catalog(
     );
     show_skills(
         "manager publishes the scale without levels",
-        skills.publish_scale(manager, COMPANY, scale.id).await,
+        skills.publish_scale(db, manager, COMPANY, scale.id).await,
     );
     show_skills(
         "manager puts level 0 'Novice'",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -418,6 +438,7 @@ async fn skills_catalog(
         "manager puts level 2 'Expert' (skipping 1)",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -427,12 +448,13 @@ async fn skills_catalog(
     );
     show_skills(
         "manager publishes the scale with a gap at level 1",
-        skills.publish_scale(manager, COMPANY, scale.id).await,
+        skills.publish_scale(db, manager, COMPANY, scale.id).await,
     );
     show_skills(
         "manager puts level 1 named 'novice' (a duplicate name)",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -442,12 +464,13 @@ async fn skills_catalog(
     );
     show_skills(
         "manager publishes the scale with two levels named Novice",
-        skills.publish_scale(manager, COMPANY, scale.id).await,
+        skills.publish_scale(db, manager, COMPANY, scale.id).await,
     );
     show_skills(
         "manager replaces level 1 as 'Competent'",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -464,6 +487,7 @@ async fn skills_catalog(
         "manager puts level 21",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -474,17 +498,18 @@ async fn skills_catalog(
     show_skills(
         "manager removes level 7, which the scale lacks",
         skills
-            .delete_scale_level(manager, COMPANY, scale.id, 7)
+            .delete_scale_level(db, manager, COMPANY, scale.id, 7)
             .await,
     );
     let scale_v1 = saved(show_skills(
         "manager publishes the scale (levels 0, 1, 2)",
-        skills.publish_scale(manager, COMPANY, scale.id).await,
+        skills.publish_scale(db, manager, COMPANY, scale.id).await,
     ))?;
     show_skills(
         "manager puts a level on the published scale",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale_v1.id,
@@ -495,31 +520,32 @@ async fn skills_catalog(
     show_skills(
         "manager renames the published scale",
         skills
-            .rename_scale(manager, COMPANY, scale_v1.id, "Renamed")
+            .rename_scale(db, manager, COMPANY, scale_v1.id, "Renamed")
             .await,
     );
     let scale_v2 = saved(show_skills(
         "manager drafts version 2 of 'proficiency' (levels copied)",
         skills
-            .new_scale_version(manager, COMPANY, scale_v1.id)
+            .new_scale_version(db, manager, COMPANY, scale_v1.id)
             .await,
     ))?;
     show_skills(
         "manager drafts another version while the draft is open",
         skills
-            .new_scale_version(manager, COMPANY, scale_v1.id)
+            .new_scale_version(db, manager, COMPANY, scale_v1.id)
             .await,
     );
     show_skills(
         "manager renames the draft 'Proficiency (2026)'",
         skills
-            .rename_scale(manager, COMPANY, scale_v2.id, "Proficiency (2026)")
+            .rename_scale(db, manager, COMPANY, scale_v2.id, "Proficiency (2026)")
             .await,
     );
     show_skills(
         "manager adds level 3 'Master' to the draft",
         skills
             .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale_v2.id,
@@ -533,6 +559,7 @@ async fn skills_catalog(
         "manager starts the profile 'operator' on the draft scale",
         skills
             .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -547,6 +574,7 @@ async fn skills_catalog(
         "manager starts the profile 'operator' on the published scale",
         skills
             .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -561,6 +589,7 @@ async fn skills_catalog(
         "manager requires welding at level 5",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -572,6 +601,7 @@ async fn skills_catalog(
         "manager requires welding with a weight of 33.333",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -583,6 +613,7 @@ async fn skills_catalog(
         "manager requires welding at level 2, critical, 60%, mandatory",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -594,6 +625,7 @@ async fn skills_catalog(
         "manager requires forklift at level 1, essential, 40%",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -605,6 +637,7 @@ async fn skills_catalog(
         "manager requires a skill that does not exist",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -615,34 +648,34 @@ async fn skills_catalog(
     show_skills(
         "admin publishes 'operator' without a target",
         skills
-            .publish_profile(admin, COMPANY, operator.id, date(2026, 1, 1))
+            .publish_profile(db, admin, COMPANY, operator.id, date(2026, 1, 1))
             .await,
     );
     show_skills(
         "manager targets position 1",
         skills
-            .add_selector(manager, COMPANY, operator.id, Target::Position(1))
+            .add_selector(db, manager, COMPANY, operator.id, Target::Position(1))
             .await,
     );
     show_skills(
         "manager lists the positions a profile may target",
-        skills.position_options(manager, COMPANY).await,
+        skills.position_options(db, manager, COMPANY).await,
     );
     show_skills(
         "manager targets the whole company",
         skills
-            .add_selector(manager, COMPANY, operator.id, Target::Company)
+            .add_selector(db, manager, COMPANY, operator.id, Target::Company)
             .await,
     );
     show_skills(
         "manager targets the whole company again",
         skills
-            .add_selector(manager, COMPANY, operator.id, Target::Company)
+            .add_selector(db, manager, COMPANY, operator.id, Target::Company)
             .await,
     );
     let draft = saved(show_skills(
         "manager reads the 'operator' draft",
-        skills.get_profile(manager, COMPANY, operator.id).await,
+        skills.get_profile(db, manager, COMPANY, operator.id).await,
     ))?;
     let forklift_item = saved(
         draft
@@ -654,25 +687,40 @@ async fn skills_catalog(
     show_skills(
         "manager moves the forklift requirement up",
         skills
-            .move_item(manager, COMPANY, operator.id, forklift_item, Direction::Up)
+            .move_item(
+                db,
+                manager,
+                COMPANY,
+                operator.id,
+                forklift_item,
+                Direction::Up,
+            )
             .await,
     );
     show_skills(
         "manager moves the forklift requirement up again (already first)",
         skills
-            .move_item(manager, COMPANY, operator.id, forklift_item, Direction::Up)
+            .move_item(
+                db,
+                manager,
+                COMPANY,
+                operator.id,
+                forklift_item,
+                Direction::Up,
+            )
             .await,
     );
     show_skills(
         "manager removes a requirement that does not exist",
         skills
-            .remove_item(manager, COMPANY, operator.id, i64::MAX)
+            .remove_item(db, manager, COMPANY, operator.id, i64::MAX)
             .await,
     );
     show_skills(
         "manager moves the draft to the draft scale",
         skills
             .update_profile(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -686,19 +734,20 @@ async fn skills_catalog(
     show_skills(
         "manager publishes 'operator'",
         skills
-            .publish_profile(manager, COMPANY, operator.id, date(2026, 1, 1))
+            .publish_profile(db, manager, COMPANY, operator.id, date(2026, 1, 1))
             .await,
     );
     let operator_v1 = saved(show_skills(
         "admin publishes 'operator' from 2026-01-01",
         skills
-            .publish_profile(admin, COMPANY, operator.id, date(2026, 1, 1))
+            .publish_profile(db, admin, COMPANY, operator.id, date(2026, 1, 1))
             .await,
     ))?;
     show_skills(
         "manager requires a third skill on the published version",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator_v1.id,
@@ -708,26 +757,28 @@ async fn skills_catalog(
     );
     show_skills(
         &format!("manager reads the profile #{}", operator_v1.id),
-        skills.get_profile(manager, COMPANY, operator_v1.id).await,
+        skills
+            .get_profile(db, manager, COMPANY, operator_v1.id)
+            .await,
     );
     show_skills(
         "manager resolves the requirements in force on 2026-06-01",
         skills
-            .requirements(manager, COMPANY, None, date(2026, 6, 1))
+            .requirements(db, manager, COMPANY, None, date(2026, 6, 1))
             .await
             .map(|detail| detail.map(|detail| (detail.profile.code, detail.profile.version))),
     );
     show_skills(
         "manager resolves the requirements in force on 2025-12-31",
         skills
-            .requirements(manager, COMPANY, None, date(2025, 12, 31))
+            .requirements(db, manager, COMPANY, None, date(2025, 12, 31))
             .await
             .map(|detail| detail.map(|detail| detail.profile.version)),
     );
     show_skills(
         &format!("manager asks which position employee #{manager_employee_id} holds"),
         skills
-            .position_of(manager, COMPANY, manager_employee_id, date(2026, 6, 1))
+            .position_of(db, manager, COMPANY, manager_employee_id, date(2026, 6, 1))
             .await,
     );
 
@@ -736,6 +787,7 @@ async fn skills_catalog(
         "manager starts the profile 'supervisor'",
         skills
             .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -749,13 +801,14 @@ async fn skills_catalog(
     show_skills(
         "admin publishes 'supervisor' with no requirement",
         skills
-            .publish_profile(admin, COMPANY, supervisor.id, date(2026, 3, 1))
+            .publish_profile(db, admin, COMPANY, supervisor.id, date(2026, 3, 1))
             .await,
     );
     show_skills(
         "manager requires welding at level 2, critical, 50%",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 supervisor.id,
@@ -766,19 +819,20 @@ async fn skills_catalog(
     show_skills(
         "manager targets the whole company",
         skills
-            .add_selector(manager, COMPANY, supervisor.id, Target::Company)
+            .add_selector(db, manager, COMPANY, supervisor.id, Target::Company)
             .await,
     );
     show_skills(
         "admin publishes 'supervisor' with weights totalling 50",
         skills
-            .publish_profile(admin, COMPANY, supervisor.id, date(2026, 3, 1))
+            .publish_profile(db, admin, COMPANY, supervisor.id, date(2026, 3, 1))
             .await,
     );
     show_skills(
         "manager requires welding at level 2, critical, 100%",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 supervisor.id,
@@ -789,13 +843,13 @@ async fn skills_catalog(
     show_skills(
         "admin publishes 'supervisor' from 2026-03-01 over 'operator'",
         skills
-            .publish_profile(admin, COMPANY, supervisor.id, date(2026, 3, 1))
+            .publish_profile(db, admin, COMPANY, supervisor.id, date(2026, 3, 1))
             .await,
     );
     show_skills(
         "manager discards the 'supervisor' draft",
         skills
-            .discard_profile(manager, COMPANY, supervisor.id)
+            .discard_profile(db, manager, COMPANY, supervisor.id)
             .await,
     );
 
@@ -804,18 +858,20 @@ async fn skills_catalog(
     show_skills(
         "manager publishes scale version 2 (retires version 1)",
         skills
-            .publish_scale(manager, COMPANY, scale_v2.id)
+            .publish_scale(db, manager, COMPANY, scale_v2.id)
             .await
             .map(|scale| (scale.version, scale.status, scale.levels.len())),
     );
     show_skills(
         "manager discards the retired scale",
-        skills.discard_scale(manager, COMPANY, scale_v1.id).await,
+        skills
+            .discard_scale(db, manager, COMPANY, scale_v1.id)
+            .await,
     );
     let operator_v2 = saved(show_skills(
         "manager drafts 'operator' version 2 (adopts scale version 2)",
         skills
-            .new_profile_version(manager, COMPANY, operator_v1.id)
+            .new_profile_version(db, manager, COMPANY, operator_v1.id)
             .await
             .map(|draft| {
                 (
@@ -830,13 +886,14 @@ async fn skills_catalog(
     show_skills(
         "manager drafts 'operator' version 3 while version 2 is a draft",
         skills
-            .new_profile_version(manager, COMPANY, operator_v1.id)
+            .new_profile_version(db, manager, COMPANY, operator_v1.id)
             .await,
     );
     show_skills(
         "manager raises welding to level 3 on the draft",
         skills
             .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator_v2.id,
@@ -847,18 +904,18 @@ async fn skills_catalog(
     show_skills(
         "admin publishes version 2 from 2025-12-01, before version 1 started",
         skills
-            .publish_profile(admin, COMPANY, operator_v2.id, date(2025, 12, 1))
+            .publish_profile(db, admin, COMPANY, operator_v2.id, date(2025, 12, 1))
             .await,
     );
     show_skills(
         "admin publishes version 2 from 2026-07-01",
         skills
-            .publish_profile(admin, COMPANY, operator_v2.id, date(2026, 7, 1))
+            .publish_profile(db, admin, COMPANY, operator_v2.id, date(2026, 7, 1))
             .await,
     );
     if let Some(versions) = show_skills(
         "manager lists the 'operator' versions",
-        skills.list_profiles(manager, COMPANY).await,
+        skills.list_profiles(db, manager, COMPANY).await,
     ) {
         for profile in versions {
             println!(
@@ -874,78 +931,83 @@ async fn skills_catalog(
     show_skills(
         "manager resolves the requirements in force on 2026-06-30",
         skills
-            .requirements(manager, COMPANY, None, date(2026, 6, 30))
+            .requirements(db, manager, COMPANY, None, date(2026, 6, 30))
             .await
             .map(|detail| detail.map(|detail| detail.profile.version)),
     );
     show_skills(
         "manager resolves the requirements in force on 2026-07-01",
         skills
-            .requirements(manager, COMPANY, None, date(2026, 7, 1))
+            .requirements(db, manager, COMPANY, None, date(2026, 7, 1))
             .await
             .map(|detail| detail.map(|detail| detail.profile.version)),
     );
     show_skills(
         "admin retires version 2 on 2026-05-01, before it starts",
         skills
-            .retire_profile(admin, COMPANY, operator_v2.id, date(2026, 5, 1))
+            .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 5, 1))
             .await,
     );
     show_skills(
         "manager retires version 2 on 2026-12-31",
         skills
-            .retire_profile(manager, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, manager, COMPANY, operator_v2.id, date(2026, 12, 31))
             .await,
     );
     show_skills(
         "admin retires version 2 on 2026-12-31",
         skills
-            .retire_profile(admin, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 12, 31))
             .await,
     );
     show_skills(
         "admin retires version 2 again",
         skills
-            .retire_profile(admin, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 12, 31))
             .await,
     );
     show_skills(
         "manager resolves the requirements in force on 2027-01-01",
         skills
-            .requirements(manager, COMPANY, None, date(2027, 1, 1))
+            .requirements(db, manager, COMPANY, None, date(2027, 1, 1))
             .await
             .map(|detail| detail.map(|detail| detail.profile.version)),
     );
     show_skills(
         "manager discards the published version 1",
         skills
-            .discard_profile(manager, COMPANY, operator_v1.id)
+            .discard_profile(db, manager, COMPANY, operator_v1.id)
             .await,
     );
     show_skills(
         "manager reads a profile of a company that does not exist",
-        skills.get_profile(manager, i64::MAX, operator_v1.id).await,
+        skills
+            .get_profile(db, manager, i64::MAX, operator_v1.id)
+            .await,
     );
     show_skills(
         &format!("manager reads tenant 2's company {OTHER_TENANT_COMPANY}'s scales"),
-        skills.list_scales(manager, OTHER_TENANT_COMPANY).await,
+        skills.list_scales(db, manager, OTHER_TENANT_COMPANY).await,
     );
     if let Some(list) = show_skills(
         "manager lists the scales",
-        skills.list_scales(manager, COMPANY).await.map(|scales| {
-            scales
-                .iter()
-                .map(|scale| {
-                    format!(
-                        "{} v{} {} ({} levels)",
-                        scale.code,
-                        scale.version,
-                        scale.status,
-                        scale.levels.len()
-                    )
-                })
-                .collect::<Vec<_>>()
-        }),
+        skills
+            .list_scales(db, manager, COMPANY)
+            .await
+            .map(|scales| {
+                scales
+                    .iter()
+                    .map(|scale| {
+                        format!(
+                            "{} v{} {} ({} levels)",
+                            scale.code,
+                            scale.version,
+                            scale.status,
+                            scale.levels.len()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
     ) {
         println!("  {}", list.join("; "));
     }
@@ -1002,9 +1064,10 @@ walkthrough_step!(
     "skills_catalog",
     after = ["entry_operation"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // Skills catalog (PK1): its own proof block below.
         skills_catalog(
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

@@ -1,7 +1,8 @@
 //! PY2: executable proof over PY1's prepared runs, through the public facade.
 use super::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_payroll::{
     Calculation, NewContribution, Payroll, PayrollError as Refusal, APPROVE, MANAGE, VIEW,
@@ -84,9 +85,11 @@ pub async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     // Match the Platform walkthrough's explicitly selected development mode.
@@ -99,7 +102,7 @@ pub async fn run(url: &str) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth
         .authenticate(&**c, TENANT, ADMIN, "PY2 proof".into())
         .await?;
@@ -114,13 +117,14 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     denied(
         "no Payroll grant",
-        payroll.run_output(&viewer, COMPANY, 1).await,
+        payroll.run_output(db, &viewer, COMPANY, 1).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     for actor in [STAFF, VIEWER] {
         for key in [MANAGE, VIEW, APPROVE] {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     actor,
                     key,
@@ -131,7 +135,7 @@ pub async fn run(url: &str) -> Result<()> {
                 .await?;
         }
     }
-    let setup = must(payroll.setup(&manager, COMPANY).await)?;
+    let setup = must(payroll.setup(db, &manager, COMPANY).await)?;
     let run = setup
         .runs
         .iter()
@@ -175,12 +179,12 @@ pub async fn run(url: &str) -> Result<()> {
     };
     denied(
         "empty locked run",
-        payroll.calculate(&viewer, COMPANY, run.id).await,
+        payroll.calculate(db, &viewer, COMPANY, run.id).await,
         |e| matches!(e, Refusal::NoContributions),
     )?;
     denied(
         "unlocked run",
-        payroll.calculate(&viewer, COMPANY, future.id).await,
+        payroll.calculate(db, &viewer, COMPANY, future.id).await,
         |e| matches!(e, Refusal::RunNotLocked),
     )?;
     for (label, value) in [
@@ -193,6 +197,7 @@ pub async fn run(url: &str) -> Result<()> {
             label,
             payroll
                 .intake(
+                    db,
                     &staff,
                     COMPANY,
                     run.id,
@@ -209,6 +214,7 @@ pub async fn run(url: &str) -> Result<()> {
         "unknown employee",
         payroll
             .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -224,6 +230,7 @@ pub async fn run(url: &str) -> Result<()> {
         "unfrozen item",
         payroll
             .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -239,6 +246,7 @@ pub async fn run(url: &str) -> Result<()> {
         "date outside run",
         payroll
             .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -254,6 +262,7 @@ pub async fn run(url: &str) -> Result<()> {
         "missing evidence",
         payroll
             .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -269,6 +278,7 @@ pub async fn run(url: &str) -> Result<()> {
         "unknown direction",
         payroll
             .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -280,8 +290,8 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
         |e| matches!(e, Refusal::Invalid(_)),
     )?;
-    let first = must(payroll.intake(&staff, COMPANY, run.id, &input).await)?;
-    let replay = must(payroll.intake(&staff, COMPANY, run.id, &input).await)?;
+    let first = must(payroll.intake(db, &staff, COMPANY, run.id, &input).await)?;
+    let replay = must(payroll.intake(db, &staff, COMPANY, run.id, &input).await)?;
     check("same key returns same contribution", first.id == replay.id)?;
     for changed in [
         NewContribution {
@@ -299,7 +309,7 @@ pub async fn run(url: &str) -> Result<()> {
     ] {
         denied(
             "key conflicts with changed attestation",
-            payroll.intake(&staff, COMPANY, run.id, &changed).await,
+            payroll.intake(db, &staff, COMPANY, run.id, &changed).await,
             |e| matches!(e, Refusal::ReplayConflict),
         )?;
     }
@@ -314,7 +324,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "contribution key is company-wide",
         payroll
-            .intake(&staff, COMPANY, future.id, &future_input)
+            .intake(db, &staff, COMPANY, future.id, &future_input)
             .await,
         |e| matches!(e, Refusal::ReplayConflict),
     )?;
@@ -328,6 +338,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         payroll
             .intake_mapped(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -343,7 +354,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "missing mapping",
         payroll
-            .intake_mapped(&staff, COMPANY, run.id, "leave", "missing", &input)
+            .intake_mapped(db, &staff, COMPANY, run.id, "leave", "missing", &input)
             .await,
         |e| matches!(e, Refusal::SourceNotMapped),
     )?;
@@ -357,6 +368,7 @@ pub async fn run(url: &str) -> Result<()> {
         "allowance cannot deduct",
         payroll
             .intake_attendance_allowance(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -372,13 +384,13 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "missing allowance mapping",
         payroll
-            .intake_attendance_allowance(&staff, COMPANY, run.id, "missing", &allowance)
+            .intake_attendance_allowance(db, &staff, COMPANY, run.id, "missing", &allowance)
             .await,
         |e| matches!(e, Refusal::AllowanceNotMapped),
     )?;
     let accepted = must(
         payroll
-            .intake_attendance_allowance(&staff, COMPANY, run.id, "py1-rule", &allowance)
+            .intake_attendance_allowance(db, &staff, COMPANY, run.id, "py1-rule", &allowance)
             .await,
     )?;
     check(
@@ -392,10 +404,29 @@ pub async fn run(url: &str) -> Result<()> {
         ..input.clone()
     };
     // Two connections racing an identical key produce one row and one replay.
-    let (a, b) = tokio::join!(
-        payroll.intake(&staff, COMPANY, run.id, &employer),
-        payroll.intake(&staff, COMPANY, run.id, &employer)
-    );
+    let first_request = {
+        let payroll = payroll.clone();
+        let staff = staff.clone();
+        let id = run.id;
+        let employer = employer.clone();
+        move |mut unit| async move {
+            payroll
+                .intake(&mut unit, &staff, COMPANY, id, &employer)
+                .await
+        }
+    };
+    let second_request = {
+        let payroll = payroll.clone();
+        let staff = staff.clone();
+        let id = run.id;
+        let employer = employer.clone();
+        move |mut unit| async move {
+            payroll
+                .intake(&mut unit, &staff, COMPANY, id, &employer)
+                .await
+        }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     check("concurrent intake serializes", must(a)?.id == must(b)?.id)?;
     let employment = workforce
         .employment(&**c, &manager, COMPANY, employee)
@@ -405,6 +436,7 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let inactive = workforce
         .update_employment(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -417,11 +449,12 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     denied(
         "membership rechecked at calculation",
-        payroll.calculate(&viewer, COMPANY, run.id).await,
+        payroll.calculate(db, &viewer, COMPANY, run.id).await,
         |e| matches!(e, Refusal::EmployeeNotFound),
     )?;
     workforce
         .update_employment(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -432,16 +465,25 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(|_| Error::Internal)?;
-    let (a, b) = tokio::join!(
-        payroll.calculate(&viewer, COMPANY, run.id),
-        payroll.calculate(&viewer, COMPANY, run.id)
-    );
+    let first_request = {
+        let payroll = payroll.clone();
+        let viewer = viewer.clone();
+        let id = run.id;
+        move |mut unit| async move { payroll.calculate(&mut unit, &viewer, COMPANY, id).await }
+    };
+    let second_request = {
+        let payroll = payroll.clone();
+        let viewer = viewer.clone();
+        let id = run.id;
+        move |mut unit| async move { payroll.calculate(&mut unit, &viewer, COMPANY, id).await }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     let calculation = must(a)?;
     check(
         "concurrent calculation replays stored result",
         calculation.id == must(b)?.id,
     )?;
-    let output = must(payroll.run_output(&manager, COMPANY, run.id).await)?;
+    let output = must(payroll.run_output(db, &manager, COMPANY, run.id).await)?;
     check(
         "every contribution has one persisted result",
         output.entries.len() == 4 && output.contributions.len() == 4,
@@ -479,7 +521,7 @@ pub async fn run(url: &str) -> Result<()> {
         digest == calculation.digest,
     )?;
     let before:i64=c.query_one("SELECT count(*) FROM base_audit_mutations WHERE auditable_type='people_payroll_calculations'",&[]).await?.get(0);
-    let retry: Calculation = must(payroll.calculate(&staff, COMPANY, run.id).await)?;
+    let retry: Calculation = must(payroll.calculate(db, &staff, COMPANY, run.id).await)?;
     let after:i64=c.query_one("SELECT count(*) FROM base_audit_mutations WHERE auditable_type='people_payroll_calculations'",&[]).await?.get(0);
     check(
         "calculation retry preserves snapshot digest actor and audit",
@@ -491,7 +533,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     denied(
         "intake closes after calculation",
-        payroll.intake(&staff, COMPANY, run.id, &input).await,
+        payroll.intake(db, &staff, COMPANY, run.id, &input).await,
         |e| matches!(e, Refusal::IntakeUnavailable),
     )?;
     for (label, actor) in [
@@ -502,21 +544,21 @@ pub async fn run(url: &str) -> Result<()> {
         denied(
             label,
             payroll
-                .approve_run(actor, COMPANY, run.id, "reviewed")
+                .approve_run(db, actor, COMPANY, run.id, "reviewed")
                 .await,
             |e| matches!(e, Refusal::NotDecidable),
         )?;
     }
     denied(
         "decision needs a reason",
-        payroll.approve_run(&admin, COMPANY, run.id, " ").await,
+        payroll.approve_run(db, &admin, COMPANY, run.id, " ").await,
         |e| matches!(e, Refusal::InvalidDecision),
     )?;
     sql_denied(&c,"database independently refuses the creator's decision","INSERT INTO people_payroll_decisions (tenant_id,company_id,created_by_actor_id,run_id,outcome,reason) SELECT tenant_id,company_id,created_by_actor_id,id,'approved','self decision' FROM people_payroll_setup_snapshots WHERE id=$1",run.id).await?;
     sql_denied(&c,"database refuses documents before approval","INSERT INTO people_payroll_documents (tenant_id,company_id,created_by_actor_id,run_id,artifact_id,kind) SELECT tenant_id,company_id,created_by_actor_id,id,gen_random_uuid(),'report' FROM people_payroll_setup_snapshots WHERE id=$1",run.id).await?;
     let approved = must(
         payroll
-            .approve_run(&admin, COMPANY, run.id, " Independently checked ")
+            .approve_run(db, &admin, COMPANY, run.id, " Independently checked ")
             .await,
     )?;
     check(
@@ -525,7 +567,9 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     denied(
         "decision cannot be replaced",
-        payroll.reject_run(&admin, COMPANY, run.id, "changed").await,
+        payroll
+            .reject_run(db, &admin, COMPANY, run.id, "changed")
+            .await,
         |e| matches!(e, Refusal::NotDecidable),
     )?;
     let events=c.query("SELECT version,payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved'",&[&TENANT]).await?;
@@ -549,6 +593,7 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         payroll
             .intake(
+                db,
                 &manager,
                 COMPANY,
                 future.id,
@@ -559,18 +604,18 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    must(payroll.lock_run(&staff, COMPANY, future.id).await)?;
-    must(payroll.calculate(&manager, COMPANY, future.id).await)?;
+    must(payroll.lock_run(db, &staff, COMPANY, future.id).await)?;
+    must(payroll.calculate(db, &manager, COMPANY, future.id).await)?;
     denied(
         "locker alone cannot decide",
         payroll
-            .reject_run(&staff, COMPANY, future.id, "reviewed")
+            .reject_run(db, &staff, COMPANY, future.id, "reviewed")
             .await,
         |e| matches!(e, Refusal::NotDecidable),
     )?;
     let rejected = must(
         payroll
-            .reject_run(&viewer, COMPANY, future.id, "Source evidence refused")
+            .reject_run(db, &viewer, COMPANY, future.id, "Source evidence refused")
             .await,
     )?;
     check(
@@ -590,6 +635,7 @@ pub async fn run(url: &str) -> Result<()> {
     ] {sql_denied(&c,label,sql,id).await?;}
     grants
         .set_direct(
+            db,
             &admin,
             STAFF,
             MANAGE,
@@ -598,10 +644,11 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     denied(
         "revocation refuses replay",
-        payroll.calculate(&staff, COMPANY, run.id).await,
+        payroll.calculate(db, &staff, COMPANY, run.id).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     bounds_and_pages(
+        db,
         &services,
         &manager,
         &admin,
@@ -621,6 +668,7 @@ pub async fn run(url: &str) -> Result<()> {
 
 /// Exercise the numeric boundary and a real lookup spanning two 1,000-ID pages.
 async fn bounds_and_pages(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &bilibi_tenancy::Scope,
     admin: &bilibi_tenancy::Scope,
@@ -639,12 +687,13 @@ async fn bounds_and_pages(
     let from = jiff::civil::date(previous_start.year() + 2, 1, 1);
     must(
         payroll
-            .put_settings(manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
+            .put_settings(db, manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
             .await,
     )?;
     let class = must(
         payroll
             .create_classification(
+                db,
                 manager,
                 COMPANY,
                 &NewClassification {
@@ -659,6 +708,7 @@ async fn bounds_and_pages(
     let high = must(
         payroll
             .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -677,6 +727,7 @@ async fn bounds_and_pages(
     let small = must(
         payroll
             .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -695,6 +746,7 @@ async fn bounds_and_pages(
     let later_item = must(
         payroll
             .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -712,6 +764,7 @@ async fn bounds_and_pages(
     let period = must(
         payroll
             .create_period(
+                db,
                 manager,
                 COMPANY,
                 &NewPeriod {
@@ -725,7 +778,7 @@ async fn bounds_and_pages(
     )?;
     let run = must(
         payroll
-            .freeze_setup(manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, manager, COMPANY, period.id, "XAA")
             .await,
     )?;
     let input = NewContribution {
@@ -739,13 +792,14 @@ async fn bounds_and_pages(
     };
     denied(
         "unrepresentable twelve-place product",
-        payroll.intake(manager, COMPANY, run.id, &input).await,
+        payroll.intake(db, manager, COMPANY, run.id, &input).await,
         |e| matches!(e, Refusal::DecimalRange),
     )?;
     denied(
         "frozen item must be effective on the contribution date",
         payroll
             .intake(
+                db,
                 manager,
                 COMPANY,
                 run.id,
@@ -762,6 +816,7 @@ async fn bounds_and_pages(
     let precision = must(
         payroll
             .intake(
+                db,
                 manager,
                 COMPANY,
                 run.id,
@@ -783,6 +838,7 @@ async fn bounds_and_pages(
     for i in 0..1001 {
         let person = persons
             .create(
+                db,
                 manager,
                 &PersonInput {
                     name: format!("Payroll membership proof {i}"),
@@ -798,6 +854,7 @@ async fn bounds_and_pages(
             })?;
         let affiliation = affiliations
             .create(
+                db,
                 manager,
                 &AffiliationInput {
                     person_id: person.id,
@@ -811,6 +868,7 @@ async fn bounds_and_pages(
             .await?;
         let employee = workforce
             .create_employment(
+                db,
                 manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -829,6 +887,7 @@ async fn bounds_and_pages(
         must(
             payroll
                 .intake(
+                    db,
                     manager,
                     COMPANY,
                     run.id,
@@ -845,9 +904,10 @@ async fn bounds_and_pages(
         last = Some(employee);
     }
     let last = last.ok_or(Error::Internal)?;
-    must(payroll.lock_run(manager, COMPANY, run.id).await)?;
+    must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
     let inactive = workforce
         .update_employment(
+            db,
             manager,
             COMPANY,
             last.id,
@@ -860,11 +920,12 @@ async fn bounds_and_pages(
         .map_err(|_| Error::Internal)?;
     denied(
         "tail of the second membership page is rechecked",
-        payroll.calculate(manager, COMPANY, run.id).await,
+        payroll.calculate(db, manager, COMPANY, run.id).await,
         |e| matches!(e, Refusal::EmployeeNotFound),
     )?;
     workforce
         .update_employment(
+            db,
             manager,
             COMPANY,
             last.id,
@@ -875,7 +936,7 @@ async fn bounds_and_pages(
         )
         .await
         .map_err(|_| Error::Internal)?;
-    let calculation = must(payroll.calculate(manager, COMPANY, run.id).await)?;
+    let calculation = must(payroll.calculate(db, manager, COMPANY, run.id).await)?;
     check(
         "all 1002 employees calculated across lookup pages",
         calculation.snapshot["result"]["totals"]
@@ -885,6 +946,7 @@ async fn bounds_and_pages(
     must(
         payroll
             .approve_run(
+                db,
                 reviewer,
                 COMPANY,
                 run.id,
@@ -900,6 +962,7 @@ async fn bounds_and_pages(
         items.push(must(
             payroll
                 .create_item(
+                    db,
                     manager,
                     COMPANY,
                     &NewItem {
@@ -918,6 +981,7 @@ async fn bounds_and_pages(
     let period = must(
         payroll
             .create_period(
+                db,
                 manager,
                 COMPANY,
                 &NewPeriod {
@@ -931,13 +995,14 @@ async fn bounds_and_pages(
     )?;
     let run = must(
         payroll
-            .freeze_setup(manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, manager, COMPANY, period.id, "XAA")
             .await,
     )?;
     for (i, item) in items.into_iter().enumerate() {
         must(
             payroll
                 .intake(
+                    db,
                     manager,
                     COMPANY,
                     run.id,
@@ -952,24 +1017,24 @@ async fn bounds_and_pages(
                 .await,
         )?;
     }
-    must(payroll.lock_run(manager, COMPANY, run.id).await)?;
-    must(payroll.calculate(manager, COMPANY, run.id).await)?;
+    must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
+    must(payroll.calculate(db, manager, COMPANY, run.id).await)?;
     denied(
         "oversized approval event refuses before decision",
         payroll
-            .approve_run(admin, COMPANY, run.id, "reviewed")
+            .approve_run(db, admin, COMPANY, run.id, "reviewed")
             .await,
         |e| matches!(e, Refusal::ApprovalTooLarge),
     )?;
     check(
         "refused approval leaves no decision",
-        must(payroll.run_output(manager, COMPANY, run.id).await)?
+        must(payroll.run_output(db, manager, COMPANY, run.id).await)?
             .decision
             .is_none(),
     )?;
     must(
         payroll
-            .reject_run(admin, COMPANY, run.id, "Too many components")
+            .reject_run(db, admin, COMPANY, run.id, "Too many components")
             .await,
     )?;
     Ok(())

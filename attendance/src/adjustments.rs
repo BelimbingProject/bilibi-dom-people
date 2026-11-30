@@ -5,7 +5,7 @@ use crate::{
     Attendance, AttendanceError as Refusal, ClockEvent, ClockInput, EventType, FieldError, Result,
     ADJUSTMENTS_APPROVE, SELF_VIEW,
 };
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::{civil::DateTime, Timestamp};
 use rust_decimal::Decimal;
@@ -96,6 +96,7 @@ impl Attendance {
     /// Browser self-clock; only in/out, the web source and the current server instant are accepted.
     pub async fn self_clock(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         event_type: EventType,
@@ -109,13 +110,10 @@ impl Attendance {
         if scope.impersonator().is_some() || scope.agent().is_some() {
             return Err(Refusal::SelfClockUnavailable);
         }
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
-            .begin(
-                &mut c,
-                scope.mutation_context("people.attendance.self_clock"),
-            )
+            .begin(c, scope.mutation_context("people.attendance.self_clock"))
             .await?;
         let me = self
             .workforce
@@ -162,15 +160,16 @@ impl Attendance {
     /// Submit for the linked employee under lock; enforce the window, key replay and duplicate rules.
     pub async fn submit_adjustment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewAdjustment,
     ) -> Result<AdjustmentRequest> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.submit_adjustment"),
             )
             .await?;
@@ -313,15 +312,16 @@ impl Attendance {
     /// Cancel only the linked employee's pending request, re-proving that link under lock.
     pub async fn cancel_adjustment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
     ) -> Result<AdjustmentRequest> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.cancel_adjustment"),
             )
             .await?;
@@ -345,6 +345,7 @@ impl Attendance {
     /// Approve or reject independently; approval ingests the clock in this same transaction.
     pub async fn decide_adjustment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         id: i64,
@@ -366,11 +367,11 @@ impl Attendance {
         if note.as_ref().is_some_and(|s| s.chars().count() > 500) {
             return Err(Refusal::NoteTooLong);
         }
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.decide_adjustment"),
             )
             .await?;
@@ -460,10 +461,11 @@ impl Attendance {
     /// The signed-in employee's 20 newest requests.
     pub async fn self_adjustments(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<AdjustmentRequest>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let me = self
             .workforce
             .authorize_self(&**client, scope, company_id, SELF_VIEW)
@@ -482,10 +484,11 @@ impl Attendance {
     /// The 200 oldest proposed times, for an authorized approver.
     pub async fn pending_adjustments(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<PendingAdjustment>> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         let requests: Vec<AdjustmentRequest> = {
             bilibi_people_workforce::authorization::authorize(
                 &**c,

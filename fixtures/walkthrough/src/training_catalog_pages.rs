@@ -14,12 +14,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 async fn send(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&event),
@@ -35,6 +37,7 @@ fn prove(condition: bool, description: &str) -> Result<()> {
     Ok(())
 }
 pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -50,6 +53,7 @@ pub(crate) async fn run(
     ] {
         grants
             .set_direct(
+                db,
                 admin,
                 VIEWER,
                 cap,
@@ -61,21 +65,27 @@ pub(crate) async fn run(
     }
     let path = HashMap::new();
     let query = HashMap::from([("company_id".into(), COMPANY.to_string())]);
-    let request = |operation| PageRequest {
-        operation,
-        scope: Some(manager),
-        path: &path,
-        query: &query,
-        body: &[],
-        framed: false,
-    };
+    macro_rules! request {
+        ($operation:literal, $scope:expr, $query:expr) => {
+            PageRequest {
+                db,
+                operation: $operation,
+                scope: Some($scope),
+                path: &path,
+                query: $query,
+                body: &[],
+                framed: false,
+            }
+        };
+    }
     let mut courses = pages
         .0
-        .mount(request("courses"))
+        .mount(request!("courses", manager, &query))
         .await?
         .ok_or(Error::Internal)?;
-    send(&mut *courses, manager, json!({"type":"open_course"})).await?;
+    send(db, &mut *courses, manager, json!({"type":"open_course"})).await?;
     let invalid = send(
+        db,
         &mut *courses,
         manager,
         json!({"type":"create_course","course[code]":"invalid code","course[name]":""}),
@@ -86,13 +96,13 @@ pub(crate) async fn run(
         "invalid course keeps dialog and field summary",
     )?;
     let description = "Detailed description ".repeat(100);
-    let added=send(&mut *courses,manager,json!({"type":"create_course","course[code]":"pt6-page-course","course[name]":"Page catalog proof","course[description]":description})).await?;
+    let added=send(db, &mut *courses, manager, json!({"type":"create_course","course[code]":"pt6-page-course","course[name]":"Page catalog proof","course[description]":description})).await?;
     prove(
         added.html.contains("Course added."),
         "course dialog creates through facade",
     )?;
     let course = training
-        .courses(manager, COMPANY)
+        .courses(db, manager, COMPANY)
         .await
         .map_err(|_| Error::Internal)?
         .into_iter()
@@ -103,17 +113,18 @@ pub(crate) async fn run(
         "description longer than 1 KiB is preserved",
     )?;
     let old_version = course.edit_version();
-    let saved=send(&mut *courses,manager,json!({"type":"save_course_field","id":course.id.to_string(),"field":"name","value":"Renamed page course","version":old_version})).await?;
+    let saved=send(db, &mut *courses, manager, json!({"type":"save_course_field","id":course.id.to_string(),"field":"name","value":"Renamed page course","version":old_version})).await?;
     prove(
         saved.html.contains("Saved"),
         "inline name commits with field outcome",
     )?;
-    let stale=send(&mut *courses,manager,json!({"type":"save_course_field","id":course.id.to_string(),"field":"name","value":"Stale draft","version":old_version})).await?;
+    let stale=send(db, &mut *courses, manager, json!({"type":"save_course_field","id":course.id.to_string(),"field":"name","value":"Stale draft","version":old_version})).await?;
     prove(
         stale.html.contains("This course changed."),
         "stale inline draft is refused under the course lock",
     )?;
     let changed = send(
+        db,
         &mut *courses,
         manager,
         json!({"type":"set_active","value":format!("{}:false",course.id)}),
@@ -122,7 +133,7 @@ pub(crate) async fn run(
     prove(
         changed.html.contains("Course updated.")
             && training
-                .courses(manager, COMPANY)
+                .courses(db, manager, COMPANY)
                 .await
                 .map_err(|_| Error::Internal)?
                 .iter()
@@ -131,6 +142,7 @@ pub(crate) async fn run(
         "course deactivation follows Bilimbi's one-click workflow",
     )?;
     send(
+        db,
         &mut *courses,
         manager,
         json!({"type":"set_active","value":format!("{}:false",course.id)}),
@@ -138,7 +150,7 @@ pub(crate) async fn run(
     .await?;
     prove(
         training
-            .courses(manager, COMPANY)
+            .courses(db, manager, COMPANY)
             .await
             .map_err(|_| Error::Internal)?
             .iter()
@@ -147,6 +159,7 @@ pub(crate) async fn run(
         "repeated intent retains its requested status",
     )?;
     send(
+        db,
         &mut *courses,
         manager,
         json!({"type":"set_active","value":format!("{}:true",course.id)}),
@@ -154,6 +167,7 @@ pub(crate) async fn run(
     .await?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -161,13 +175,14 @@ pub(crate) async fn run(
         )
         .await?;
     let refused = send(
+        db,
         &mut *courses,
         manager,
         json!({"type":"create_course","course[code]":"revoked","course[name]":"Revoked"}),
     )
     .await?;
     let not_written = training
-        .courses(manager, COMPANY)
+        .courses(db, manager, COMPANY)
         .await
         .map_err(|_| Error::Internal)?
         .iter()
@@ -180,6 +195,7 @@ pub(crate) async fn run(
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -191,6 +207,7 @@ pub(crate) async fn run(
     for n in 0..28 {
         training
             .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -202,18 +219,18 @@ pub(crate) async fn run(
             .await
             .map_err(|_| Error::Internal)?;
     }
-    let second = send(&mut *courses, manager, json!({"type":"page","page":"2"})).await?;
+    let second = send(
+        db,
+        &mut *courses,
+        manager,
+        json!({"type":"page","page":"2"}),
+    )
+    .await?;
     prove(
         second.query.get("page").map(String::as_str) == Some("2"),
         "course pagination round-trips in the URL",
     )?;
-    let readonly = pages
-        .0
-        .render(PageRequest {
-            scope: Some(viewer),
-            ..request("courses")
-        })
-        .await?;
+    let readonly = pages.0.render(request!("courses", viewer, &query)).await?;
     prove(
         readonly.html.contains("Read-only.")
             && !readonly.html.contains("data-event=\"open_course\""),
@@ -221,6 +238,7 @@ pub(crate) async fn run(
     )?;
     let event = training
         .create_event(
+            db,
             manager,
             COMPANY,
             &NewEvent {
@@ -232,7 +250,7 @@ pub(crate) async fn run(
         .await
         .map_err(|_| Error::Internal)?;
     let zone = training
-        .company_zone(manager, COMPANY)
+        .company_zone(db, manager, COMPANY)
         .await
         .map_err(|_| Error::Internal)?;
     let month = jiff::Timestamp::now()
@@ -241,6 +259,7 @@ pub(crate) async fn run(
         .first_of_month();
     training
         .create_session(
+            db,
             manager,
             COMPANY,
             &NewSession {
@@ -266,14 +285,12 @@ pub(crate) async fn run(
     ]);
     let mut sessions = pages
         .0
-        .mount(PageRequest {
-            query: &calendar_query,
-            ..request("sessions")
-        })
+        .mount(request!("sessions", manager, &calendar_query))
         .await?
         .ok_or(Error::Internal)?;
     let calendar = sessions
         .update(LiveRequest {
+            db,
             scope: manager,
             credential: "walkthrough",
             input: LiveInput::Refresh,
@@ -288,8 +305,8 @@ pub(crate) async fn run(
             && calendar.query.get("date") == Some(&month.to_string()),
         "calendar month and mode survive canonical URL state",
     )?;
-    send(&mut *sessions, manager, json!({"type":"open_session"})).await?;
-    let excessive=send(&mut *sessions,manager,json!({"type":"create_session","entry[event_id]":event.id.to_string(),"entry[name]":"Too many","entry[capacity]":"9","entry[time_zone]":"UTC","entry[starts_local]":format!("{month}T10:00"),"entry[ends_local]":format!("{month}T11:00")})).await?;
+    send(db, &mut *sessions, manager, json!({"type":"open_session"})).await?;
+    let excessive=send(db, &mut *sessions, manager, json!({"type":"create_session","entry[event_id]":event.id.to_string(),"entry[name]":"Too many","entry[capacity]":"9","entry[time_zone]":"UTC","entry[starts_local]":format!("{month}T10:00"),"entry[ends_local]":format!("{month}T11:00")})).await?;
     prove(
         excessive
             .html
@@ -310,12 +327,14 @@ async fn standalone(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -325,9 +344,9 @@ async fn standalone(url: &str) -> Result<()> {
     }
     services
         .get::<Grants>("base/authz.grants")?
-        .reconcile()
+        .reconcile(db)
         .await?;
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
@@ -338,8 +357,8 @@ async fn standalone(url: &str) -> Result<()> {
     let viewer = auth
         .authenticate(&**client, TENANT, VIEWER, "walkthrough".into())
         .await?;
-    crate::training::run(&services, &client, &admin, &manager, &viewer).await?;
-    run(&services, &admin, &manager, &viewer).await
+    crate::training::run(db, &services, &client, &admin, &manager, &viewer).await?;
+    run(db, &services, &admin, &manager, &viewer).await
 }
 
 walkthrough_step!(
@@ -347,8 +366,14 @@ walkthrough_step!(
     after = ["training_evaluation"],
     |ctx| async move {
         // PT6: catalog page events and browser records, after other slices' grant proofs.
-        crate::training_catalog_pages::run(&ctx.services, &ctx.admin, &ctx.manager, &ctx.viewer)
-            .await?;
+        crate::training_catalog_pages::run(
+            &mut ctx.db,
+            &ctx.services,
+            &ctx.admin,
+            &ctx.manager,
+            &ctx.viewer,
+        )
+        .await?;
         Ok(())
     }
 );

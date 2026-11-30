@@ -393,7 +393,6 @@ pub struct NewSession {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Training {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
@@ -404,8 +403,8 @@ impl Training {
     /// Whether the actor currently holds the capability for a live company
     /// with a current workforce read (Bilimbi `allowed?/3`), for deciding
     /// which controls a page renders; every operation authorizes again.
-    pub async fn allowed(&self, scope: &Scope, company_id: i64, capability: &str) -> bool {
-        match self.db.get().await {
+    pub async fn allowed(&self, db: &Db, scope: &Scope, company_id: i64, capability: &str) -> bool {
+        match db.get().await {
             Ok(client) => self
                 .authorize(&**client, scope, company_id, capability)
                 .await
@@ -415,8 +414,8 @@ impl Training {
     }
 
     /// The company's courses, active or not, by name (`people.training.courses.view`).
-    pub async fn courses(&self, scope: &Scope, company_id: i64) -> Result<Vec<Course>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn courses(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Course>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, COURSES_VIEW)
             .await?;
         catalog::courses(&**client, scope.tenant(), company_id).await
@@ -426,18 +425,19 @@ impl Training {
     /// code, a malformed code or an overlong text is `Invalid`.
     pub async fn create_course(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewCourse,
     ) -> Result<Course> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, COURSES_MANAGE)
             .await?;
         let valid = catalog::validate_course(new)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.create_course"),
             )
             .await?;
@@ -457,12 +457,13 @@ impl Training {
     /// stops new events.
     pub async fn update_course(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         course_id: i64,
         update: &CourseUpdate,
     ) -> Result<Course> {
-        self.update_course_inner(scope, company_id, course_id, update, None)
+        self.update_course_inner(db, scope, company_id, course_id, update, None)
             .await
     }
 
@@ -470,31 +471,33 @@ impl Training {
     /// company and course locks make the comparison atomic with the update.
     pub async fn update_course_versioned(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         course_id: i64,
         update: &CourseUpdate,
         expected: &str,
     ) -> Result<Course> {
-        self.update_course_inner(scope, company_id, course_id, update, Some(expected))
+        self.update_course_inner(db, scope, company_id, course_id, update, Some(expected))
             .await
     }
 
     async fn update_course_inner(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         course_id: i64,
         update: &CourseUpdate,
         expected: Option<&str>,
     ) -> Result<Course> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, COURSES_MANAGE)
             .await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.update_course"),
             )
             .await?;
@@ -518,12 +521,14 @@ impl Training {
     /// Reactivate actions, through [`Training::update_course`].
     pub async fn set_course_active(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         course_id: i64,
         active: bool,
     ) -> Result<Course> {
         self.update_course(
+            db,
             scope,
             company_id,
             course_id,
@@ -537,8 +542,8 @@ impl Training {
 
     /// The company's events with their course names, by event name
     /// (`people.training.sessions.view`).
-    pub async fn events(&self, scope: &Scope, company_id: i64) -> Result<Vec<Event>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn events(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Event>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_VIEW)
             .await?;
         catalog::events(&**client, scope.tenant(), company_id).await
@@ -547,8 +552,13 @@ impl Training {
     /// The active courses an event may deliver, as choices
     /// (`people.training.sessions.manage`): a session manager picks a course
     /// without course-management permission.
-    pub async fn event_courses(&self, scope: &Scope, company_id: i64) -> Result<Vec<CourseOption>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn event_courses(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<CourseOption>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_MANAGE)
             .await?;
         catalog::active_courses(&**client, scope.tenant(), company_id).await
@@ -559,18 +569,19 @@ impl Training {
     /// `CourseUnavailable`, a non-positive or too large capacity `Invalid`.
     pub async fn create_event(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewEvent,
     ) -> Result<Event> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_MANAGE)
             .await?;
         let valid = catalog::validate_event(new)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.create_event"),
             )
             .await?;
@@ -593,18 +604,19 @@ impl Training {
     /// locked; PostgreSQL's trigger guards the same bound.
     pub async fn create_session(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewSession,
     ) -> Result<Session> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_MANAGE)
             .await?;
         let valid = catalog::validate_session(new)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.create_session"),
             )
             .await?;
@@ -626,12 +638,13 @@ impl Training {
     /// reaches it.
     pub async fn calendar(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<Session>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_VIEW)
             .await?;
         if until <= from
@@ -647,8 +660,8 @@ impl Training {
     /// Core Company manages it, `UTC` when unset or no longer convertible
     /// (`people.training.sessions.view`): the zone a calendar bounds its days
     /// in and a session form starts with.
-    pub async fn company_zone(&self, scope: &Scope, company_id: i64) -> Result<String> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn company_zone(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<String> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_VIEW)
             .await?;
         self.zone(&**client, scope, company_id).await
@@ -661,12 +674,13 @@ impl Training {
     /// blanks a month. Returns the zone beside the bounds.
     pub async fn company_day_bounds(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
         until: Date,
     ) -> Result<(Timestamp, Timestamp, String)> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_VIEW)
             .await?;
         let zone = self.zone(&**client, scope, company_id).await?;

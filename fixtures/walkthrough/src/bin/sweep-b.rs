@@ -1,7 +1,7 @@
 //! PV2: run after the default, payroll and payroll_calculation walkthroughs.
 //! Real page commands, operator jobs and optional Finance event delivery.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::{
     contributions::{Route, ROUTES},
     Catalog, Services,
@@ -25,12 +25,14 @@ fn prove(label: &str, condition: bool) -> Result<()> {
 }
 
 async fn update(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
+            db,
             scope,
             credential: "PV2 disposable proof",
             input: LiveInput::Event(&event),
@@ -45,17 +47,20 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let catalog = Catalog::discover(&modules)?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     prove(
         "only an installed disposable walkthrough is used",
         client
@@ -74,6 +79,7 @@ async fn main() -> Result<()> {
         if key.starts_with("people.") {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -112,6 +118,7 @@ async fn main() -> Result<()> {
         let mut page = pages
             .0
             .mount(PageRequest {
+                db,
                 operation: route.operation,
                 scope: Some(&manager),
                 path: &path,
@@ -123,6 +130,7 @@ async fn main() -> Result<()> {
             .ok_or(Error::Internal)?;
         let html = page
             .update(LiveRequest {
+                db,
                 scope: &manager,
                 credential: "PV2",
                 input: LiveInput::Refresh,
@@ -157,12 +165,13 @@ async fn main() -> Result<()> {
                 .await?
                 .get(0);
             update(
+                db,
                 &mut *page,
                 &manager,
                 json!({"type":event,"from_year":year.to_string()}),
             )
             .await?;
-            let html = update(&mut *page, &manager, json!({"type":confirm})).await?;
+            let html = update(db, &mut *page, &manager, json!({"type":confirm})).await?;
             prove(
                 &format!("{worker} page reports queued"),
                 html.contains("queued"),
@@ -188,13 +197,19 @@ async fn main() -> Result<()> {
         ("company_id".into(), "1".into()),
         ("id".into(), batch.to_string()),
     ]);
-    let download = || DownloadRequest {
-        operation: "handoff_export",
-        scope: &manager,
-        path: &path,
-        query: &query,
+    let download = async |db: &mut bilibi_database::Db| {
+        files
+            .0
+            .serve(DownloadRequest {
+                db,
+                operation: "handoff_export",
+                scope: &manager,
+                path: &path,
+                query: &query,
+            })
+            .await
     };
-    let csv = files.0.serve(download()).await?;
+    let csv = download(db).await?;
     prove(
         "CSV transport uses private attachment headers",
         csv.headers()
@@ -206,15 +221,17 @@ async fn main() -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_people_claims::REIMBURSE,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let refused = files.0.serve(download()).await;
+    let refused = download(db).await;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             bilibi_people_claims::REIMBURSE,
@@ -232,6 +249,7 @@ async fn main() -> Result<()> {
     if finance {
         grants
             .set_system(
+                db,
                 &admin,
                 "domain-events",
                 "events.delivery.deliver",
@@ -245,6 +263,7 @@ async fn main() -> Result<()> {
         services
             .get::<bilibi_base::events::Events>(bilibi_base::events::SERVICE)?
             .replay(
+                db,
                 &admin,
                 "finance/payroll.people",
                 bilibi_base::events::ReplayFrom::Event(1),
@@ -255,6 +274,7 @@ async fn main() -> Result<()> {
     drop(client);
     let executor = Executor::from_services(
         &services,
+        &pool,
         Config {
             concurrency: 2,
             poll_interval: Duration::from_millis(100),

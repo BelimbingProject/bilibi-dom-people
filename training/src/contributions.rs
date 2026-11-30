@@ -4,7 +4,7 @@
 //! evaluation.rs contributes its six capabilities, the answer verb and six settings.
 use crate::{Training, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use std::sync::Arc;
 
@@ -87,7 +87,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Training {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,

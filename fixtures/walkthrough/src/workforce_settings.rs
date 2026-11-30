@@ -1,6 +1,7 @@
 //! PW2 running-system proofs through Workforce, Base Ports and live page events.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_workforce::{
     EmploymentChange, NewEmployment, Workforce, DIRECTORY_PORT, EMPLOYMENT_VIEW, SETTINGS_MANAGE,
@@ -26,12 +27,14 @@ fn saved<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<T
     })
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     payload: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "PW2 fixture",
             input: LiveInput::Event(&payload),
@@ -44,23 +47,25 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if action == "setup" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
         .authenticate(&**c, 1, 4, "PW2 fixture".into())
         .await?;
@@ -75,6 +80,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "revoke" | "restore" => {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     SETTINGS_MANAGE,
@@ -92,7 +98,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
             saved(
                 services
                     .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-                    .archive_company(&admin, 4, Some("PW2 mounted-page proof"))
+                    .archive_company(db, &admin, 4, Some("PW2 mounted-page proof"))
                     .await,
             )?;
             println!("PW2 archived company 4 through Core");
@@ -109,6 +115,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -121,6 +128,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let first = saved(
         workforce
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(1, 1, "PW2-001", "fixture_type", "active"),
@@ -135,6 +143,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         let person = saved(
             people
                 .create(
+                    db,
                     &admin,
                     &bilibi_person::PersonInput {
                         name: format!("PW2 employee {n}"),
@@ -147,6 +156,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         )?;
         let affiliation = affiliations
             .create(
+                db,
                 &admin,
                 &bilibi_affiliation::AffiliationInput {
                     person_id: person.id,
@@ -165,6 +175,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let second = saved(
         workforce
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment {
@@ -183,6 +194,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         workforce
             .create_employment(
+                db,
                 &admin,
                 2,
                 &NewEmployment::new(2, 2, "PW2-OTHER", "fixture_type", "active"),
@@ -192,7 +204,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
     let company = ports
         .call_json(
-            &c,
+            &**c,
             &manager,
             DIRECTORY_PORT,
             json!({"read":"company","company_id":1}),
@@ -206,7 +218,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let start = json!({"read":"employees","company_id":1,"page_size":1,"cursor":null});
     let page = ports
-        .call_json(&c, &manager, DIRECTORY_PORT, start.clone())
+        .call_json(&**c, &manager, DIRECTORY_PORT, start.clone())
         .await
         .map_err(|_| Error::Internal)?;
     prove(
@@ -219,6 +231,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let third = saved(
         workforce
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(
@@ -234,6 +247,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         workforce
             .update_employment(
+                db,
                 &admin,
                 1,
                 first.id,
@@ -246,7 +260,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let next = ports
         .call_json(
-            &c,
+            &**c,
             &manager,
             DIRECTORY_PORT,
             json!({"read":"employees","company_id":1,"page_size":1,"cursor":cursor}),
@@ -263,10 +277,10 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     // Change a Core contact on the caller's audited transaction, then roll it
     // back. The port must see the pending owner write without another rental.
     let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
-    let mut contact_client = db.get().await?;
+    let contact_client = db.get_mut().await?;
     let mut contact_tx = mutations
         .begin(
-            &mut contact_client,
+            contact_client,
             admin.mutation_context("people.workforce.directory_visibility_proof"),
         )
         .await?;
@@ -305,6 +319,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     contact_tx.rollback().await?;
     grants
         .set_direct(
+            db,
             &admin,
             2,
             bilibi_affiliation::contributions::LIST,
@@ -313,7 +328,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         .await?;
     let hidden = ports
         .call_json(
-            &c,
+            &**c,
             &viewer,
             DIRECTORY_PORT,
             json!({"read":"employees","company_id":1}),
@@ -336,7 +351,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         prove(
             matches!(
-                ports.call_json(&c, &manager, DIRECTORY_PORT, bad).await,
+                ports.call_json(&**c, &manager, DIRECTORY_PORT, bad).await,
                 Err(PortError::Refused(Error::Invalid))
             ),
             "malformed requests and mismatched scans refuse",
@@ -345,7 +360,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     prove(
         ports
             .call_json(
-                &c,
+                &**c,
                 &manager,
                 DIRECTORY_PORT,
                 json!({"read":"company","company_id":100}),
@@ -356,13 +371,13 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         workforce
-            .put_working_statuses(&admin, 1, &["active".into()])
+            .put_working_statuses(db, &admin, 1, &["active".into()])
             .await,
     )?;
     prove(
         ports
             .call_json(
-                &c,
+                &**c,
                 &manager,
                 DIRECTORY_PORT,
                 json!({"read":"employees","company_id":1,"page_size":1,"cursor":cursor}),
@@ -373,7 +388,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         workforce
-            .put_working_statuses(&admin, 1, &["probation".into(), "active".into()])
+            .put_working_statuses(db, &admin, 1, &["probation".into(), "active".into()])
             .await,
     )?;
     let org = services
@@ -381,6 +396,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     for code in ["pw2-position-one", "pw2-position-two"] {
         saved(
             org.create_position(
+                db,
                 &admin,
                 1,
                 &bilibi_people_organisation::NewPosition::new(code),
@@ -390,14 +406,14 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     }
     let positions = ports
         .call_json(
-            &c,
+            &**c,
             &manager,
             DIRECTORY_PORT,
             json!({"read":"positions","company_id":1,"as_of":"2026-10-24","page_size":1}),
         )
         .await
         .map_err(|_| Error::Internal)?;
-    let continued = ports.call_json(&c, &manager, DIRECTORY_PORT, json!({"read":"positions","company_id":1,"as_of":"2026-10-24","page_size":1,"cursor":positions["next_cursor"]})).await.map_err(|_| Error::Internal)?;
+    let continued = ports.call_json(&**c, &manager, DIRECTORY_PORT, json!({"read":"positions","company_id":1,"as_of":"2026-10-24","page_size":1,"cursor":positions["next_cursor"]})).await.map_err(|_| Error::Internal)?;
     prove(
         positions["positions"]
             .as_array()
@@ -415,6 +431,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let mut state = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "settings",
             scope: Some(&manager),
             path: &empty,
@@ -424,12 +441,13 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         })
         .await?
         .ok_or(Error::Internal)?;
-    let body = event(&mut *state, &manager, json!({"type":"save_statuses"})).await?;
+    let body = event(db, &mut *state, &manager, json!({"type":"save_statuses"})).await?;
     prove(
         body.html.contains("Choose at least one employee status."),
         "empty selection is a recoverable refusal",
     )?;
     let body = event(
+        db,
         &mut *state,
         &manager,
         json!({"type":"save_statuses","company_id":"2","statuses[active]":"true"}),
@@ -443,6 +461,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "status save and counts table retain server-owned company selection",
     )?;
     let body = event(
+        db,
         &mut *state,
         &manager,
         json!({"type":"counts_grid","op":"zoom_preset","preset":"compact"}),
@@ -454,6 +473,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             SETTINGS_MANAGE,
@@ -461,6 +481,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     let body = event(
+        db,
         &mut *state,
         &manager,
         json!({"type":"save_statuses","statuses[terminated]":"true"}),
@@ -474,6 +495,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             SETTINGS_MANAGE,
@@ -484,11 +506,12 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         .await?;
     saved(
         workforce
-            .put_working_statuses(&admin, 1, &["probation".into(), "active".into()])
+            .put_working_statuses(db, &admin, 1, &["probation".into(), "active".into()])
             .await,
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             2,
             SETTINGS_MANAGE,
@@ -499,6 +522,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -511,6 +535,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let body = pages
         .0
         .render(PageRequest {
+            db,
             operation: "settings",
             scope: Some(&viewer),
             path: &empty,
@@ -525,6 +550,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "employment counts require their own read grant",
     )?;
     event(
+        db,
         &mut *state,
         &manager,
         json!({"type":"select_company","company_id":"3"}),
@@ -533,10 +559,11 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-            .archive_company(&admin, 3, Some("PW2 archive refusal proof"))
+            .archive_company(db, &admin, 3, Some("PW2 archive refusal proof"))
             .await,
     )?;
     let archived = event(
+        db,
         &mut *state,
         &manager,
         json!({"type":"save_statuses","statuses[active]":"true"}),
@@ -553,7 +580,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         matches!(
             ports
                 .call_json(
-                    &c,
+                    &**c,
                     &manager,
                     DIRECTORY_PORT,
                     json!({"read":"company","company_id":3})
@@ -569,11 +596,13 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     for _ in 0..40 {
         let pages = pages.clone();
         let scope = manager.clone();
+        let mut work = pool.open();
         loads.spawn(async move {
             let empty = HashMap::new();
             pages
                 .0
                 .render(PageRequest {
+                    db: &mut work,
                     operation: "settings",
                     scope: Some(&scope),
                     path: &empty,

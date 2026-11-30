@@ -2,7 +2,7 @@
 use super::{dates, quantity, render, row, type_name, unit, Core, Flash, Table};
 use crate::{LeaveType, PendingRequest, REQUESTS_APPROVE};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -44,13 +44,12 @@ impl Approvals {
             workspace: false,
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        let client = self.core.db.get().await?;
+    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
+        let client = db.get().await?;
         self.companies =
             authorization::company_choices(&**client, scope, REQUESTS_APPROVE, self.company_id)
                 .await
                 .unwrap_or_default();
-        drop(client);
         if self.company_id.is_none() {
             self.company_id = scope
                 .current_company()
@@ -63,7 +62,7 @@ impl Approvals {
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
         {
-            match self.core.leave.pending_requests(scope, company).await {
+            match self.core.leave.pending_requests(db, scope, company).await {
                 Ok(rows) => self.requests = rows,
                 Err(crate::LeaveError::Failed(e)) => return Err(e),
                 Err(_) => self
@@ -73,7 +72,7 @@ impl Approvals {
             self.types = self
                 .core
                 .leave
-                .list_types(scope, company)
+                .list_types(db, scope, company)
                 .await
                 .unwrap_or_default();
         }
@@ -166,7 +165,7 @@ impl LiveState<Scope, Error> for Approvals {
                 }
                 LiveInput::Refresh => {}
             }
-            self.load(req.scope, true).await?;
+            self.load(req.db, req.scope, true).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self

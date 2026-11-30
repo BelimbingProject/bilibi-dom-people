@@ -57,16 +57,16 @@ impl MySkills {
             )?,
         })
     }
-    pub(super) async fn load(&mut self, scope: &Scope) -> Result<()> {
-        self.company.load(&self.core, scope, SELF_VIEW).await?;
+    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+        self.company.load(db, &self.core, scope, SELF_VIEW).await?;
         self.standing = None;
         self.inbox.clear();
         if let Some(c) = &self.company.selected {
-            if let Ok(s) = self.core.skills.standing(scope, c.id).await {
+            if let Ok(s) = self.core.skills.standing(db, scope, c.id).await {
                 self.inbox = self
                     .core
                     .skills
-                    .reminder_inbox(scope, c.id, 100)
+                    .reminder_inbox(db, scope, c.id, 100)
                     .await
                     .unwrap_or_default();
                 self.standing = Some(s);
@@ -245,7 +245,7 @@ impl LiveState<Scope, Error> for MySkills {
                 },
                 LiveInput::Refresh => (),
             }
-            self.load(r.scope).await?;
+            self.load(r.db, r.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.company.query(),

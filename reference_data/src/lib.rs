@@ -105,19 +105,24 @@ impl NewCalendarException {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct ReferenceData {
-    db: Db,
     mutations: Arc<MutationBoundary>,
 }
 
 impl ReferenceData {
-    pub(crate) fn new(db: Db, mutations: Arc<MutationBoundary>) -> Self {
-        Self { db, mutations }
+    pub(crate) fn new(mutations: Arc<MutationBoundary>) -> Self {
+        Self { mutations }
     }
 
     /// The company's entries of one kind, ordered by label, active or not
     /// (Bilimbi `list_entries/2` narrowed to a kind); a blank kind lists none.
-    pub async fn list(&self, scope: &Scope, company_id: i64, kind: &str) -> Result<Vec<Entry>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        kind: &str,
+    ) -> Result<Vec<Entry>> {
+        let client = db.get().await.map_err(Error::from)?;
         Self::list_on(&**client, scope, company_id, kind).await
     }
 
@@ -133,15 +138,25 @@ impl ReferenceData {
     }
 
     /// Every entry of the company, ordered by kind and label.
-    pub async fn list_entries(&self, scope: &Scope, company_id: i64) -> Result<Vec<Entry>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_entries(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Entry>> {
+        let client = db.get().await.map_err(Error::from)?;
         known_company(&**client, scope, company_id).await?;
         store::entries(&**client, scope.tenant(), company_id, None).await
     }
 
     /// Every alias of the company, ordered by entry and label.
-    pub async fn list_aliases(&self, scope: &Scope, company_id: i64) -> Result<Vec<Alias>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_aliases(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Alias>> {
+        let client = db.get().await.map_err(Error::from)?;
         known_company(&**client, scope, company_id).await?;
         store::aliases(&**client, scope.tenant(), company_id).await
     }
@@ -150,12 +165,23 @@ impl ReferenceData {
     /// dates; capability-free company configuration.
     pub async fn list_calendar_exceptions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<CalendarException>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        known_company(&**client, scope, company_id).await?;
-        store::exceptions(&**client, scope.tenant(), company_id).await
+        let client = db.get().await.map_err(Error::from)?;
+        self.list_calendar_exceptions_on(&**client, scope, company_id)
+            .await
+    }
+
+    pub async fn list_calendar_exceptions_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<CalendarException>> {
+        known_company(client, scope, company_id).await?;
+        store::exceptions(client, scope.tenant(), company_id).await
     }
 
     /// Adds an entry (`people.references.manage`): `Invalid` field errors for
@@ -163,17 +189,18 @@ impl ReferenceData {
     /// by the company's kind.
     pub async fn create_entry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewEntry,
     ) -> Result<Entry> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let valid = store::validate_entry(new)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.reference_data.create_entry"),
             )
             .await?;
@@ -190,18 +217,19 @@ impl ReferenceData {
     /// that kind in the company is `has already been taken`.
     pub async fn add_alias(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         entry_id: i64,
         label: &str,
     ) -> Result<Alias> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let label = store::validate_alias(label)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.reference_data.add_alias"),
             )
             .await?;
@@ -217,17 +245,18 @@ impl ReferenceData {
     /// has.
     pub async fn create_calendar_exception(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewCalendarException,
     ) -> Result<CalendarException> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         let valid = store::validate_exception(new)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.reference_data.create_calendar_exception"),
             )
             .await?;

@@ -68,7 +68,7 @@ use bilibi_person::PersonKind;
 use bilibi_ports::Ports;
 use bilibi_principal_directory::PrincipalDirectory;
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::{Authentication, ReadClient, Scope};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -361,7 +361,6 @@ pub struct CompanySummary {
 /// Directory reads require the caller's connection. A write passes `tx.sql()`
 /// so desk proofs cannot wait on company locks held by that same write.
 pub struct Workforce {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     affiliations: Arc<AffiliationService>,
@@ -396,18 +395,19 @@ impl Workforce {
     /// stored in their canonical order.
     pub async fn put_working_statuses(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         statuses: &[String],
     ) -> Result<Vec<String>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, SETTINGS_MANAGE).await?;
         let company = live_company(&**client, scope, company_id).await?;
         let statuses = normalize_statuses(statuses)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.workforce.put_working_statuses"),
             )
             .await?;
@@ -758,17 +758,18 @@ impl Workforce {
     /// company and a department that is not the company's.
     pub async fn create_employment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewEmployment,
     ) -> Result<Employment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, EMPLOYMENT_MANAGE).await?;
         let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.workforce.create_employment"),
             )
             .await?;
@@ -839,12 +840,13 @@ impl Workforce {
     /// reporting cycle").
     pub async fn update_employment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         change: &EmploymentChange,
     ) -> Result<Employment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, EMPLOYMENT_MANAGE).await?;
         if employee_id <= 0 {
             return Err(WorkforceError::NotFound);
@@ -852,7 +854,7 @@ impl Workforce {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.workforce.update_employment"),
             )
             .await?;
@@ -917,7 +919,7 @@ impl Workforce {
 
     async fn working_statuses_of(
         &self,
-        client: &(impl GenericClient + Sync),
+        client: &dyn ReadClient,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<String>> {

@@ -6,7 +6,7 @@ use crate::{
     ReassessmentRequest, ReassessmentView, Result, Skills, SkillsError, Write, ASSESSMENTS_SUBMIT,
     REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
 };
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use tokio_postgres::{GenericClient, Row};
@@ -46,16 +46,17 @@ impl Skills {
     /// within assessment reach, and a requester other than that employee.
     pub async fn request_reassessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         employee: i64,
         skill: i64,
         reason: &str,
     ) -> Result<ReassessmentRequest> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 REASSESSMENTS_SUBMIT,
@@ -119,10 +120,11 @@ impl Skills {
     /// requesters see only their own, even if their supervisor reach changes.
     pub async fn pending_reassessments(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<ReassessmentView>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::authorize_any(
             &**client,
             scope,
@@ -168,11 +170,12 @@ impl Skills {
     /// A pending request's requester or a performer may cancel it.
     pub async fn cancel_reassessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<ReassessmentRequest> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let cap = if authorization::allowed(&**client, scope, company, REASSESSMENTS_EXECUTE).await
         {
             REASSESSMENTS_EXECUTE
@@ -180,7 +183,7 @@ impl Skills {
             REASSESSMENTS_SUBMIT
         };
         let mut w = self
-            .begin(&mut client, scope, company, cap, "cancel_reassessment")
+            .begin(client, scope, company, cap, "cancel_reassessment")
             .await?;
         let old = get(w.sql(), w.tenant, company, id, true).await?;
         if old.status != "pending" {
@@ -201,15 +204,16 @@ impl Skills {
     /// the request; input values for those fields and supersession are ignored.
     pub async fn perform_reassessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &AssessmentInput,
     ) -> Result<PerformedReassessment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 REASSESSMENTS_EXECUTE,

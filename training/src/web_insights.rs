@@ -1,7 +1,7 @@
 //! Mirrors Bilimbi Training.Web.InsightsLive; aggregate privacy stays in the facade.
 use crate::{web_evaluation::*, *};
 use askama::Template;
-use bilibi_database::{Error, Result as DbResult};
+use bilibi_database::{Db, Error, Result as DbResult};
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::{
     contributions::{Access, Method, Route, ROUTES},
@@ -38,7 +38,9 @@ impl Page<Scope, Error> for Pages {
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
             let mut state = Insights::new(self.0.clone(), req.query)?;
-            state.load(req.scope.ok_or(Error::Unauthorized)?).await?;
+            state
+                .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
+                .await?;
             Ok(PageBody {
                 html: state.render()?,
                 live: true,
@@ -121,8 +123,8 @@ impl Insights {
     fn drilling(&self) -> bool {
         !self.value("course_id").is_empty()
     }
-    async fn load(&mut self, scope: &Scope) -> DbResult<()> {
-        let client = self.training.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope) -> DbResult<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(
             &**client,
             scope,
@@ -152,7 +154,10 @@ impl Insights {
         self.list
             .filters
             .insert("company_id".into(), company.to_string());
-        self.can_drill = self.training.allowed(scope, company, RECORDS_VIEW).await;
+        self.can_drill = self
+            .training
+            .allowed(db, scope, company, RECORDS_VIEW)
+            .await;
         self.clock = Some(
             bilibi_datetime::DisplayPolicy::new(self.training.settings.clone())
                 .display(
@@ -163,9 +168,12 @@ impl Insights {
                 )
                 .await?,
         );
-        drop(client);
         if !self.can_drill {
-            match self.training.learning_insight_periods(scope, company).await {
+            match self
+                .training
+                .learning_insight_periods(db, scope, company)
+                .await
+            {
                 Ok(p) => self.periods = p,
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -182,7 +190,7 @@ impl Insights {
             let course = params::positive_id(Some(self.value("course_id"))).unwrap_or(0);
             match self
                 .training
-                .learning_insight_drill(scope, company, course, &query)
+                .learning_insight_drill(db, scope, company, course, &query)
                 .await
             {
                 Ok(page) => {
@@ -199,7 +207,7 @@ impl Insights {
         } else {
             match self
                 .training
-                .learning_insights(scope, company, &query)
+                .learning_insights(db, scope, company, &query)
                 .await
             {
                 Ok(page) => {
@@ -414,7 +422,7 @@ impl LiveState<Scope, Error> for Insights {
                 }
                 LiveInput::Event(payload) => self.event(payload)?,
             }
-            self.load(req.scope).await?;
+            self.load(req.db, req.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),

@@ -21,12 +21,14 @@ fn saved<T>(value: bilibi_people_skills::Result<T>) -> Result<T> {
     })
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     page: &mut Box<dyn LiveState<Scope, Error>>,
     scope: &Scope,
     value: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&value),
@@ -35,6 +37,7 @@ async fn event(
         .html)
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     operation: &'static str,
@@ -45,6 +48,7 @@ async fn mount(
     let mut page = pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -55,6 +59,7 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
+        db,
         scope,
         credential: "walkthrough",
         input: LiveInput::Refresh,
@@ -70,15 +75,17 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(&url)?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, 1, 4, "pk6-proof".into())
@@ -94,6 +101,7 @@ async fn main() -> Result<()> {
     if mode == "revoke-policy" || mode == "revoke-actions" {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 if mode == "revoke-policy" {
@@ -120,6 +128,7 @@ async fn main() -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -132,6 +141,7 @@ async fn main() -> Result<()> {
     for cap in [ACTIONS_VIEW, ACTIONS_UPDATE] {
         grants
             .set_direct(
+                db,
                 &admin,
                 3,
                 cap,
@@ -143,7 +153,7 @@ async fn main() -> Result<()> {
     }
     for cap in [ACTIONS_MANAGE, ACTIONS_APPROVE, POLICY_MANAGE] {
         grants
-            .set_direct(&admin, 3, cap, Some(bilibi_authz::grants::Direct::Deny))
+            .set_direct(db, &admin, 3, cap, Some(bilibi_authz::grants::Direct::Deny))
             .await?;
     }
     if mode == "restore" {
@@ -151,14 +161,21 @@ async fn main() -> Result<()> {
     }
     let employee:i64=client.query_one("SELECT id FROM people_workforce_employments WHERE tenant_id=1 AND company_id=1 AND employee_number='E-002'",&[]).await?.get(0);
     let manager_employee:i64=client.query_one("SELECT id FROM people_workforce_employments WHERE tenant_id=1 AND company_id=1 AND employee_number='E-001'",&[]).await?.get(0);
-    let skill = saved(skills.list_skills(&admin, 1).await)?
+    let skill = saved(skills.list_skills(db, &admin, 1).await)?
         .into_iter()
         .find(|s| s.active)
         .ok_or(Error::Internal)?;
     if mode == "request" {
         saved(
             skills
-                .request_reassessment(&manager, 1, employee, skill.id, "PK6 browser reassessment")
+                .request_reassessment(
+                    db,
+                    &manager,
+                    1,
+                    employee,
+                    skill.id,
+                    "PK6 browser reassessment",
+                )
                 .await,
         )?;
         println!("PK6 browser reassessment requested");
@@ -167,7 +184,7 @@ async fn main() -> Result<()> {
     if mode == "archive-company-three" {
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-            .archive_company(&admin, 3, Some("PK6 archived-company browser proof"))
+            .archive_company(db, &admin, 3, Some("PK6 archived-company browser proof"))
             .await
             .map_err(|_| Error::Invalid)?;
         return Ok(());
@@ -175,6 +192,7 @@ async fn main() -> Result<()> {
     let kind = saved(
         skills
             .create_action_type(
+                db,
                 &admin,
                 1,
                 &NewActionType {
@@ -212,9 +230,10 @@ async fn main() -> Result<()> {
         plan: plan.clone(),
         request_key: "pk6-page-proof".into(),
     };
-    let action = saved(skills.propose_action(&manager, 1, &input).await)?;
-    let mut page = mount(&services, &manager, "actions").await?;
+    let action = saved(skills.propose_action(db, &manager, 1, &input).await)?;
+    let mut page = mount(db, &services, &manager, "actions").await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({
@@ -230,6 +249,7 @@ async fn main() -> Result<()> {
         "incomplete manual gaps show field errors before confirmation",
     )?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"approve_action","id":action.id.to_string()}),
@@ -239,21 +259,35 @@ async fn main() -> Result<()> {
         html.contains("skills-confirm"),
         "approval opens a confirmation",
     )?;
-    let html = event(&mut page, &manager, json!({"type":"confirm","id":"999999"})).await?;
+    let html = event(
+        db,
+        &mut page,
+        &manager,
+        json!({"type":"confirm","id":"999999"}),
+    )
+    .await?;
     check(
         html.contains("You cannot decide on work you did or that concerns you."),
         "self approval refuses without ending the live page",
     )?;
-    let mut page = mount(&services, &admin, "actions").await?;
+    let mut page = mount(db, &services, &admin, "actions").await?;
     event(
+        db,
         &mut page,
         &admin,
         json!({"type":"approve_action","id":action.id.to_string()}),
     )
     .await?;
-    event(&mut page, &admin, json!({"type":"confirm","id":"999999"})).await?;
-    let mut page = mount(&services, &staff, "actions").await?;
+    event(
+        db,
+        &mut page,
+        &admin,
+        json!({"type":"confirm","id":"999999"}),
+    )
+    .await?;
+    let mut page = mount(db, &services, &staff, "actions").await?;
     let html = event(
+        db,
         &mut page,
         &staff,
         json!({"type":"show_history","id":action.id.to_string()}),
@@ -264,19 +298,27 @@ async fn main() -> Result<()> {
         "owned history uses a FlexTable",
     )?;
     event(
+        db,
         &mut page,
         &staff,
         json!({"type":"start_action","id":action.id.to_string()}),
     )
     .await?;
-    event(&mut page, &staff, json!({"type":"confirm","id":"999999"})).await?;
+    event(
+        db,
+        &mut page,
+        &staff,
+        json!({"type":"confirm","id":"999999"}),
+    )
+    .await?;
     check(
-        saved(skills.owned_actions(&staff, 1, ActionGroup::Open).await)?
+        saved(skills.owned_actions(db, &staff, 1, ActionGroup::Open).await)?
             .iter()
             .any(|r| r.action.id == action.id && r.action.status == "in_progress"),
         "confirmation ignores a replacement target",
     )?;
     let html = event(
+        db,
         &mut page,
         &staff,
         json!({"type":"actions_grid", "op":"zoom_preset", "preset":"compact"}),
@@ -287,6 +329,7 @@ async fn main() -> Result<()> {
         "compact action rows keep progress forms out of the row",
     )?;
     let html = event(
+        db,
         &mut page,
         &staff,
         json!({"type":"show_progress", "id":action.id.to_string()}),
@@ -297,18 +340,20 @@ async fn main() -> Result<()> {
         "compact rows open the selected action's progress form",
     )?;
     event(
+        db,
         &mut page,
         &staff,
         json!({"type":"hold_action","id":action.id.to_string(),"reason":"Waiting for review"}),
     )
     .await?;
-    let html = event(&mut page, &staff, json!({"type":"dismiss_confirm"})).await?;
+    let html = event(db, &mut page, &staff, json!({"type":"dismiss_confirm"})).await?;
     check(
         !html.contains("id=\"skills-confirm\""),
         "Cancel removes the confirmation",
     )?;
-    let mut page = mount(&services, &manager, "policy").await?;
+    let mut page = mount(db, &services, &manager, "policy").await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"save_policy","policy[reassessment_due_days]":"bad"}),
@@ -318,9 +363,10 @@ async fn main() -> Result<()> {
         html.contains("Enter whole numbers within the shown limits."),
         "invalid policy stays on the live page",
     )?;
-    let before = saved(skills.policy(&admin, 1).await)?;
+    let before = saved(skills.policy(db, &admin, 1).await)?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -328,6 +374,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"save_policy","policy[reassessment_due_days]":"17"}),
@@ -338,11 +385,12 @@ async fn main() -> Result<()> {
         "revoked page grant refuses the next event",
     )?;
     check(
-        saved(skills.policy(&admin, 1).await)? == before,
+        saved(skills.policy(db, &admin, 1).await)? == before,
         "revoked event wrote nothing",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -353,14 +401,15 @@ async fn main() -> Result<()> {
         .await?;
     check(
         matches!(
-            skills.reminder_ledger(&staff, 1, 300).await,
+            skills.reminder_ledger(db, &staff, 1, 300).await,
             Err(SkillsError::Unauthorized)
         ),
         "delivery ledger requires reminder-send permission",
     )?;
-    let mut page = mount(&services, &manager, "policy").await?;
+    let mut page = mount(db, &services, &manager, "policy").await?;
     for _ in 0..2 {
         let html = event(
+            db,
             &mut page,
             &manager,
             json!({"type":"toggle_action_type", "id":kind.id.to_string(), "active":"false"}),
@@ -372,27 +421,29 @@ async fn main() -> Result<()> {
         )?;
     }
     check(
-        saved(skills.list_action_types(&admin, 1).await)?
+        saved(skills.list_action_types(db, &admin, 1).await)?
             .iter()
             .any(|t| t.id == kind.id && !t.active),
         "repeated deactivation preserves the requested inactive state",
     )?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"toggle_action_type", "id":kind.id.to_string(), "active":"true"}),
     )
     .await?;
     check(
-        event(&mut page, &manager, json!({"type":"run_reminders"}))
+        event(db, &mut page, &manager, json!({"type":"run_reminders"}))
             .await?
             .contains("skills-confirm"),
         "reminder queue waits for confirmation",
     )?;
-    event(&mut page, &manager, json!({"type":"dismiss_confirm"})).await?;
+    event(db, &mut page, &manager, json!({"type":"dismiss_confirm"})).await?;
     saved(
         skills
             .propose_action(
+                db,
                 &manager,
                 1,
                 &ActionInput {

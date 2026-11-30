@@ -3,7 +3,7 @@ use crate::{
     authorization, requests, workflow, writable, Claims, ClaimsError, FieldError, QueueClaim,
     Reimbursement, Request, Result, APPROVE, REIMBURSE,
 };
-use bilibi_database::{Change, Error};
+use bilibi_database::{Change, Db, Error};
 use bilibi_tenancy::Scope;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -43,22 +43,33 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
 impl Claims {
     pub async fn handoff_waiting(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<HandoffWaiting>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        self.handoff_waiting_on(&**client, scope, company_id).await
+    }
+
+    pub(super) async fn handoff_waiting_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<HandoffWaiting>> {
+        authorization::authorize(client, scope, company_id, APPROVE).await?;
         Ok(client.query("SELECT currency,count(*) AS count,sum(approved_amount) AS total FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND status='approved' AND handoff_batch_id IS NULL GROUP BY currency ORDER BY currency", &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(|r|HandoffWaiting{currency:r.get("currency"),request_count:r.get("count"),total_amount:r.get("total")}).collect())
     }
     /// Every approved, unbatched claim in exactly one currency. Company lock
     /// serializes hand-off, decisions and reimbursement, including empty queues.
     pub async fn create_handoff_batch(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         currency: &str,
     ) -> Result<HandoffBatch> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         let currency = currency.trim().to_ascii_uppercase();
         if !crate::currency_shaped(&currency) {
@@ -67,7 +78,7 @@ impl Claims {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.create_handoff_batch"),
             )
             .await?;
@@ -131,21 +142,32 @@ impl Claims {
     }
     pub async fn handoff_batches(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<HandoffBatch>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        self.handoff_batches_on(&**client, scope, company_id).await
+    }
+
+    pub(super) async fn handoff_batches_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<HandoffBatch>> {
+        authorization::authorize(client, scope, company_id, APPROVE).await?;
         Ok(client.query(&format!("SELECT {BATCH_COLUMNS} FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 500"), &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(read_batch).collect())
     }
     /// Re-read stored facts and current statuses; owner reauthorizes each export.
     pub async fn handoff_export(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         batch_id: i64,
     ) -> Result<HandoffExport> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         if client.query_opt("SELECT id FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?.is_none() {return Err(ClaimsError::NotFound);}
         let rows=client.query(&format!("SELECT {} FROM people_claim_submissions r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.handoff_batch_id=$3 ORDER BY r.id",requests::COLUMNS), &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?;
@@ -164,17 +186,18 @@ impl Claims {
     /// Preflight every claim before mutating any; one own claim refuses the batch.
     pub async fn reimburse_batch(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         batch_id: i64,
         input: &Reimbursement,
     ) -> Result<Vec<Request>> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.claims.reimburse_batch"),
             )
             .await?;

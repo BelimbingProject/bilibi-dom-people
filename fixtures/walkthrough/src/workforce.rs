@@ -7,18 +7,20 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_web::verify_composition(&db).await?;
-    let migrated = bilibi_database::migrate(&db, &modules).await?;
+    bilibi_web::verify_composition(db).await?;
+    let migrated = bilibi_database::migrate(db, &modules).await?;
     println!(
         "mounted Domain modules: {:?}; {} migration(s) applied",
         bilibi_domains::MODULES,
         migrated.applied.len()
     );
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     // What this program is made of, for Base Software's status and reviews.
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
@@ -32,19 +34,44 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // Reconciliation creates each tenant's contributed system roles, among
     // them Tenant Owner with the two Workforce employment capabilities.
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
     let users = services.get::<UserService>("core/user.accounts")?;
 
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = authentication
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
     let role = tenant_owner_role(&**client, &admin).await?;
-    grants.assign_role(&admin, MANAGER, role, true).await?;
+    grants.assign_role(db, &admin, MANAGER, role, true).await?;
+    let person = persons
+        .create(
+            db,
+            &admin,
+            &PersonInput {
+                name: "People proof administrator".into(),
+                kind: PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        &admin,
+        ADMIN,
+        person.id,
+        OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
+    let admin = authentication
+        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
     println!("manager@example.test holds Tenant Owner (role {role}) in tenant {TENANT}");
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
@@ -83,6 +110,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs their own affiliation at Company 001",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -103,6 +131,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs the same affiliation again",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -119,6 +148,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "viewer employs the contractor's affiliation at Company 002",
         workforce
             .create_employment(
+                db,
                 &viewer,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -135,6 +165,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs the contractor's Company 002 affiliation at Company 001",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -151,6 +182,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs with a blank number, the status 'fired' and an end before the start",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -172,6 +204,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // fixture's staff account, employed under the manager.
     let staff_person = persons
         .create(
+            db,
             &manager,
             &PersonInput {
                 name: "Sam Staff".into(),
@@ -191,6 +224,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     );
     let staff_affiliation = affiliations
         .create(
+            db,
             &manager,
             &AffiliationInput {
                 person_id: staff_person.id,
@@ -207,6 +241,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         staff_affiliation.id
     );
     match crate::give_staff_desk(
+        db,
         &users,
         &manager,
         STAFF,
@@ -227,6 +262,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs Sam Staff with the manager's number",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -243,6 +279,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs Sam Staff under an employment that does not exist",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -262,6 +299,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs Sam Staff on probation under themselves",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -283,6 +321,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // An agent Person is never an employee, even with an affiliation.
     let agent_affiliation = affiliations
         .create(
+            db,
             &manager,
             &AffiliationInput {
                 person_id: PersonId::new(AGENT_PERSON).map_err(|_| Error::Invalid)?,
@@ -298,6 +337,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager employs the AI Agent Person",
         workforce
             .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -314,13 +354,14 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // A company-management grant alone is not a desk. This proof explicitly
     // gives the manager the second workplace before its cross-company work.
     users
-        .set_desk(&admin, OTHER_COMPANY, MANAGER_PERSON, true)
+        .set_desk(db, &admin, OTHER_COMPANY, MANAGER_PERSON, true)
         .await?;
     // The contractor holds no People grant.
     show(
         "contractor employs their own affiliation at Company 002",
         workforce
             .create_employment(
+                db,
                 &contractor,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -337,6 +378,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         "manager, with an explicit desk, employs the contractor at Company 002",
         workforce
             .create_employment(
+                db,
                 &manager,
                 OTHER_COMPANY,
                 &NewEmployment {
@@ -469,23 +511,25 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager (Tenant Owner, without the settings capability) sets the working statuses",
         workforce
-            .put_working_statuses(&manager, COMPANY, &["active".into()])
+            .put_working_statuses(db, &manager, COMPANY, &["active".into()])
             .await,
     );
     show(
         "admin sets the working statuses to 'fired'",
         workforce
-            .put_working_statuses(&admin, COMPANY, &["fired".into()])
+            .put_working_statuses(db, &admin, COMPANY, &["fired".into()])
             .await,
     );
     show(
         "admin sets the working statuses to nothing",
-        workforce.put_working_statuses(&admin, COMPANY, &[]).await,
+        workforce
+            .put_working_statuses(db, &admin, COMPANY, &[])
+            .await,
     );
     show(
         "admin sets the working statuses to active only",
         workforce
-            .put_working_statuses(&admin, COMPANY, &["active".into()])
+            .put_working_statuses(db, &admin, COMPANY, &["active".into()])
             .await,
     );
     if let Some(read) = show(
@@ -509,7 +553,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "admin restores active and probation (given out of order)",
         workforce
-            .put_working_statuses(&admin, COMPANY, &["active".into(), "probation".into()])
+            .put_working_statuses(db, &admin, COMPANY, &["active".into(), "probation".into()])
             .await,
     );
     show(
@@ -596,7 +640,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     }
     drop(client);
     Ok(crate::Context {
-        db,
+        pool,
+        db: unit,
         services,
         admin,
         manager,

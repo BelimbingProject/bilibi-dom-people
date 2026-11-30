@@ -1,5 +1,6 @@
 //! Bilimbi Progression.explain: compare pinned competence and released reviews.
 use crate::{store, *};
+use bilibi_database::Db;
 use bilibi_people_performance::{PageOptions as ReviewPage, Review};
 use bilibi_tenancy::Scope;
 use jiff::Timestamp;
@@ -8,8 +9,8 @@ use std::collections::HashMap;
 impl Progression {
     /// Explains the signed-in working employee only. Each evidence owner keeps
     /// its own capability check; unavailable evidence never becomes success.
-    pub async fn explain(&self, scope: &Scope, company: i64) -> Result<Standing> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn explain(&self, db: &Db, scope: &Scope, company: i64) -> Result<Standing> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, SELF_VIEW).await?;
         let employee = self
             .workforce
@@ -40,7 +41,7 @@ impl Progression {
             return Err(ProgressionError::NoPublishedPolicy);
         }
         let scores = if policies.iter().any(|p| !p.rules.competence.is_empty()) {
-            let standing = self.skills.standing(scope, company).await?;
+            let standing = self.skills.standing(db, scope, company).await?;
             if standing.employee_id != employee.employee_id {
                 return Err(ProgressionError::EmployeeUnavailable);
             }
@@ -60,7 +61,7 @@ impl Progression {
                 {
                     entry.insert(
                         self.skills
-                            .get_profile(scope, company, rule.profile_id)
+                            .get_profile(db, scope, company, rule.profile_id)
                             .await?,
                     );
                 }
@@ -87,7 +88,7 @@ impl Progression {
             }
             if let Some(rule) = &policy.rules.performance {
                 let latest = self
-                    .latest_review(scope, company, employee.employee_id, rule)
+                    .latest_review(db, scope, company, employee.employee_id, rule)
                     .await?;
                 let status = match &latest {
                     Some(review) if rule.accepted_outcomes.contains(&review.outcome) => Status::Met,
@@ -138,6 +139,7 @@ impl Progression {
     }
     async fn latest_review(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company: i64,
         employee: i64,
@@ -149,6 +151,7 @@ impl Progression {
             let records = self
                 .performance
                 .my_records(
+                    db,
                     scope,
                     company,
                     ReviewPage {

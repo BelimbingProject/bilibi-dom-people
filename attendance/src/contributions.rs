@@ -6,7 +6,7 @@
 //! The menu leaves land with their pages (port plan rows PA3 to PA5).
 use crate::{Attendance, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::{json, Value};
@@ -82,7 +82,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 let attendance = Arc::new(Attendance {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
@@ -93,19 +92,16 @@ inventory::submit! {
         }, Service {
             id: crate::web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?,
             ))))),
         }, Service {
             id: crate::settings_web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::settings_web::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?,
             ))))),
         }, Service {
             id: crate::web::my::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::my::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(),
                 services.get(SERVICE)?,
             ))))),
         }],

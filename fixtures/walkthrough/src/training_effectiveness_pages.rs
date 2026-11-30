@@ -25,6 +25,7 @@ fn saved<T>(result: bilibi_people_training::Result<T>) -> Result<T> {
     })
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     page: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -32,6 +33,7 @@ async fn mount(
 ) -> Result<Mounted> {
     page.0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &HashMap::new(),
@@ -42,18 +44,29 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)
 }
-async fn event(state: &mut Mounted, scope: &Scope, value: Value) -> Result<LiveBody> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+    value: Value,
+) -> Result<LiveBody> {
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&value),
         })
         .await
 }
-async fn refresh(state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn refresh(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+) -> Result<LiveBody> {
     state
         .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Refresh,
@@ -74,14 +87,16 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if action == "setup" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -89,7 +104,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
             .set_enforced(false);
     }
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
@@ -103,7 +118,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let training = services.get::<Training>(SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     if action == "setup" {
-        setup(&services, &admin, &manager).await?;
+        setup(db, &services, &admin, &manager).await?;
     }
     let staff = auth
         .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
@@ -111,6 +126,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     if action == "deny-answer" || action == "allow-answer" {
         grants
             .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 EFFECTIVENESS_ANSWER,
@@ -126,6 +142,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     if action == "deny-policy" || action == "allow-policy" {
         grants
             .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 EVALUATION_POLICY_MANAGE,
@@ -149,6 +166,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 cap,
@@ -167,6 +185,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 cap,
@@ -184,6 +203,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 cap,
@@ -194,6 +214,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     for cap in [LEARNING_VIEW, REQUESTS_SUBMIT, EVALUATION_SUBMIT] {
         grants
             .set_direct(
+                db,
                 &admin,
                 STAFF,
                 cap,
@@ -214,21 +235,21 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let learning = services.get::<PageService<Scope, Error>>("people/training.learning_pages")?;
     let query = HashMap::from([("company_id".into(), COMPANY.to_string())]);
     let proposal_query = HashMap::from([("company_id".into(), "3".into())]);
-    let mut proposed = mount(&page, &manager, "effectiveness", &proposal_query).await?;
-    let body = refresh(&mut proposed, &manager).await?;
+    let mut proposed = mount(db, &page, &manager, "effectiveness", &proposal_query).await?;
+    let body = refresh(db, &mut proposed, &manager).await?;
     proof(
         body.html.contains("value=\"30, 90\"")
             && body.html.contains("nothing applies until you save"),
         "unsaved company displays proposed settings",
     )?;
     proof(
-        saved(training.evaluation_settings(&manager, 3).await)?
+        saved(training.evaluation_settings(db, &manager, 3).await)?
             .evaluation_days
             .is_none(),
         "displaying proposed values writes no company setting",
     )?;
-    let mut state = mount(&page, &manager, "effectiveness", &query).await?;
-    let body = refresh(&mut state, &manager).await?;
+    let mut state = mount(db, &page, &manager, "effectiveness", &query).await?;
+    let body = refresh(db, &mut state, &manager).await?;
     proof(
         body.html.contains("effectiveness-reviews")
             && body.html.contains("effectiveness-summary")
@@ -236,30 +257,32 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             && body.html.contains("evaluation-settings-form"),
         "HOD, HR and policy FlexTables render together",
     )?;
-    let mut restricted = mount(&page, &viewer, "effectiveness", &query).await?;
-    let body = refresh(&mut restricted, &viewer).await?;
+    let mut restricted = mount(db, &page, &viewer, "effectiveness", &query).await?;
+    let body = refresh(db, &mut restricted, &viewer).await?;
     proof(
         body.html.contains("effectiveness-summary")
             && !body.html.contains("evaluation-settings-form")
             && !body.html.contains("prepare-review-form"),
         "HR reader sees frozen summaries with withheld write controls",
     )?;
-    let body = event(&mut restricted, &viewer, json!({"type":"open_policy"})).await?;
+    let body = event(db, &mut restricted, &viewer, json!({"type":"open_policy"})).await?;
     proof(
         body.html.contains("You cannot publish this company")
             && !body.html.contains("evaluation-policy-modal"),
         "forged policy event is a recoverable refusal",
     )?;
     // Add enough criteria to cross the browser form_values limit, then cancel publication.
-    event(&mut state, &manager, json!({"type":"open_policy"})).await?;
+    event(db, &mut state, &manager, json!({"type":"open_policy"})).await?;
     for _ in 1..9 {
         event(
+            db,
             &mut state,
             &manager,
             json!({"type":"add_criterion","value":"criteria"}),
         )
         .await?;
         event(
+            db,
             &mut state,
             &manager,
             json!({"type":"add_criterion","value":"effectiveness_criteria"}),
@@ -279,34 +302,37 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             }
         }
     }
-    let body = event(&mut state, &manager, publication.clone()).await?;
+    let body = event(db, &mut state, &manager, publication.clone()).await?;
     proof(
         body.html.contains("evaluation-policy-confirm"),
         "policy form reads all 76 fields and waits for confirmation",
     )?;
-    let before = saved(training.evaluation_policies(&manager, COMPANY).await)?.len();
-    event(&mut state, &manager, json!({"type":"cancel_confirm"})).await?;
+    let before = saved(training.evaluation_policies(db, &manager, COMPANY).await)?.len();
+    event(db, &mut state, &manager, json!({"type":"cancel_confirm"})).await?;
     proof(
-        saved(training.evaluation_policies(&manager, COMPANY).await)?.len() == before,
+        saved(training.evaluation_policies(db, &manager, COMPANY).await)?.len() == before,
         "cancelled publication writes nothing",
     )?;
-    event(&mut state, &manager, json!({"type":"open_policy"})).await?;
+    event(db, &mut state, &manager, json!({"type":"open_policy"})).await?;
     for _ in 1..9 {
         event(
+            db,
             &mut state,
             &manager,
             json!({"type":"add_criterion","value":"criteria"}),
         )
         .await?;
         event(
+            db,
             &mut state,
             &manager,
             json!({"type":"add_criterion","value":"effectiveness_criteria"}),
         )
         .await?;
     }
-    event(&mut state, &manager, publication).await?;
+    event(db, &mut state, &manager, publication).await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"confirm_policy","entry[reason]":"tampered","company_id":"100"}),
@@ -316,7 +342,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         body.html.contains("Policy version published."),
         "confirmed publication uses server-held input",
     )?;
-    let policy = saved(training.evaluation_policies(&manager, COMPANY).await)?.remove(0);
+    let policy = saved(training.evaluation_policies(db, &manager, COMPANY).await)?.remove(0);
     proof(
         policy.criteria.items.len() == 9 && policy.effectiveness_criteria.items.len() == 9,
         "every criterion survives the 64-field boundary",
@@ -324,6 +350,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let course = saved(
         training
             .create_course(
+                db,
                 &manager,
                 COMPANY,
                 &NewCourse {
@@ -337,6 +364,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let delivery = saved(
         training
             .create_event(
+                db,
                 &manager,
                 COMPANY,
                 &NewEvent {
@@ -350,6 +378,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let session = saved(
         training
             .create_session(
+                db,
                 &manager,
                 COMPANY,
                 &NewSession {
@@ -366,6 +395,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         training
             .record(
+                db,
                 &manager,
                 COMPANY,
                 &NewAttendance {
@@ -379,6 +409,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .await,
     )?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"prepare_reviews","entry[session_id]":session.id.to_string()}),
@@ -388,11 +419,11 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         body.html.contains("evaluation-prepare-confirm"),
         "Prepare reviews is confirmed before creating obligations",
     )?;
-    event(&mut state, &manager, json!({"type":"cancel_confirm"})).await?;
+    event(db, &mut state, &manager, json!({"type":"cancel_confirm"})).await?;
     proof(
         !saved(
             training
-                .evaluation_reviews(&staff, COMPANY, EvaluationKind::Evaluation)
+                .evaluation_reviews(db, &staff, COMPANY, EvaluationKind::Evaluation)
                 .await,
         )?
         .iter()
@@ -400,12 +431,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "cancelled prepare leaves no reviews",
     )?;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"prepare_reviews","entry[session_id]":session.id.to_string()}),
     )
     .await?;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"confirm_maintenance","entry[session_id]":"9999999"}),
@@ -413,39 +446,42 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     .await?;
     let task = saved(
         training
-            .evaluation_reviews(&manager, COMPANY, EvaluationKind::Effectiveness)
+            .evaluation_reviews(db, &manager, COMPANY, EvaluationKind::Effectiveness)
             .await,
     )?
     .into_iter()
     .find(|t| t.session_id == session.id)
     .ok_or(Error::Internal)?;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"open_answer","value":task.review.id.to_string()}),
     )
     .await?;
     let answer = json!({"type":"save_answer","entry[values][outcome]":"4","entry[values][uncertain]":"","entry[reason]":"Observed improvement; one outcome remains unknown"});
-    let body = event(&mut state, &manager, answer.clone()).await?;
+    let body = event(db, &mut state, &manager, answer.clone()).await?;
     proof(
         body.html.contains("evaluation-answer-confirm"),
         "HOD answer waits for irreversible confirmation",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let body = event(&mut state, &manager, json!({"type":"confirm_answer"})).await?;
+    let body = event(db, &mut state, &manager, json!({"type":"confirm_answer"})).await?;
     proof(
         body.html.contains("You cannot answer this company"),
         "mounted review refuses a revoked grant without clearing the page",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
@@ -455,13 +491,15 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     event(
+        db,
         &mut state,
         &manager,
         json!({"type":"open_answer","value":task.review.id.to_string()}),
     )
     .await?;
-    event(&mut state, &manager, answer).await?;
+    event(db, &mut state, &manager, answer).await?;
     let body = event(
+        db,
         &mut state,
         &manager,
         json!({"type":"confirm_answer","entry[values][outcome]":"9999"}),
@@ -472,28 +510,29 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             && body.html.contains("Unobserved outcome: Unknown"),
         "confirmed answer preserves bounded score and explicit unknown",
     )?;
-    let mut mine = mount(&learning, &staff, "requests", &query).await?;
-    let body = refresh(&mut mine, &staff).await?;
+    let mut mine = mount(db, &learning, &staff, "requests", &query).await?;
+    let body = refresh(db, &mut mine, &staff).await?;
     proof(
         body.html.contains("my-evaluation-tasks"),
         "Learning requests embeds its independent evaluations FlexTable",
     )?;
     let own = saved(
         training
-            .evaluation_reviews(&staff, COMPANY, EvaluationKind::Evaluation)
+            .evaluation_reviews(db, &staff, COMPANY, EvaluationKind::Evaluation)
             .await,
     )?
     .into_iter()
     .find(|t| t.session_id == session.id)
     .ok_or(Error::Internal)?;
     event(
+        db,
         &mut mine,
         &staff,
         json!({"type":"open_evaluation","value":own.review.id.to_string()}),
     )
     .await?;
-    event(&mut mine,&staff,json!({"type":"save_evaluation","evaluation[values][outcome]":"4","evaluation[values][uncertain]":"","evaluation[reason]":"Applied the learning"})).await?;
-    let body = event(&mut mine, &staff, json!({"type":"confirm_evaluation"})).await?;
+    event(db, &mut mine, &staff, json!({"type":"save_evaluation","evaluation[values][outcome]":"4","evaluation[values][uncertain]":"","evaluation[reason]":"Applied the learning"})).await?;
+    let body = event(db, &mut mine, &staff, json!({"type":"confirm_evaluation"})).await?;
     proof(
         body.html.contains("Evaluation recorded."),
         "own evaluation commits through the self-employment proof",
@@ -502,6 +541,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     let browser_session = saved(
         training
             .create_session(
+                db,
                 &manager,
                 COMPANY,
                 &NewSession {
@@ -518,6 +558,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         training
             .record(
+                db,
                 &manager,
                 COMPANY,
                 &NewAttendance {
@@ -533,6 +574,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     saved(
         training
             .prepare_evaluation_reviews(
+                db,
                 &manager,
                 COMPANY,
                 browser_session.id,
@@ -544,15 +586,21 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         ("run_reminders", "evaluation-reminders-confirm"),
         ("freeze_summaries", "effectiveness-freeze-confirm"),
     ] {
-        let body = event(&mut state, &manager, json!({"type":action})).await?;
+        let body = event(db, &mut state, &manager, json!({"type":action})).await?;
         proof(
             body.html.contains(id),
             "maintenance waits for its own confirmation",
         )?;
-        event(&mut state, &manager, json!({"type":"confirm_maintenance"})).await?;
+        event(
+            db,
+            &mut state,
+            &manager,
+            json!({"type":"confirm_maintenance"}),
+        )
+        .await?;
     }
-    let mut report = mount(&insights, &viewer, "insights", &query).await?;
-    let body = refresh(&mut report, &viewer).await?;
+    let mut report = mount(db, &insights, &viewer, "insights", &query).await?;
+    let body = refresh(db, &mut report, &viewer).await?;
     proof(
         body.html.contains("insights-period")
             && !body.html.contains("insights-from")
@@ -560,6 +608,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "aggregate-only insights offers frozen periods and withholds drill",
     )?;
     let body = event(
+        db,
         &mut report,
         &viewer,
         json!({"type":"filter","filters[perPage]":"10000"}),
@@ -575,27 +624,29 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         ("until".into(), "2026-09-30".into()),
         ("course_id".into(), course.id.to_string()),
     ]);
-    let mut drill = mount(&insights, &manager, "insights", &drill_query).await?;
-    let body = refresh(&mut drill, &manager).await?;
+    let mut drill = mount(db, &insights, &manager, "insights", &drill_query).await?;
+    let body = refresh(db, &mut drill, &manager).await?;
     proof(
         body.html.contains("insight-drill") && body.html.contains("Completed review practice"),
         "authorized insights drills through bounded attendance in the display timezone",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             RECORDS_VIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let body = refresh(&mut drill, &manager).await?;
+    let body = refresh(db, &mut drill, &manager).await?;
     proof(
         !body.html.contains("Completed review practice"),
         "revoked record access removes drill rows on refresh",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             RECORDS_VIEW,
@@ -613,7 +664,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
 
 // Keep this page proof independent of the date-sensitive Skills walkthrough.
 // Only the Platform fixture is installed; every People row goes through its owner.
-async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()> {
+async fn setup(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    manager: &Scope,
+) -> Result<()> {
     use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates};
     use bilibi_party_ids::OrganisationId;
     use bilibi_people_reference_data::{NewEntry, ReferenceData};
@@ -621,14 +677,14 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     use bilibi_person::{PersonInput, PersonKind, PersonService};
     use bilibi_user::UserService;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
+    grants.reconcile(db).await?;
     let client = db.get().await?;
     let role = crate::tenant_owner_role(&**client, admin).await?;
-    grants.assign_role(admin, MANAGER, role, true).await?;
+    grants.assign_role(db, admin, MANAGER, role, true).await?;
     for cap in CAPABILITIES {
         grants
             .set_direct(
+                db,
                 admin,
                 MANAGER,
                 cap,
@@ -641,6 +697,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     services
         .get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?
         .create_entry(
+            db,
             admin,
             COMPANY,
             &NewEntry::new("employment_type", "pt9_type", "Review employment"),
@@ -650,6 +707,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     let people = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let manager_employee = people
         .create_employment(
+            db,
             admin,
             COMPANY,
             &NewEmployment::new(1, 1, "PT9-001", "pt9_type", "active"),
@@ -659,6 +717,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     let person = services
         .get::<PersonService>(bilibi_person::SERVICE)?
         .create(
+            db,
             admin,
             &PersonInput {
                 name: "Sam Staff".into(),
@@ -672,6 +731,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     let affiliation = services
         .get::<AffiliationService>(bilibi_affiliation::SERVICE)?
         .create(
+            db,
             admin,
             &AffiliationInput {
                 person_id: person.id,
@@ -685,10 +745,11 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
         .await?;
     let users = services.get::<UserService>("core/user.accounts")?;
     users
-        .link_person(admin, STAFF, person.id)
+        .link_person(db, admin, STAFF, person.id)
         .await
         .map_err(|_| Error::Internal)?;
     crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -699,6 +760,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     .map_err(|_| Error::Internal)?;
     people
         .create_employment(
+            db,
             admin,
             COMPANY,
             &NewEmployment {
@@ -718,6 +780,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     saved(
         training
             .put_evaluation_settings(
+                db,
                 manager,
                 COMPANY,
                 &EvaluationSettings {
@@ -748,6 +811,7 @@ async fn setup(services: &Services, admin: &Scope, manager: &Scope) -> Result<()
     saved(
         training
             .publish_evaluation_policy(
+                db,
                 manager,
                 COMPANY,
                 &NewEvaluationPolicy {

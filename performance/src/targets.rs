@@ -1,5 +1,6 @@
 //! Bilimbi Performance: direct-report proposals, independent review and communication.
 use crate::{store, tables::Table as T, validate as v, *};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -7,13 +8,14 @@ use serde_json::json;
 impl Performance {
     pub async fn propose_target(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &TargetInput,
     ) -> Result<Target> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, KPIS_SUBMIT, "propose_target")
+            .begin(client, scope, company, KPIS_SUBMIT, "propose_target")
             .await?;
         let mut value = v::clean(
             input,
@@ -44,14 +46,15 @@ impl Performance {
     }
     pub async fn amend_target(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &TargetAmendment,
     ) -> Result<Target> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, KPIS_SUBMIT, "amend_target")
+            .begin(client, scope, company, KPIS_SUBMIT, "amend_target")
             .await?;
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         self.require_report(&w, scope, prior.employee_id, KPIS_SUBMIT)
@@ -87,14 +90,15 @@ impl Performance {
     }
     pub async fn review_target(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         note: &str,
     ) -> Result<Target> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, KPIS_REVIEW, "review_target")
+            .begin(client, scope, company, KPIS_REVIEW, "review_target")
             .await?;
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         if prior.status != "proposed" {
@@ -120,10 +124,16 @@ impl Performance {
         w.tx.commit().await?;
         Ok(saved)
     }
-    pub async fn publish_target(&self, scope: &Scope, company: i64, id: i64) -> Result<Target> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn publish_target(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Target> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, KPIS_APPROVE, "publish_target")
+            .begin(client, scope, company, KPIS_APPROVE, "publish_target")
             .await?;
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         if prior.status != "reviewed" || prior.confidential {
@@ -153,19 +163,14 @@ impl Performance {
     }
     pub async fn record_observation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &ObservationInput,
     ) -> Result<Observation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                REVIEWS_SUBMIT,
-                "record_observation",
-            )
+            .begin(client, scope, company, REVIEWS_SUBMIT, "record_observation")
             .await?;
         let value = v::clean(
             input,
@@ -189,15 +194,16 @@ impl Performance {
     }
     pub async fn correct_observation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         input: &ObservationCorrection,
     ) -> Result<Observation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 REVIEWS_SUBMIT,

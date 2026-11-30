@@ -3,7 +3,7 @@ use crate::workflow::{action, decode, lock};
 use crate::{
     shifts, Attendance, AttendanceError as Refusal, Result, ShiftTemplate, ROSTER_MANAGE, SELF_VIEW,
 };
-use bilibi_database::{Change, Error};
+use bilibi_database::{Change, Db, Error};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -75,13 +75,14 @@ impl Attendance {
     /// Up to 31 days and 200 working employees matching the name/number search.
     pub async fn roster(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
         days: i32,
         query: Option<&str>,
     ) -> Result<Roster> {
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         let to = period(from, days)?;
         {
             bilibi_people_workforce::authorization::authorize(
@@ -122,7 +123,7 @@ impl Attendance {
             })
             .collect::<Result<_>>()?;
         let ids: Vec<_> = employees.iter().map(|e| e.id).collect();
-        let c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get().await.map_err(Error::from)?;
         let entries = c
             .query(
                 ROSTER_ENTRIES,
@@ -170,17 +171,18 @@ impl Attendance {
     /// Plan a working value; clear an unpublished value immediately. Requires roster management.
     pub async fn plan_roster_entry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         on_date: Date,
         value: RosterValue,
     ) -> Result<Option<RosterEntry>> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.plan_roster_entry"),
             )
             .await?;
@@ -269,6 +271,7 @@ impl Attendance {
     /// Publish all pending values in an inclusive period of at most 31 days, with an audit action.
     pub async fn publish_roster(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
@@ -280,11 +283,11 @@ impl Attendance {
             .get_days()
             + 1;
         period(from, days)?;
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut c,
+                c,
                 scope.mutation_context("people.attendance.publish_roster"),
             )
             .await?;
@@ -353,12 +356,13 @@ impl Attendance {
     /// The linked employee's published days; the self page requests 14 days.
     pub async fn self_roster(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
         days: i32,
     ) -> Result<Vec<PublishedShift>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let to = period(from, days)?;
         let me = self
             .workforce

@@ -1,6 +1,7 @@
 //! PY5 executable page proof on a fresh disposable database.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, MutationBoundary, Result};
+use bilibi_database::{Error, MutationBoundary, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -32,12 +33,14 @@ fn must<T>(result: bilibi_people_payroll::Result<T>) -> Result<T> {
     })
 }
 async fn send(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
+            db,
             scope,
             credential: "PY5 proof",
             input: LiveInput::Event(&event),
@@ -46,6 +49,7 @@ async fn send(
         .html)
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     run: i64,
@@ -57,6 +61,7 @@ async fn mount(
     let mut page = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "runs",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -67,6 +72,7 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
+        db,
         scope,
         credential: "PY5 proof",
         input: LiveInput::Refresh,
@@ -79,12 +85,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -92,12 +100,11 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .set_enforced(false);
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let c = db.get().await?;
     let manager = auth.authenticate(&**c, 1, 1, "PY5 proof".into()).await?;
     let viewer = auth.authenticate(&**c, 1, 2, "PY5 proof".into()).await?;
     let admin = auth.authenticate(&**c, 1, 4, "PY5 proof".into()).await?;
-    drop(c);
     for key in [
         VIEW,
         MANAGE,
@@ -109,6 +116,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     ] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -121,6 +129,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     for key in [VIEW, bilibi_company::TENANT_WIDE] {
         grants
             .set_direct(
+                db,
                 &admin,
                 2,
                 key,
@@ -145,6 +154,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         services
             .get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?
             .create_entry(
+                db,
                 &admin,
                 1,
                 &NewEntry::new("employment_type", "py5_type", "Payroll proof type"),
@@ -153,6 +163,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .map_err(|_| Error::Internal)?;
         workforce
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(1, 1, "PY5-001", "py5_type", "active"),
@@ -175,12 +186,13 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     must(
         payroll
-            .put_settings(&manager, 1, "proof", &["XAA".into()])
+            .put_settings(db, &manager, 1, "proof", &["XAA".into()])
             .await,
     )?;
     let class = must(
         payroll
             .create_classification(
+                db,
                 &manager,
                 1,
                 &NewClassification {
@@ -195,6 +207,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let item = must(
         payroll
             .create_item(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -212,6 +225,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
         .create_type(
+            db,
             &manager,
             1,
             &NewLeaveType::new("py5_leave", "Run proof leave", "day"),
@@ -221,6 +235,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let category = claims
         .create_category(
+            db,
             &manager,
             1,
             &NewCategory {
@@ -232,6 +247,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
         .create_claim_type(
+            db,
             &manager,
             1,
             &NewClaimType {
@@ -248,6 +264,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         must(
             payroll
                 .create_mapping(
+                    db,
                     &manager,
                     1,
                     &NewMapping {
@@ -264,6 +281,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     services
         .get::<Attendance>(bilibi_people_attendance::SERVICE)?
         .create_allowance_rule(
+            db,
             &manager,
             1,
             &NewAllowanceRule {
@@ -281,6 +299,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     must(
         payroll
             .create_attendance_allowance_mapping(
+                db,
                 &manager,
                 1,
                 &NewAttendanceAllowanceMapping {
@@ -297,6 +316,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         let period = must(
             payroll
                 .create_period(
+                    db,
                     &manager,
                     1,
                     &NewPeriod {
@@ -308,12 +328,20 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 )
                 .await,
         )?;
-        run_ids.push(must(payroll.freeze_setup(&manager, 1, period.id, "XAA").await)?.id);
+        run_ids.push(
+            must(
+                payroll
+                    .freeze_setup(db, &manager, 1, period.id, "XAA")
+                    .await,
+            )?
+            .id,
+        );
     }
     let pages = services.get::<PageService<Scope, Error>>("people/payroll.run_pages")?;
     let run = run_ids[0];
-    let mut page = mount(&pages, &manager, run).await?;
+    let mut page = mount(db, &pages, &manager, run).await?;
     let html = send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"clear-flash","key":"error"}),
@@ -326,45 +354,45 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && html.contains("attendance-contribution-form")
             && html.contains("py5_period_1"),
     )?;
-    send(&mut *page, &manager, json!({"type":"prepare_lock"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"prepare_lock"})).await?;
     prove(
         "preparing lock leaves run writable",
-        must(payroll.run_output(&manager, 1, run).await)?
+        must(payroll.run_output(db, &manager, 1, run).await)?
             .run
             .locked_at
             .is_none(),
     )?;
-    send(&mut *page, &manager, json!({"type":"cancel_action"})).await?;
-    send(&mut *page, &manager, json!({"type":"confirm_action"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"cancel_action"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
         "cancelled confirmation cannot be forged",
-        must(payroll.run_output(&manager, 1, run).await)?
+        must(payroll.run_output(db, &manager, 1, run).await)?
             .run
             .locked_at
             .is_none(),
     )?;
     let mut input = json!({"type":"intake","input[source_key]":"py5_direct","input[employee_id]":employee.to_string(),"input[item_id]":item.id.to_string(),"input[on_date]":"2040-01-10","input[units]":"bad","input[direction]":"earning","input[evidence]":"evidence/py5/direct"});
-    let html = send(&mut *page, &manager, input.clone()).await?;
+    let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "decimal refusal preserves fields and gives summary",
         html.contains("must be an exact decimal") && html.contains("evidence/py5/direct"),
     )?;
     input["input[units]"] = json!("1.234567");
-    let html = send(&mut *page, &manager, input.clone()).await?;
+    let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "direct contribution accepted",
         html.contains("Payroll action completed.") && html.contains("evidence/py5/direct"),
     )?;
-    send(&mut *page, &manager, input.clone()).await?;
+    send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "replayed contribution is not duplicated",
-        must(payroll.run_output(&manager, 1, run).await)?
+        must(payroll.run_output(db, &manager, 1, run).await)?
             .contributions
             .len()
             == 1,
     )?;
     input["input[units]"] = json!("2");
-    let html = send(&mut *page, &manager, input.clone()).await?;
+    let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "replay conflict is recoverable",
         html.contains(":replay_conflict"),
@@ -374,7 +402,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         input["input[source_key]"] = json!(format!("py5_{kind}"));
         input["input[source_kind]"] = json!(kind);
         input["input[mapping_source]"] = json!(id.to_string());
-        let html = send(&mut *page, &manager, input.clone()).await?;
+        let html = send(db, &mut *page, &manager, input.clone()).await?;
         prove(
             "mapped contribution accepted",
             html.contains("Payroll action completed."),
@@ -384,32 +412,39 @@ pub(super) async fn run(url: &str) -> Result<()> {
     input["input[source_key]"] = json!("py5_attendance");
     input["input[mapping_source]"] = json!("py5_rule");
     input["input[direction]"] = json!("");
-    let html = send(&mut *page, &manager, input.clone()).await?;
+    let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "allowance contribution accepted at mapped rate",
         html.contains("Payroll action completed.")
-            && must(payroll.run_output(&manager, 1, run).await)?
+            && must(payroll.run_output(db, &manager, 1, run).await)?
                 .contributions
                 .len()
                 == 4,
     )?;
-    send(&mut *page, &manager, json!({"type":"prepare_lock"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"prepare_lock"})).await?;
     grants
-        .set_direct(&admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
-    let html = send(&mut *page, &manager, json!({"type":"confirm_action"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
         "revoked grant refuses pending lock",
         html.replace("&#39;", "'")
             .replace("&#x27;", "'")
             .contains("You cannot change this company's payroll runs.")
-            && must(payroll.run_output(&manager, 1, run).await)?
+            && must(payroll.run_output(db, &manager, 1, run).await)?
                 .run
                 .locked_at
                 .is_none(),
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             MANAGE,
@@ -418,8 +453,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
             )),
         )
         .await?;
-    send(&mut *page, &manager, json!({"type":"prepare_lock"})).await?;
+    send(db, &mut *page, &manager, json!({"type":"prepare_lock"})).await?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"confirm_action","run_id":run_ids[1].to_string()}),
@@ -427,24 +463,24 @@ pub(super) async fn run(url: &str) -> Result<()> {
     .await?;
     prove(
         "confirmation ignores replacement run id",
-        must(payroll.run_output(&manager, 1, run).await)?
+        must(payroll.run_output(db, &manager, 1, run).await)?
             .run
             .locked_at
             .is_some()
-            && must(payroll.run_output(&manager, 1, run_ids[1]).await)?
+            && must(payroll.run_output(db, &manager, 1, run_ids[1]).await)?
                 .run
                 .locked_at
                 .is_none(),
     )?;
-    let html = send(&mut *page, &manager, json!({"type":"calculate"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"calculate"})).await?;
     prove(
         "calculation requires confirmation",
         html.contains("payroll-calculate-confirm")
-            && must(payroll.run_output(&manager, 1, run).await)?
+            && must(payroll.run_output(db, &manager, 1, run).await)?
                 .calculation
                 .is_none(),
     )?;
-    let html = send(&mut *page, &manager, json!({"type":"confirm_action"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
         "exact results, digest, totals and closed intake",
         html.contains("15.241566651426")
@@ -453,31 +489,32 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && !html.contains("id=\"contribution-form\""),
     )?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"decide","decision[outcome]":"approved","decision[reason]":"Own work"}),
     )
     .await?;
-    let html = send(&mut *page, &manager, json!({"type":"confirm_action"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
         "self approval refused",
         html.contains(":not_decidable")
-            && must(payroll.run_output(&manager, 1, run).await)?
+            && must(payroll.run_output(db, &manager, 1, run).await)?
                 .decision
                 .is_none(),
     )?;
-    let mut reviewer = mount(&pages, &admin, run).await?;
-    let html=send(&mut *reviewer,&admin,json!({"type":"decide","decision[outcome]":"approved","decision[reason]":"Independent review"})).await?;
+    let mut reviewer = mount(db, &pages, &admin, run).await?;
+    let html=send(db, &mut *reviewer, &admin, json!({"type":"decide","decision[outcome]":"approved","decision[reason]":"Independent review"})).await?;
     prove(
         "approval holds reason without writing",
         html.contains("Independent review")
             && html.contains("payroll-decision-confirm")
-            && must(payroll.run_output(&admin, 1, run).await)?
+            && must(payroll.run_output(db, &admin, 1, run).await)?
                 .decision
                 .is_none(),
     )?;
-    send(&mut *reviewer,&admin,json!({"type":"confirm_action","decision[outcome]":"rejected","decision[reason]":"replacement"})).await?;
-    let decision = must(payroll.run_output(&admin, 1, run).await)?
+    send(db, &mut *reviewer, &admin, json!({"type":"confirm_action","decision[outcome]":"rejected","decision[reason]":"replacement"})).await?;
+    let decision = must(payroll.run_output(db, &admin, 1, run).await)?
         .decision
         .ok_or(Error::Internal)?;
     prove(
@@ -489,10 +526,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
     std::fs::create_dir_all(&root).map_err(|_| Error::Internal)?;
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
         .map_err(|_| Error::Internal)?;
-    let mut c = db.get().await?;
+    let c = db.get_mut().await?;
     let mut tx = services
         .get::<MutationBoundary>("base/database.mutations")?
-        .begin(&mut c, admin.mutation_context("walkthrough.py5.storage"))
+        .begin(c, admin.mutation_context("walkthrough.py5.storage"))
         .await?;
     for (key, value) in [
         ("artifacts.storage_root", json!(root)),
@@ -504,30 +541,40 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     tx.commit().await?;
-    drop(c);
-    let html = send(&mut *page, &manager, json!({"type":"generate_report"})).await?;
+    let html = send(db, &mut *page, &manager, json!({"type":"generate_report"})).await?;
     prove(
         "report generation through page",
         html.contains("Download PDF") && html.contains("Payroll action completed."),
     )?;
     send(
+        db,
         &mut *page,
         &manager,
         json!({"type":"generate_payslip","employee":employee.to_string()}),
     )
     .await?;
-    let output = must(payroll.run_output(&manager, 1, run).await)?;
+    let output = must(payroll.run_output(db, &manager, 1, run).await)?;
     prove("report and payslip records", output.documents.len() == 2)?;
     for doc in &output.documents {
         prove(
             "download is a PDF",
-            must(payroll.read_document(&manager, 1, &doc.artifact_id).await)?
-                .bytes
-                .starts_with(b"%PDF-"),
+            must(
+                payroll
+                    .read_document(db, &manager, 1, &doc.artifact_id)
+                    .await,
+            )?
+            .bytes
+            .starts_with(b"%PDF-"),
         )?;
     }
-    let mut readonly = mount(&pages, &viewer, run).await?;
-    let html = send(&mut *readonly, &viewer, json!({"type":"generate_report"})).await?;
+    let mut readonly = mount(db, &pages, &viewer, run).await?;
+    let html = send(
+        db,
+        &mut *readonly,
+        &viewer,
+        json!({"type":"generate_report"}),
+    )
+    .await?;
     prove(
         "read-only controls withheld and forged write refused",
         html.contains("Read-only payroll access")
@@ -539,23 +586,23 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     // Leave the third run uncalculated for the browser's full workflow.
     let second = run_ids[1];
-    let mut rejected = mount(&pages, &manager, second).await?;
+    let mut rejected = mount(db, &pages, &manager, second).await?;
     input["type"] = json!("intake");
     input["input[source_key]"] = json!("py5_rejected");
     input["input[on_date]"] = json!("2040-02-10");
     input["input[direction]"] = json!("earning");
-    send(&mut *rejected, &manager, input).await?;
+    send(db, &mut *rejected, &manager, input).await?;
     for event in [
         "prepare_lock",
         "confirm_action",
         "calculate",
         "confirm_action",
     ] {
-        send(&mut *rejected, &manager, json!({"type":event})).await?;
+        send(db, &mut *rejected, &manager, json!({"type":event})).await?;
     }
-    let mut reviewer = mount(&pages, &admin, second).await?;
-    send(&mut *reviewer,&admin,json!({"type":"decide","decision[outcome]":"rejected","decision[reason]":"Independent rejection"})).await?;
-    let html = send(&mut *reviewer, &admin, json!({"type":"confirm_action"})).await?;
+    let mut reviewer = mount(db, &pages, &admin, second).await?;
+    send(db, &mut *reviewer, &admin, json!({"type":"decide","decision[outcome]":"rejected","decision[reason]":"Independent rejection"})).await?;
+    let html = send(db, &mut *reviewer, &admin, json!({"type":"confirm_action"})).await?;
     prove(
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),

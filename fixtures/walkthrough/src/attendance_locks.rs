@@ -12,8 +12,8 @@ use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use std::time::Duration;
 
-async fn queued(db: &Db, holder: i32) -> Result<()> {
-    let client = db.get().await?;
+async fn queued(holder: i32) -> Result<()> {
+    let client = bilibi_walkthrough_fixture::checking().await?;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let waiting: bool = client
@@ -34,7 +34,8 @@ async fn queued(db: &Db, holder: i32) -> Result<()> {
 }
 
 pub(super) async fn run(
-    db: &Db,
+    pool: &bilibi_database_pool::Pool,
+    db: &mut Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -45,10 +46,10 @@ pub(super) async fn run(
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
-    let mut client = db.get().await?;
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("walkthrough.attendance.location_rule"),
         )
         .await?;
@@ -74,9 +75,11 @@ pub(super) async fn run(
     let waiter = {
         let attendance = attendance.clone();
         let manager = manager.clone();
+        let mut work = pool.open();
         tokio::spawn(async move {
             attendance
                 .record_clock(
+                    &mut work,
                     &manager,
                     COMPANY,
                     employee,
@@ -90,7 +93,7 @@ pub(super) async fn run(
                 .await
         })
     };
-    queued(db, holder).await?;
+    queued(holder).await?;
     tx.commit().await?;
     match waiter.await.map_err(|_| Error::Internal)? {
         Err(AttendanceError::LocationRequired) => {
@@ -103,6 +106,7 @@ pub(super) async fn run(
     }
     attendance
         .put_rules(
+            db,
             manager,
             COMPANY,
             &RuleChanges {
@@ -113,9 +117,10 @@ pub(super) async fn run(
         .await
         .map_err(|_| Error::Internal)?;
 
+    let client = db.get_mut().await?;
     let mut tx = mutations
         .begin(
-            &mut client,
+            client,
             admin.mutation_context("walkthrough.attendance.revoke"),
         )
         .await?;
@@ -134,9 +139,11 @@ pub(super) async fn run(
     let waiter = {
         let attendance = attendance.clone();
         let manager = manager.clone();
+        let mut work = pool.open();
         tokio::spawn(async move {
             attendance
                 .create_shift_template(
+                    &mut work,
                     &manager,
                     COMPANY,
                     &NewShiftTemplate {
@@ -150,7 +157,7 @@ pub(super) async fn run(
                 .await
         })
     };
-    queued(db, holder).await?;
+    queued(holder).await?;
     tx.commit().await?;
     match waiter.await.map_err(|_| Error::Internal)? {
         Err(AttendanceError::Unauthorized) => {
@@ -163,6 +170,7 @@ pub(super) async fn run(
     }
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             RULES_MANAGE,
@@ -171,7 +179,7 @@ pub(super) async fn run(
             )),
         )
         .await?;
-    let absent: bool = client.query_one(
+    let absent: bool = db.get().await?.query_one(
         "SELECT NOT EXISTS (SELECT 1 FROM people_attendance_clock_facts WHERE tenant_id = $1 AND company_id = $2 AND event_key = 'queued-location') AND NOT EXISTS (SELECT 1 FROM people_attendance_shift_definitions WHERE tenant_id = $1 AND company_id = $2 AND code = 'QUEUED')",
         &[&admin.tenant(), &COMPANY],
     ).await?.get(0);
@@ -183,10 +191,10 @@ pub(super) async fn run(
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let person = staff.actor().person().ok_or(Error::Invalid)?;
     users
-        .unlink(admin, STAFF)
+        .unlink(db, admin, STAFF)
         .await
         .map_err(|_| Error::Internal)?;
-    match attendance.self_days(staff, COMPANY).await {
+    match attendance.self_days(db, staff, COMPANY).await {
         Err(AttendanceError::NotLinked) => {
             println!("account unlinked after scope creation: own days refused (NotLinked)")
         }
@@ -196,10 +204,11 @@ pub(super) async fn run(
         }
     }
     users
-        .link_person(admin, STAFF, person)
+        .link_person(db, admin, STAFF, person)
         .await
         .map_err(|_| Error::Internal)?;
     crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -209,20 +218,18 @@ pub(super) async fn run(
     .await
     .map_err(|_| Error::Internal)?;
     attendance
-        .self_days(staff, COMPANY)
+        .self_days(db, staff, COMPANY)
         .await
         .map_err(|_| Error::Internal)?;
     println!("restored account link: own days available again");
 
-    // The caller and this function each hold one connection. Reserve the
-    // rest except one: a nested pool acquisition would now time out.
-    let mut held = Vec::new();
-    for _ in 0..db.status().max_size.saturating_sub(3) {
-        held.push(db.get().await?);
-    }
+    // Both calls must complete on the same unit with the pool at capacity.
+    let capacity = pool.status().max_size;
+    pool.resize(1);
     tokio::time::timeout(
         Duration::from_secs(10),
         attendance.record_clock(
+            db,
             manager,
             COMPANY,
             employee,
@@ -239,12 +246,12 @@ pub(super) async fn run(
     .map_err(|_| Error::Internal)?;
     tokio::time::timeout(
         Duration::from_secs(10),
-        attendance.self_days(staff, COMPANY),
+        attendance.self_days(db, staff, COMPANY),
     )
     .await
     .map_err(|_| Error::Internal)?
     .map_err(|_| Error::Internal)?;
     println!("clock write and self read complete with only one free database connection");
-    drop(held);
+    pool.resize(capacity);
     Ok(())
 }

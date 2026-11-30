@@ -24,7 +24,7 @@ impl Download<Scope, Error> for DocumentDownload {
             let id = request.path.get("id").ok_or(Error::NotFound)?;
             let document = self
                 .payroll
-                .read_document(request.scope, company, id)
+                .read_document(request.db, request.scope, company, id)
                 .await
                 .map_err(|_| Error::NotFound)?;
             Ok(FileBody::attachment(

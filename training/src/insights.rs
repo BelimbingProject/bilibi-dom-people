@@ -1,5 +1,6 @@
 //! Mirrors Bilimbi Training.Insights. Attendance counts never expose evaluation scores.
 use crate::{passport_store::FACTS, *};
+use bilibi_database::Db;
 use jiff::ToSpan;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -66,10 +67,11 @@ impl Training {
     /// Frozen periods are the only date choices offered to aggregate-only readers.
     pub async fn learning_insight_periods(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<InsightPeriod>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, INSIGHTS_VIEW)
             .await?;
         Ok(client.query("SELECT to_char(period_start,'YYYY-MM-DD'),to_char(period_end,'YYYY-MM-DD') FROM people_training_effectiveness_summaries WHERE tenant_id=$1 AND company_id=$2 ORDER BY period_start DESC", &[&scope.tenant(),&company]).await.map_err(Error::from)?.iter().map(|r| InsightPeriod {period_start:r.get(0),period_end:r.get(1)}).collect())
@@ -78,11 +80,12 @@ impl Training {
     /// supply `period`, matching one immutable frozen period; from/until are ignored.
     pub async fn learning_insights(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         params: &HashMap<String, String>,
     ) -> Result<TrainingPage<InsightRow>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, INSIGHTS_VIEW)
             .await?;
         let (first, last) = if authorization::allowed(&**client, scope, company, RECORDS_VIEW).await
@@ -129,12 +132,13 @@ impl Training {
     /// Named attendance rows require both insights.view and records.view, every call.
     pub async fn learning_insight_drill(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         course: i64,
         params: &HashMap<String, String>,
     ) -> Result<TrainingPage<InsightDrillRow>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, INSIGHTS_VIEW)
             .await?;
         self.authorize(&**client, scope, company, RECORDS_VIEW)

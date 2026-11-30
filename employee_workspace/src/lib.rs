@@ -97,29 +97,34 @@ pub const CHANGE_FIELDS: [&str; 4] = ["full_name", "short_name", "email", "mobil
 /// The sole boundary for Employee Workspace reads and writes. Every operation
 /// authorizes against the current grant and explicit company through Workforce.
 pub struct EmployeeWorkspace {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     workforce: Arc<Workforce>,
 }
 impl EmployeeWorkspace {
-    pub(crate) fn new(db: Db, mutations: Arc<MutationBoundary>, workforce: Arc<Workforce>) -> Self {
+    pub(crate) fn new(mutations: Arc<MutationBoundary>, workforce: Arc<Workforce>) -> Self {
         Self {
-            db,
             mutations,
             workforce,
         }
     }
-    async fn authorize(&self, scope: &Scope, company_id: i64, capability: &str) -> Result<()> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    async fn authorize(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        capability: &str,
+    ) -> Result<()> {
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, capability).await?;
         Ok(())
     }
     pub async fn employees(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<DirectoryEmployee>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         authorization::authorize(&**client, scope, company_id, VIEW).await?;
         self.workforce
             .directory_employees(&**client, scope, company_id)
@@ -129,11 +134,12 @@ impl EmployeeWorkspace {
     }
     pub async fn employee(
         &self,
+        db: &bilibi_database::Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<DirectoryEmployee> {
-        self.employees(scope, company_id)
+        self.employees(db, scope, company_id)
             .await?
             .into_iter()
             .find(|e| e.id == employee_id)
@@ -141,58 +147,64 @@ impl EmployeeWorkspace {
     }
     pub async fn work_profile(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<Option<WorkProfile>> {
-        self.employee(scope, company_id, employee_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        self.employee(db, scope, company_id, employee_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::profile(&**client, scope, company_id, employee_id).await
     }
     pub async fn access(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<Option<Access>> {
-        self.employee(scope, company_id, employee_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        self.employee(db, scope, company_id, employee_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::access(&**client, scope, company_id, employee_id).await
     }
     pub async fn change_requests(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<Vec<ChangeRequest>> {
-        self.employee(scope, company_id, employee_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        self.employee(db, scope, company_id, employee_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::requests(&**client, scope, company_id, employee_id).await
     }
     pub async fn work_profile_record(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<FactRecord<WorkProfile>> {
-        self.employee(scope, company_id, employee_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        self.employee(db, scope, company_id, employee_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::profile_record(&**client, scope, company_id, employee_id).await
     }
     pub async fn access_record(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<FactRecord<Access>> {
-        self.employee(scope, company_id, employee_id).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+        self.employee(db, scope, company_id, employee_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::access_record(&**client, scope, company_id, employee_id).await
     }
     /// Changes one inline fact under the employment lock. Checking the stored
     /// version and merging here prevents a stale page overwriting another edit.
     pub async fn update_work_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
@@ -200,11 +212,11 @@ impl EmployeeWorkspace {
         field: &str,
         value: &str,
     ) -> Result<WorkProfile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.put_work_profile"),
             )
             .await?;
@@ -236,6 +248,7 @@ impl EmployeeWorkspace {
     }
     pub async fn update_access(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
@@ -243,11 +256,11 @@ impl EmployeeWorkspace {
         field: &str,
         value: &str,
     ) -> Result<Access> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.put_access"),
             )
             .await?;
@@ -280,16 +293,17 @@ impl EmployeeWorkspace {
     }
     pub async fn put_work_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         profile: &WorkProfile,
     ) -> Result<WorkProfile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.put_work_profile"),
             )
             .await?;
@@ -305,16 +319,17 @@ impl EmployeeWorkspace {
     }
     pub async fn put_access(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         access: &Access,
     ) -> Result<Access> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.put_access"),
             )
             .await?;
@@ -331,16 +346,17 @@ impl EmployeeWorkspace {
     /// Records a proposal only; approval does not change Core identity facts.
     pub async fn request_change(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         request: &NewChangeRequest,
     ) -> Result<ChangeRequest> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.request_change"),
             )
             .await?;
@@ -359,6 +375,7 @@ impl EmployeeWorkspace {
     /// Bilimbi allows the requester to review; no independent-review rule applies.
     pub async fn review_change(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
@@ -368,11 +385,11 @@ impl EmployeeWorkspace {
         if request_id <= 0 || !["approved", "rejected"].contains(&status) {
             return Err(WorkspaceError::InvalidReview);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.review_change"),
             )
             .await?;
@@ -387,22 +404,28 @@ impl EmployeeWorkspace {
         tx.commit().await?;
         Ok(result)
     }
-    pub async fn saved_views(&self, scope: &Scope, company_id: i64) -> Result<Vec<SavedView>> {
-        self.authorize(scope, company_id, VIEW).await?;
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn saved_views(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<SavedView>> {
+        self.authorize(db, scope, company_id, VIEW).await?;
+        let client = db.get().await.map_err(Error::from)?;
         store::views(&**client, scope, company_id).await
     }
     pub async fn save_view(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         view: &NewSavedView,
     ) -> Result<SavedView> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin_view_state(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.save_view"),
             )
             .await?;
@@ -414,12 +437,18 @@ impl EmployeeWorkspace {
         tx.commit().await?;
         Ok(result)
     }
-    pub async fn delete_view(&self, scope: &Scope, company_id: i64, view_id: i64) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn delete_view(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        view_id: i64,
+    ) -> Result<()> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin_view_state(
-                &mut client,
+                client,
                 scope.mutation_context("people.employee_workspace.delete_view"),
             )
             .await?;

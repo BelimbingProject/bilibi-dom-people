@@ -4,6 +4,7 @@ use crate::{
     evaluation_store::{Table, TaskFilter},
     *,
 };
+use bilibi_database::Db;
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_people_workforce::Employee;
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -163,10 +164,11 @@ impl Training {
     /// Six company settings; unset values stay null, except report_months defaults to 3.
     pub async fn evaluation_settings(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<EvaluationSettings> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
         self.evaluation_settings_on(&**client, scope, company).await
@@ -200,11 +202,12 @@ impl Training {
     /// Validates all six values before any write; changes are audited atomically.
     pub async fn put_evaluation_settings(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         settings: &EvaluationSettings,
     ) -> Result<EvaluationSettings> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
         let days_valid = |d: Option<i32>| d.is_some_and(|d| (0..=3650).contains(&d));
@@ -227,7 +230,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.put_evaluation_settings"),
             )
             .await?;
@@ -253,10 +256,11 @@ impl Training {
     }
     pub async fn evaluation_policies(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<EvaluationPolicy>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
         store::rows(
@@ -272,11 +276,12 @@ impl Training {
     /// Captures current due, reminder and checkpoint settings in an immutable policy.
     pub async fn publish_evaluation_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         new: &NewEvaluationPolicy,
     ) -> Result<EvaluationPolicy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
         let effective_from = date(&new.effective_from)?;
@@ -293,7 +298,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.publish_evaluation_policy"),
             )
             .await?;
@@ -356,18 +361,19 @@ impl Training {
     /// Once per session, learner, kind and checkpoint; confirmed corrections keep obligations.
     pub async fn prepare_evaluation_reviews(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         session_id: i64,
         now: Timestamp,
     ) -> Result<PreparedEvaluationReviews> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.prepare_evaluation_reviews"),
             )
             .await?;
@@ -451,11 +457,12 @@ impl Training {
     /// Own evaluations, or effectiveness reviews for current direct reports.
     pub async fn evaluation_reviews(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         kind: EvaluationKind,
     ) -> Result<Vec<EvaluationTask>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.evaluation_task_auth(&**client, scope, company, kind)
             .await?;
         let me = self
@@ -479,13 +486,14 @@ impl Training {
     /// The signed-in employment is re-proved under lock on every write.
     pub async fn answer_evaluation(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         review_id: i64,
         values: &Value,
         reason: &str,
     ) -> Result<EvaluationAnswer> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         match self
             .evaluation_task_auth(&**client, scope, company, EvaluationKind::Evaluation)
             .await
@@ -500,7 +508,7 @@ impl Training {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.answer_evaluation"),
             )
             .await?;
@@ -564,17 +572,18 @@ impl Training {
     /// On-screen worklist, once per review; no mail or unattended delivery.
     pub async fn evaluation_reminders(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         today: Date,
     ) -> Result<EvaluationReminders> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.evaluation_reminders"),
             )
             .await?;
@@ -615,10 +624,11 @@ impl Training {
     /// Frozen snapshots only; scores are never recomputed by a read.
     pub async fn effectiveness_summary(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<EffectivenessSummary>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EFFECTIVENESS_SUMMARY_VIEW)
             .await?;
         store::rows(
@@ -633,10 +643,11 @@ impl Training {
     }
     pub async fn effectiveness_period_start(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Option<String>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
         let settings = self
@@ -649,17 +660,18 @@ impl Training {
     /// Freezes contiguous periods strictly after grace. Length changes start after the last snapshot.
     pub async fn freeze_effectiveness_summaries(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         today: Date,
     ) -> Result<FrozenEffectivenessSummaries> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.training.freeze_effectiveness_summaries"),
             )
             .await?;

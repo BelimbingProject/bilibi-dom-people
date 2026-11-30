@@ -511,7 +511,6 @@ pub struct PositionOption {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Skills {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
@@ -543,8 +542,13 @@ impl Skills {
     // ---- Categories -------------------------------------------------------
 
     /// The company's categories, active first, then by name.
-    pub async fn list_categories(&self, scope: &Scope, company_id: i64) -> Result<Vec<Category>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_categories(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Category>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         catalog::list_categories(&**client, scope.tenant(), company_id).await
     }
@@ -553,20 +557,15 @@ impl Skills {
     /// code unique in the company and a name.
     pub async fn create_category(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewCategory,
     ) -> Result<Category> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::new_category(new)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "create_category",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "create_category")
             .await?;
         let category = catalog::insert_category(&mut write, &valid).await?;
         write.tx.commit().await?;
@@ -576,21 +575,16 @@ impl Skills {
     /// Renames or describes a category; its code is stable.
     pub async fn update_category(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         category_id: i64,
         revision: &CategoryRevision,
     ) -> Result<Category> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::category_revision(revision)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "update_category",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "update_category")
             .await?;
         let current = catalog::lock_category(&write, category_id)
             .await?
@@ -604,15 +598,16 @@ impl Skills {
     /// the category has active skills (`CategoryInUse`); nothing is deleted.
     pub async fn set_category_active(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         category_id: i64,
         active: bool,
     ) -> Result<Category> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CATALOG_MANAGE,
@@ -637,29 +632,33 @@ impl Skills {
     // ---- Skills -----------------------------------------------------------
 
     /// The company's skills, active first, then by name.
-    pub async fn list_skills(&self, scope: &Scope, company_id: i64) -> Result<Vec<Skill>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_company(&**client, scope, company_id).await?;
-        catalog::list_skills(&**client, scope.tenant(), company_id).await
+    pub async fn list_skills(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Skill>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.list_skills_on(&**client, scope, company_id).await
+    }
+
+    pub async fn list_skills_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Skill>> {
+        self.current_company(client, scope, company_id).await?;
+        catalog::list_skills(client, scope.tenant(), company_id).await
     }
 
     /// Adds an active skill under an active category of the same company.
     pub async fn create_skill(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewSkill,
     ) -> Result<Skill> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::new_skill(new)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "create_skill",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "create_skill")
             .await?;
         catalog::require_category(&write, valid.category_id, true).await?;
         let skill = catalog::insert_skill(&mut write, &valid).await?;
@@ -672,21 +671,16 @@ impl Skills {
     /// and never changes; an active skill needs an active category.
     pub async fn update_skill(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         skill_id: i64,
         revision: &SkillRevision,
     ) -> Result<Skill> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::skill_revision(revision)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "update_skill",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "update_skill")
             .await?;
         let current = catalog::lock_skill(&write, skill_id)
             .await?
@@ -701,15 +695,16 @@ impl Skills {
     /// category; history is never deleted.
     pub async fn set_skill_active(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         skill_id: i64,
         active: bool,
     ) -> Result<Skill> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CATALOG_MANAGE,
@@ -734,8 +729,8 @@ impl Skills {
     // ---- Proficiency scales ----------------------------------------------
 
     /// Scale versions with their levels: by code, newest version first.
-    pub async fn list_scales(&self, scope: &Scope, company_id: i64) -> Result<Vec<Scale>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_scales(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Scale>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         scales::list(&**client, scope.tenant(), company_id).await
     }
@@ -744,20 +739,15 @@ impl Skills {
     /// code any version of the company already uses is `CodeExists`.
     pub async fn create_scale(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewScale,
     ) -> Result<Scale> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::new_scale(new)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "create_scale",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "create_scale")
             .await?;
         if scales::code_exists(&write, &valid.code).await? {
             return Err(SkillsError::CodeExists);
@@ -771,14 +761,15 @@ impl Skills {
     /// version's levels. A code with an open draft is `DraftExists`.
     pub async fn new_scale_version(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
     ) -> Result<Scale> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CATALOG_MANAGE,
@@ -802,21 +793,16 @@ impl Skills {
     /// Renames a draft scale.
     pub async fn rename_scale(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
         name: &str,
     ) -> Result<Scale> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let name = validate::name(name)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "rename_scale",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "rename_scale")
             .await?;
         let draft = scales::lock_draft(&write, scale_id).await?;
         let scale = scales::rename(&mut write, draft, name).await?;
@@ -829,21 +815,16 @@ impl Skills {
     /// level grants.
     pub async fn put_scale_level(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
         level: &Level,
     ) -> Result<Level> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::level(level)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "put_scale_level",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "put_scale_level")
             .await?;
         let draft = scales::lock_draft(&write, scale_id).await?;
         let level = scales::put_level(&mut write, &draft, valid).await?;
@@ -855,15 +836,16 @@ impl Skills {
     /// `NotFound`.
     pub async fn delete_scale_level(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
         level: i32,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CATALOG_MANAGE,
@@ -882,19 +864,14 @@ impl Skills {
     /// transaction, so one version is current.
     pub async fn publish_scale(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
     ) -> Result<Scale> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "publish_scale",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "publish_scale")
             .await?;
         let draft = scales::lock_draft(&write, scale_id).await?;
         let levels = scales::levels_of(write.sql(), draft.id).await?;
@@ -910,19 +887,14 @@ impl Skills {
     /// Retires a published scale; any other status is `NotPublished`.
     pub async fn retire_scale(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         scale_id: i64,
     ) -> Result<Scale> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "retire_scale",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "retire_scale")
             .await?;
         let scale = scales::lock(&write, scale_id)
             .await?
@@ -937,16 +909,16 @@ impl Skills {
 
     /// Discards a draft scale, with its levels, that no requirement profile
     /// uses (`ScaleInUse` otherwise).
-    pub async fn discard_scale(&self, scope: &Scope, company_id: i64, scale_id: i64) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn discard_scale(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        scale_id: i64,
+    ) -> Result<()> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "discard_scale",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "discard_scale")
             .await?;
         let draft = scales::lock_draft(&write, scale_id).await?;
         if profiles::uses_scale(&write, draft.id).await? {
@@ -961,8 +933,13 @@ impl Skills {
     // ---- Requirement profiles -------------------------------------------
 
     /// Profile versions: by code, newest version first.
-    pub async fn list_profiles(&self, scope: &Scope, company_id: i64) -> Result<Vec<Profile>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_profiles(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Profile>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         profiles::list(&**client, scope.tenant(), company_id).await
     }
@@ -970,16 +947,28 @@ impl Skills {
     /// One profile version with its ordered items and selectors.
     pub async fn get_profile(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
     ) -> Result<ProfileDetail> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_company(&**client, scope, company_id).await?;
-        let profile = profiles::get(&**client, scope.tenant(), company_id, profile_id)
+        let client = db.get().await.map_err(Error::from)?;
+        self.get_profile_on(&**client, scope, company_id, profile_id)
+            .await
+    }
+
+    pub async fn get_profile_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        profile_id: i64,
+    ) -> Result<ProfileDetail> {
+        self.current_company(client, scope, company_id).await?;
+        let profile = profiles::get(client, scope.tenant(), company_id, profile_id)
             .await?
             .ok_or(SkillsError::NotFound)?;
-        profiles::detail(&**client, profile).await
+        profiles::detail(client, profile).await
     }
 
     /// Starts version 1 of a new profile code against a published scale of
@@ -987,20 +976,15 @@ impl Skills {
     /// already uses is `CodeExists`.
     pub async fn create_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewProfile,
     ) -> Result<Profile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::new_profile(new)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "create_profile",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "create_profile")
             .await?;
         let scale = scales::require_published(&write, valid.scale_id).await?;
         if profiles::code_exists(&write, &valid.code).await? {
@@ -1016,21 +1000,16 @@ impl Skills {
     /// scale (`LevelNotOnScale`).
     pub async fn update_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         changes: &ProfileChanges,
     ) -> Result<Profile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let name = changes.name.as_deref().map(validate::name).transpose()?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "update_profile",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "update_profile")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let scale_id = match changes.scale_id {
@@ -1064,14 +1043,15 @@ impl Skills {
     /// that version lacks. A code with an open draft is `DraftExists`.
     pub async fn new_profile_version(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
     ) -> Result<NewProfileVersion> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 CATALOG_MANAGE,
@@ -1105,15 +1085,16 @@ impl Skills {
     /// profile's scale (`LevelNotOnScale`).
     pub async fn put_item(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         input: &ItemInput,
     ) -> Result<Item> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let valid = validate::item(input)?;
         let mut write = self
-            .begin(&mut client, scope, company_id, CATALOG_MANAGE, "put_item")
+            .begin(client, scope, company_id, CATALOG_MANAGE, "put_item")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         match catalog::get_skill(&write, valid.skill_id).await? {
@@ -1135,20 +1116,15 @@ impl Skills {
     /// Removes a requirement from a draft and closes the gap in the sequence.
     pub async fn remove_item(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         item_id: i64,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "remove_item",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "remove_item")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let items = profiles::items(write.sql(), draft.id).await?;
@@ -1164,15 +1140,16 @@ impl Skills {
     /// stays where it is.
     pub async fn move_item(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         item_id: i64,
         direction: Direction,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(&mut client, scope, company_id, CATALOG_MANAGE, "move_item")
+            .begin(client, scope, company_id, CATALOG_MANAGE, "move_item")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let mut items = profiles::items(write.sql(), draft.id).await?;
@@ -1200,12 +1177,13 @@ impl Skills {
     /// (`MixedSelectors`); a target listed twice is `DuplicateSelector`.
     pub async fn add_selector(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         target: Target,
     ) -> Result<Selector> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, CATALOG_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         if let Target::Position(position_id) = target {
@@ -1216,13 +1194,7 @@ impl Skills {
             }
         }
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "add_selector",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "add_selector")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let (selector_type, position_id) = match target {
@@ -1250,20 +1222,15 @@ impl Skills {
     /// Removes one target of a draft.
     pub async fn remove_selector(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         selector_id: i64,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "remove_selector",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "remove_selector")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let selector = profiles::selectors(write.sql(), draft.id)
@@ -1279,19 +1246,14 @@ impl Skills {
     /// Discards a draft profile with its items and selectors.
     pub async fn discard_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
     ) -> Result<()> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                CATALOG_MANAGE,
-                "discard_profile",
-            )
+            .begin(client, scope, company_id, CATALOG_MANAGE, "discard_profile")
             .await?;
         let draft = profiles::lock_draft(&write, profile_id).await?;
         let items = profiles::items(write.sql(), draft.id).await?;
@@ -1313,12 +1275,13 @@ impl Skills {
     /// or retired version targets from that date on (`OverlappingProfile`).
     pub async fn publish_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         effective_from: Date,
     ) -> Result<Profile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, PROFILES_PUBLISH).await?;
         self.current_company(&**client, scope, company_id).await?;
         // The positions the company exposes today, read before the
@@ -1338,7 +1301,7 @@ impl Skills {
         };
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 PROFILES_PUBLISH,
@@ -1373,15 +1336,16 @@ impl Skills {
     /// is `InvalidDate`, any other status `NotPublished`.
     pub async fn retire_profile(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         profile_id: i64,
         effective_to: Date,
     ) -> Result<Profile> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut write = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company_id,
                 PROFILES_PUBLISH,
@@ -1413,12 +1377,13 @@ impl Skills {
     /// than one is `Ambiguous`.
     pub async fn requirements(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         position_id: Option<i64>,
         as_of: Date,
     ) -> Result<Option<ProfileDetail>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         let mut matches =
             profiles::in_force(&**client, scope.tenant(), company_id, position_id, as_of).await?;
@@ -1435,10 +1400,11 @@ impl Skills {
     /// mounted).
     pub async fn position_options(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<PositionOption>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         positions::options(&self.workforce, (&**client).into(), scope, company_id).await
     }
@@ -1448,12 +1414,13 @@ impl Skills {
     /// no Organisation is mounted.
     pub async fn position_of(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         as_of: Date,
     ) -> Result<Option<i64>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         positions::position_of(
             &self.workforce,
@@ -1469,8 +1436,8 @@ impl Skills {
     // ---- Company policy --------------------------------------------------
 
     /// The company's assessment, priority and reminder policy values.
-    pub async fn policy(&self, scope: &Scope, company_id: i64) -> Result<Policy> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn policy(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Policy> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         policy::get(&self.settings, &**client, scope, company_id).await
     }
@@ -1481,18 +1448,20 @@ impl Skills {
     /// `InvalidPolicy`.
     pub async fn put_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         changes: &PolicyChanges,
     ) -> Result<Policy> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         policy::validate(changes)?;
         let mut write = self
-            .begin(&mut client, scope, company_id, POLICY_MANAGE, "put_policy")
+            .begin(client, scope, company_id, POLICY_MANAGE, "put_policy")
             .await?;
         policy::put(&self.settings, &mut write.tx, scope, company_id, changes).await?;
+        let resolved = policy::get(&self.settings, write.sql(), scope, company_id).await?;
         write.tx.commit().await?;
-        self.policy(scope, company_id).await
+        Ok(resolved)
     }
 
     // ---- Private ---------------------------------------------------------

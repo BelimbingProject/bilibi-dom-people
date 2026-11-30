@@ -3,7 +3,7 @@
 mod assessments;
 mod my;
 use crate::{Skills, SkillsError};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -17,22 +17,13 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/skills.assessment-pages";
 struct Core {
-    db: Db,
     skills: Arc<Skills>,
     instances: Arc<bilibi_system::Instances>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(
-        db: Db,
-        skills: Arc<Skills>,
-        instances: Arc<bilibi_system::Instances>,
-    ) -> Self {
-        Self(Arc::new(Core {
-            db,
-            skills,
-            instances,
-        }))
+    pub(crate) fn new(skills: Arc<Skills>, instances: Arc<bilibi_system::Instances>) -> Self {
+        Self(Arc::new(Core { skills, instances }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -49,12 +40,12 @@ impl Page<Scope, Error> for Pages {
             let html = match request.operation {
                 "assessments" => {
                     let mut p = assessments::Assessments::new(self.0.clone(), request.query)?;
-                    p.load(scope).await?;
+                    p.load(request.db, scope).await?;
                     p.render()?
                 }
                 "my" => {
                     let mut p = my::MySkills::new(self.0.clone(), request.query)?;
-                    p.load(scope).await?;
+                    p.load(request.db, scope).await?;
                     p.render()?
                 }
                 _ => return Err(Error::NotFound),
@@ -346,8 +337,14 @@ impl Company {
             banner: Html::EMPTY,
         }
     }
-    async fn load(&mut self, core: &Core, scope: &Scope, capability: &str) -> Result<()> {
-        let client = core.db.get().await?;
+    async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        core: &Core,
+        scope: &Scope,
+        capability: &str,
+    ) -> Result<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(&**client, scope, capability, self.id)
             .await
             .unwrap_or_default();
@@ -361,17 +358,23 @@ impl Company {
             .cloned();
         self.banner = core
             .instances
-            .resolve()
+            .resolve(db)
             .await?
             .banner("skills-confirm-instance", "")
             .map_err(|_| Error::Internal)?;
         Ok(())
     }
-    async fn allowed(&self, core: &Core, scope: &Scope, capability: &str) -> bool {
+    async fn allowed(
+        &self,
+        db: &bilibi_database::Db,
+        _core: &Core,
+        scope: &Scope,
+        capability: &str,
+    ) -> bool {
         let Some(company) = self.selected.as_ref() else {
             return false;
         };
-        let Ok(client) = core.db.get().await else {
+        let Ok(client) = db.get().await else {
             return false;
         };
         authorization::authorize_company(&**client, scope, company.id, capability)

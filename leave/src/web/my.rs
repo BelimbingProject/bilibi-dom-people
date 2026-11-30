@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{LeaveError, NewRequest, Request, SelfSummary, SELF_VIEW};
 use askama::Template;
-use bilibi_database::{Error, Result};
+use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -108,16 +108,21 @@ impl My {
     fn company(scope: &Scope) -> Option<i64> {
         scope.current_company().map(|id| id.get())
     }
-    pub(super) async fn load(&mut self, scope: &Scope, rows_changed: bool) -> Result<()> {
+    pub(super) async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        rows_changed: bool,
+    ) -> Result<()> {
         self.company_id = Self::company(scope);
         // No employee id is cached: every event re-resolves the account link.
         let result = async {
             let company = Self::company(scope).ok_or(LeaveError::NotLinked)?;
             let leave = &self.core.leave;
             Ok::<_, LeaveError>((
-                leave.self_summary(scope, company, None).await?,
-                leave.self_requests(scope, company).await?,
-                leave.today(scope, company).await?,
+                leave.self_summary(db, scope, company, None).await?,
+                leave.self_requests(db, scope, company).await?,
+                leave.today(db, scope, company).await?,
             ))
         }
         .await;
@@ -145,13 +150,13 @@ impl My {
         }
         Ok(())
     }
-    async fn authorized(&mut self, scope: &Scope) -> Result<Option<i64>> {
+    async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = Self::company(scope) else {
             self.flash
                 .error("Your account is not linked to a working employee in this company.");
             return Ok(None);
         };
-        let client = self.core.db.get().await?;
+        let client = db.get().await?;
         match authorization::authorize(&**client, scope, company, SELF_VIEW).await {
             Ok(_) => Ok(Some(company)),
             Err(error) => {
@@ -162,7 +167,13 @@ impl My {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, credential: &str, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<bool> {
         let kind = text(payload, "type");
         match kind.as_str() {
             "clear-flash" => self.flash.clear(payload),
@@ -171,7 +182,7 @@ impl My {
             "history_grid" => self.history_table.event(payload)?,
             "dismiss_cancel" => self.pending = None,
             "submit_request" | "cancel_request" | "confirm_cancel" => {
-                let Some(company) = self.authorized(scope).await? else {
+                let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 match kind.as_str() {
@@ -189,7 +200,7 @@ impl My {
                         .collect();
                         let result = match self.input() {
                             Ok(input) => {
-                                self.core.write(scope,credential,"submit_request","people.leave.request.submit",serde_json::json!({"company_id":company,"leave_type_id":input.leave_type_id,"starts_on":input.starts_on.to_string(),"ends_on":input.ends_on.to_string(),"day_part":input.day_part,"hours":input.hours.map(|h|h.to_string()).unwrap_or_default(),"reason":input.reason.unwrap_or_default(),"request_key":input.request_key})).await
+                                self.core.write(db, scope,credential,"submit_request","people.leave.request.submit",serde_json::json!({"company_id":company,"leave_type_id":input.leave_type_id,"starts_on":input.starts_on.to_string(),"ends_on":input.ends_on.to_string(),"day_part":input.day_part,"hours":input.hours.map(|h|h.to_string()).unwrap_or_default(),"reason":input.reason.unwrap_or_default(),"request_key":input.request_key})).await
                             }
                             Err(error) => Err(error),
                         };
@@ -205,7 +216,7 @@ impl My {
                     "cancel_request" => {
                         let id = params::positive_id(payload.get("id").and_then(Value::as_str));
                         // Re-read own records before opening a confirmation.
-                        self.load(scope, false).await?;
+                        self.load(db, scope, false).await?;
                         if let Some(r) = self
                             .requests
                             .iter()
@@ -225,6 +236,7 @@ impl My {
                             match self
                                 .core
                                 .write(
+                                    db,
                                     scope,
                                     credential,
                                     "confirm_cancel",
@@ -479,12 +491,12 @@ impl LiveState<Scope, Error> for My {
         Box::pin(async move {
             let changed = match request.input {
                 LiveInput::Event(payload) => {
-                    self.event(request.scope, request.credential, payload)
+                    self.event(request.db, request.scope, request.credential, payload)
                         .await?
                 }
                 _ => true,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {
                 html: self.render()?,
                 rows: self.requests.len(),

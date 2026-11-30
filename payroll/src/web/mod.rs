@@ -22,19 +22,14 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) const PAGES: &str = "people/payroll.setup_pages";
 const NO_PERMISSION: &str = "You cannot change this company's payroll setup.";
 struct Core {
-    db: Db,
     payroll: Arc<Payroll>,
     display: bilibi_datetime::DisplayPolicy,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, payroll: Arc<Payroll>) -> Self {
+    pub(crate) fn new(payroll: Arc<Payroll>) -> Self {
         let display = bilibi_datetime::DisplayPolicy::new(payroll.settings.clone());
-        Self(Arc::new(Core {
-            db,
-            payroll,
-            display,
-        }))
+        Self(Arc::new(Core { payroll, display }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -49,7 +44,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = State::new(self.0.clone(), request.operation, request.query)?;
             state
-                .load(request.scope.ok_or(Error::Unauthorized)?)
+                .load(request.db, request.scope.ok_or(Error::Unauthorized)?)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -289,11 +284,11 @@ impl State {
                 .date(),
         })
     }
-    async fn load(&mut self, scope: &Scope) -> Result<()> {
+    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         self.today = jiff::Timestamp::now()
             .to_zoned(jiff::tz::TimeZone::UTC)
             .date();
-        let c = self.core.db.get().await?;
+        let c = db.get().await?;
         let cap = if self.operation == "attendance_mappings" {
             ATTENDANCE_MAPPINGS_MANAGE
         } else {
@@ -325,7 +320,6 @@ impl State {
                 "en",
             )
             .await?;
-        drop(c);
         self.setup = None;
         self.attendance = None;
         self.sources.clear();
@@ -338,25 +332,29 @@ impl State {
         self.can_map = self
             .core
             .payroll
-            .allowed(scope, company.id, ATTENDANCE_MAPPINGS_MANAGE)
+            .allowed(db, scope, company.id, ATTENDANCE_MAPPINGS_MANAGE)
             .await;
         if self.operation == "attendance_mappings" {
             self.attendance = self
                 .core
                 .payroll
-                .attendance_allowances(scope, company.id, self.today)
+                .attendance_allowances(db, scope, company.id, self.today)
                 .await
                 .ok();
             if !self.can_map || self.attendance.is_none() {
                 self.pending = None;
             }
         } else {
-            self.can_manage = self.core.payroll.allowed(scope, company.id, MANAGE).await;
-            self.setup = self.core.payroll.setup(scope, company.id).await.ok();
+            self.can_manage = self
+                .core
+                .payroll
+                .allowed(db, scope, company.id, MANAGE)
+                .await;
+            self.setup = self.core.payroll.setup(db, scope, company.id).await.ok();
             self.sources = self
                 .core
                 .payroll
-                .sources(scope, company.id)
+                .sources(db, scope, company.id)
                 .await
                 .unwrap_or_default();
             if !self.can_manage || self.setup.is_none() {
@@ -365,14 +363,14 @@ impl State {
         }
         Ok(())
     }
-    async fn authorized(&mut self, scope: &Scope) -> Option<i64> {
+    async fn authorized(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Option<i64> {
         let cap = if self.operation == "attendance_mappings" {
             ATTENDANCE_MAPPINGS_MANAGE
         } else {
             MANAGE
         };
         if let Some(company) = self.company_id {
-            if self.core.payroll.allowed(scope, company, cap).await {
+            if self.core.payroll.allowed(db, scope, company, cap).await {
                 return Some(company);
             }
         }
@@ -418,7 +416,12 @@ impl State {
             }
         }
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<()> {
         let event = text(payload, "type");
         match event.as_str() {
             "clear-flash" => {
@@ -430,7 +433,7 @@ impl State {
                 return Ok(());
             }
             "select_company" => {
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
                 if self.companies.iter().any(|c| Some(c.id) == chosen) {
                     self.company_id = chosen;
@@ -466,12 +469,12 @@ impl State {
         if !writes.contains(&event.as_str()) {
             return Err(Error::Invalid);
         }
-        let Some(company) = self.authorized(scope).await else {
+        let Some(company) = self.authorized(db, scope).await else {
             return Ok(());
         };
         match event.as_str() {
             "prepare_lock" => {
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 let id = params::positive_id(payload.get("id").and_then(Value::as_str));
                 self.pending = self
                     .setup
@@ -496,7 +499,7 @@ impl State {
                     let result = if selected == company {
                         self.core
                             .payroll
-                            .lock_run(scope, company, run)
+                            .lock_run(db, scope, company, run)
                             .await
                             .map(|_| ())
                     } else {
@@ -518,7 +521,7 @@ impl State {
                     let result = if selected == company {
                         self.core
                             .payroll
-                            .freeze_setup(scope, company, period, &currency)
+                            .freeze_setup(db, scope, company, period, &currency)
                             .await
                             .map(|_| ())
                     } else {
@@ -534,7 +537,7 @@ impl State {
                 let period = draft.id("period_id");
                 let currency = draft.get("currency").to_owned();
                 self.drafts.insert(event.clone(), draft);
-                self.load(scope).await?;
+                self.load(db, scope).await?;
                 self.pending = self.setup.as_ref().and_then(|s| {
                     let p = s.periods.iter().find(|p| Some(p.id) == period)?;
                     if s.country.is_empty()
@@ -564,7 +567,7 @@ impl State {
                 };
                 self.drafts
                     .insert(event.clone(), Draft::read(payload, namespace));
-                let result = self.write(scope, company, &event).await;
+                let result = self.write(db, scope, company, &event).await;
                 self.outcome(&event, result);
             }
         }
@@ -602,7 +605,7 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
                 LiveInput::Params(query) => {
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));
@@ -611,7 +614,7 @@ impl LiveState<Scope, Error> for State {
                 }
                 LiveInput::Refresh => {}
             }
-            self.load(request.scope).await?;
+            self.load(request.db, request.scope).await?;
             // The first live patch restores scroll after native autofocus.
             // A same-document fragment navigation runs after that patch and
             // preserves company queries and framed-page state without JS here.

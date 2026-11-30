@@ -308,7 +308,6 @@ pub struct PositionScan {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Organisation {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     workforce: Arc<Workforce>,
 }
@@ -380,18 +379,19 @@ impl Organisation {
     /// (another company's, or missing, is `NotFound`).
     pub async fn create_position(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewPosition,
     ) -> Result<Position> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
         let valid = positions::validate_position(new).map_err(OrganisationError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.organisation.create_position"),
             )
             .await?;
@@ -414,18 +414,19 @@ impl Organisation {
     /// company (`NotFound`).
     pub async fn set_parent(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         position_id: i64,
         parent_id: Option<i64>,
     ) -> Result<Position> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.organisation.set_parent"),
             )
             .await?;
@@ -457,19 +458,20 @@ impl Organisation {
     /// `effective_from`, as Bilimbi reports the constraint).
     pub async fn record_version(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         position_id: i64,
         new: &NewVersion,
     ) -> Result<PositionVersion> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
         let valid = positions::validate_version(new).map_err(OrganisationError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.organisation.record_version"),
             )
             .await?;
@@ -497,12 +499,13 @@ impl Organisation {
     /// ("violates an exclusion constraint", on `effective_from`).
     pub async fn assign(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         position_id: i64,
         new: &NewAssignment,
     ) -> Result<Assignment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
         let valid = positions::validate_assignment(new).map_err(OrganisationError::Invalid)?;
@@ -514,10 +517,7 @@ impl Organisation {
         }
         let mut tx = self
             .mutations
-            .begin(
-                &mut client,
-                scope.mutation_context("people.organisation.assign"),
-            )
+            .begin(client, scope.mutation_context("people.organisation.assign"))
             .await?;
         lock_company(tx.sql(), scope, company_id).await?;
         let position = positions::find(tx.sql(), company_id, position_id)
@@ -565,18 +565,19 @@ impl Organisation {
     /// actor, in the same transaction.
     pub async fn end_assignment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         assignment_id: i64,
         effective_to: Date,
     ) -> Result<Assignment> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.organisation.end_assignment"),
             )
             .await?;
@@ -632,13 +633,14 @@ impl Organisation {
     /// only the ids at or below `high_water_id` it did not see.
     pub async fn scan_positions(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         as_of: Date,
         page_size: i64,
         cursor: Option<&str>,
     ) -> Result<PositionScan> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.scan_positions_on(&**client, scope, company_id, as_of, page_size, cursor)
             .await
     }
@@ -687,8 +689,8 @@ impl Organisation {
     }
 
     /// How many positions the company has, for an explorer's pagination.
-    pub async fn count_positions(&self, scope: &Scope, company_id: i64) -> Result<i64> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn count_positions(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<i64> {
+        let client = db.get().await.map_err(Error::from)?;
         self.live_company(&**client, scope, company_id).await?;
         positions::count(&**client, company_id).await
     }

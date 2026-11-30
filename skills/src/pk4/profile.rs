@@ -104,8 +104,8 @@ impl ProfilePage {
             redirect: None,
         })
     }
-    async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        self.company.load(&self.core, scope, false).await?;
+    async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope, changed: bool) -> Result<()> {
+        self.company.load(db, &self.core, scope, false).await?;
         self.profile = None;
         self.skills.clear();
         self.scales.clear();
@@ -115,21 +115,21 @@ impl ProfilePage {
         if let (Some(c), Some(id)) = (self.company.id, self.id) {
             let s = &self.core.skills;
             if let (Ok(profile), Ok(skills), Ok(scales)) = (
-                s.get_profile(scope, c, id).await,
-                s.list_skills(scope, c).await,
-                s.list_scales(scope, c).await,
+                s.get_profile(db, scope, c, id).await,
+                s.list_skills(db, scope, c).await,
+                s.list_scales(db, scope, c).await,
             ) {
                 self.profile = Some(profile);
                 self.skills = skills;
                 self.scales = scales;
-                self.positions = s.position_options(scope, c).await.unwrap_or_default();
+                self.positions = s.position_options(db, scope, c).await.unwrap_or_default();
                 self.can_manage = self
                     .company
-                    .allowed(&self.core, scope, CATALOG_MANAGE)
+                    .allowed(db, &self.core, scope, CATALOG_MANAGE)
                     .await;
                 self.can_publish = self
                     .company
-                    .allowed(&self.core, scope, PROFILES_PUBLISH)
+                    .allowed(db, &self.core, scope, PROFILES_PUBLISH)
                     .await;
             }
         }
@@ -144,8 +144,8 @@ impl ProfilePage {
         }
         Ok(())
     }
-    async fn authorize(&mut self, scope: &Scope, cap: &str) -> bool {
-        if self.company.allowed(&self.core, scope, cap).await {
+    async fn authorize(&mut self, db: &bilibi_database::Db, scope: &Scope, cap: &str) -> bool {
+        if self.company.allowed(db, &self.core, scope, cap).await {
             true
         } else {
             self.pending = None;
@@ -167,7 +167,12 @@ impl ProfilePage {
             });
         }
     }
-    async fn event(&mut self, scope: &Scope, p: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        p: &Value,
+    ) -> Result<bool> {
         let event = text(p, "type");
         match event {
             "dismiss_flash" => {
@@ -201,7 +206,7 @@ impl ProfilePage {
         } else {
             CATALOG_MANAGE
         };
-        if !self.authorize(scope, cap).await {
+        if !self.authorize(db, scope, cap).await {
             return Ok(true);
         }
         if event != "confirm" {
@@ -227,6 +232,7 @@ impl ProfilePage {
                 let result = match text(p, "item[weight_percent]").trim().parse::<Decimal>() {
                     Ok(weight) => {
                         s.put_item(
+                            db,
                             scope,
                             c,
                             id,
@@ -268,7 +274,7 @@ impl ProfilePage {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.add_selector(scope, c, id, target).await,
+                    s.add_selector(db, scope, c, id, target).await,
                     "Target added.",
                     "The requirement profile could not be changed.",
                 );
@@ -284,7 +290,7 @@ impl ProfilePage {
                     } else {
                         Direction::Down
                     };
-                    let result = s.move_item(scope, c, id, item.id, direction).await;
+                    let result = s.move_item(db, scope, c, id, item.id, direction).await;
                     self.respond(result, "Requirement moved.");
                 }
             }
@@ -318,7 +324,7 @@ impl ProfilePage {
                 return Ok(false);
             }
             "new_version" => {
-                self.new_version(scope, c, id).await;
+                self.new_version(db, scope, c, id).await;
             }
             "discard" => {
                 self.decision(Command::Discard, label);
@@ -331,6 +337,7 @@ impl ProfilePage {
                     f,
                     &mut self.flash,
                     s.update_profile(
+                        db,
                         scope,
                         c,
                         id,
@@ -381,25 +388,25 @@ impl ProfilePage {
                 {
                     match pending.command {
                         Command::Publish(date) => {
-                            let r = s.publish_profile(scope, c, id, date).await;
+                            let r = s.publish_profile(db, scope, c, id, date).await;
                             self.respond(r, "Profile published.");
                         }
                         Command::Retire(date) => {
-                            let r = s.retire_profile(scope, c, id, date).await;
+                            let r = s.retire_profile(db, scope, c, id, date).await;
                             self.respond(r, "Profile retired.");
                         }
                         Command::Discard => {
-                            let r = s.discard_profile(scope, c, id).await;
+                            let r = s.discard_profile(db, scope, c, id).await;
                             if self.respond(r, "Draft discarded.") {
                                 self.redirect = Some(format!("/people/skills?company_id={c}"));
                             }
                         }
                         Command::RemoveItem(item) => {
-                            let r = s.remove_item(scope, c, id, item).await;
+                            let r = s.remove_item(db, scope, c, id, item).await;
                             self.respond(r, "Requirement removed.");
                         }
                         Command::RemoveSelector(selector) => {
-                            let r = s.remove_selector(scope, c, id, selector).await;
+                            let r = s.remove_selector(db, scope, c, id, selector).await;
                             self.respond(r, "Target removed.");
                         }
                     }
@@ -427,11 +434,17 @@ impl ProfilePage {
             _ => true,
         }
     }
-    async fn new_version(&mut self, scope: &Scope, company: i64, id: i64) {
+    async fn new_version(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) {
         match self
             .core
             .skills
-            .new_profile_version(scope, company, id)
+            .new_profile_version(db, scope, company, id)
             .await
         {
             Ok(new) => {
@@ -835,9 +848,9 @@ impl LiveState<Scope, Error> for ProfilePage {
                     self.id = id;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.scope, p).await?,
+                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
             };
-            self.load(request.scope, changed).await?;
+            self.load(request.db, request.scope, changed).await?;
             let redirect = self.redirect.take();
             let flash = if redirect.is_some() {
                 self.flash.0.clone()

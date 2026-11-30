@@ -14,14 +14,16 @@ async fn main() -> Result<()> {
     bilibi_extensions::link();
     let url = std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?;
     let command = std::env::args().nth(1).ok_or(Error::Invalid)?;
-    let db = bilibi_database::pool(&url)?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     if command == "prepare" {
-        bilibi_database::migrate(&db, &modules).await?;
-        bilibi_walkthrough_fixture::install(&db).await?;
+        bilibi_database::migrate(db, &modules).await?;
+        bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -37,11 +39,11 @@ async fn main() -> Result<()> {
         .await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     match command.as_str() {
-        "prepare" => prepare(&services, &admin).await?,
+        "prepare" => prepare(db, &services, &admin).await?,
         "unlink-staff" => {
             services
                 .get::<bilibi_user::UserService>("core/user.accounts")?
-                .unlink(&admin, 3)
+                .unlink(db, &admin, 3)
                 .await
                 .map_err(|_| Error::Internal)?;
         }
@@ -73,6 +75,7 @@ async fn main() -> Result<()> {
                 let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
                 users
                     .link_person(
+                        db,
                         &admin,
                         3,
                         bilibi_party_ids::PersonId::new(employment.person_id)
@@ -81,6 +84,7 @@ async fn main() -> Result<()> {
                     .await
                     .map_err(|_| Error::Internal)?;
                 bilibi_people_walkthrough::give_staff_desk(
+                    db,
                     &users,
                     &admin,
                     3,
@@ -103,6 +107,7 @@ async fn main() -> Result<()> {
                     .employee_id;
                 workforce
                     .update_employment(
+                        db,
                         &admin,
                         1,
                         employee_id,
@@ -123,6 +128,7 @@ async fn main() -> Result<()> {
             for (key, enabled) in [(RECORDS_WORKSPACE_VIEW, true), (RECORDS_VIEW, false)] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         3,
                         key,
@@ -152,6 +158,7 @@ async fn main() -> Result<()> {
             };
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -168,18 +175,21 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<()> {
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
+async fn prepare(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &bilibi_tenancy::Scope,
+) -> Result<()> {
     let client = db.get().await?;
     let manager = services
         .get::<Authentication>("base/tenancy.authentication")?
         .authenticate(&**client, 1, 1, "training-records-proof".into())
         .await?;
-    drop(client);
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in CAPABILITIES {
         grants
             .set_direct(
+                db,
                 admin,
                 1,
                 key,
@@ -192,6 +202,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     for key in [RECORDS_WORKSPACE_VIEW, PASSPORT_MY_VIEW, PASSPORT_GENERATE] {
         grants
             .set_direct(
+                db,
                 admin,
                 3,
                 key,
@@ -203,6 +214,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     }
     grants
         .set_direct(
+            db,
             admin,
             3,
             RECORDS_VIEW,
@@ -211,6 +223,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         .await?;
     grants
         .set_direct(
+            db,
             admin,
             1,
             bilibi_people_workforce::EMPLOYMENT_VIEW,
@@ -224,6 +237,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     )?;
     references
         .create_entry(
+            db,
             admin,
             1,
             &bilibi_people_reference_data::NewEntry::new(
@@ -238,6 +252,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         services.get::<bilibi_people_workforce::Workforce>(bilibi_people_workforce::SERVICE)?;
     let own = workforce
         .create_employment(
+            db,
             admin,
             1,
             &bilibi_people_workforce::NewEmployment::new(
@@ -257,6 +272,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     let person = services
         .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
         .create(
+            db,
             admin,
             &bilibi_person::PersonInput {
                 name: "Sam Staff".into(),
@@ -270,6 +286,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     let affiliation = services
         .get::<bilibi_affiliation::AffiliationService>(bilibi_affiliation::SERVICE)?
         .create(
+            db,
             admin,
             &bilibi_affiliation::AffiliationInput {
                 person_id: person.id,
@@ -285,6 +302,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         .await?;
     let staff = workforce
         .create_employment(
+            db,
             admin,
             1,
             &bilibi_people_workforce::NewEmployment {
@@ -303,10 +321,11 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         .id;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users
-        .link_person(admin, 3, person.id)
+        .link_person(db, admin, 3, person.id)
         .await
         .map_err(|_| Error::Internal)?;
     bilibi_people_walkthrough::give_staff_desk(
+        db,
         &users,
         admin,
         3,
@@ -329,10 +348,10 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         ("artifacts.retention_days", serde_json::json!(30)),
         ("artifacts.purge_max_attempts", serde_json::json!(1)),
     ] {
-        let mut connection = db.get().await?;
+        let connection = db.get_mut().await?;
         let mut tx = mutations
             .begin(
-                &mut connection,
+                connection,
                 admin.mutation_context("people.training.browser.configure"),
             )
             .await?;
@@ -345,6 +364,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     let course = prepared(
         training
             .create_course(
+                db,
                 &manager,
                 1,
                 &NewCourse {
@@ -358,6 +378,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
     let event = prepared(
         training
             .create_event(
+                db,
                 &manager,
                 1,
                 &NewEvent {
@@ -373,6 +394,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         let session = prepared(
             training
                 .create_session(
+                    db,
                     &manager,
                     1,
                     &NewSession {
@@ -389,6 +411,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
         let fact = prepared(
             training
                 .record(
+                    db,
                     &manager,
                     1,
                     &NewAttendance {
@@ -406,6 +429,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
             prepared(
                 training
                     .attach(
+                        db,
                         &manager,
                         1,
                         fact.id,
@@ -417,6 +441,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
                 prepared(
                     training
                         .record(
+                            db,
                             &manager,
                             1,
                             &NewAttendance {
@@ -437,6 +462,7 @@ async fn prepare(services: &Services, admin: &bilibi_tenancy::Scope) -> Result<(
             prepared(
                 training
                     .record(
+                        db,
                         &manager,
                         1,
                         &NewAttendance {

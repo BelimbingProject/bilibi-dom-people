@@ -105,6 +105,7 @@ async fn refused(client: &tokio_postgres::Client, step: &str, sql: &str, id: i64
 
 /// Runs the block against the Workforce block's records.
 pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     context: Context<'_>,
@@ -131,18 +132,19 @@ pub(crate) async fn run(
     // Currencies: empty until an operator chooses them.
     show(
         &format!("manager reads company {company}'s claim currencies"),
-        claims.currencies(manager, company).await,
+        claims.currencies(db, manager, company).await,
     );
     show(
         "viewer sets the claim currencies",
         claims
-            .put_currencies(viewer, company, &["USD".into()])
+            .put_currencies(db, viewer, company, &["USD".into()])
             .await,
     );
     show(
         "manager sets the claim currencies to 'usd', 'MYR' and 'myr' again",
         claims
             .put_currencies(
+                db,
                 manager,
                 company,
                 &["usd".into(), "MYR".into(), " myr ".into()],
@@ -152,13 +154,13 @@ pub(crate) async fn run(
     show(
         "manager sets a two-letter currency",
         claims
-            .put_currencies(manager, company, &["US".into()])
+            .put_currencies(db, manager, company, &["US".into()])
             .await,
     );
     show(
         "manager sets twenty-one currencies",
         claims
-            .put_currencies(manager, company, &vec!["USD".into(); 21])
+            .put_currencies(db, manager, company, &vec!["USD".into(); 21])
             .await,
     );
 
@@ -167,6 +169,7 @@ pub(crate) async fn run(
         "manager adds the category Travel",
         claims
             .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -180,6 +183,7 @@ pub(crate) async fn run(
         "manager adds the category code 'travel' again",
         claims
             .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -193,6 +197,7 @@ pub(crate) async fn run(
         "manager adds a category with a blank code and a 121-character name",
         claims
             .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -206,6 +211,7 @@ pub(crate) async fn run(
         "viewer adds a category",
         claims
             .create_category(
+                db,
                 viewer,
                 company,
                 &NewCategory {
@@ -219,6 +225,7 @@ pub(crate) async fn run(
         "manager adds the claim type Mileage (receipts always, all employees)",
         claims
             .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -235,6 +242,7 @@ pub(crate) async fn run(
         "manager adds the claim type Meals (receipts above a threshold)",
         claims
             .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -251,6 +259,7 @@ pub(crate) async fn run(
         "manager adds the claim type Phone (no receipts, assigned only)",
         claims
             .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -267,6 +276,7 @@ pub(crate) async fn run(
         "manager adds a claim type in a category that does not exist",
         claims
             .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -283,6 +293,7 @@ pub(crate) async fn run(
         "manager adds a claim type with the receipt rule 'maybe' and the eligibility 'friends'",
         claims
             .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -297,19 +308,19 @@ pub(crate) async fn run(
     );
     show(
         &format!("manager lists company {company}'s categories"),
-        claims.categories(manager, company).await,
+        claims.categories(db, manager, company).await,
     );
     show(
         &format!("viewer lists company {company}'s claim types"),
-        claims.claim_types(viewer, company).await,
+        claims.claim_types(db, viewer, company).await,
     );
     show(
         &format!("manager lists company {other_company}'s claim types"),
-        claims.claim_types(manager, other_company).await,
+        claims.claim_types(db, manager, other_company).await,
     );
     show(
         "manager lists a company that does not exist",
-        claims.claim_types(manager, i64::MAX).await,
+        claims.claim_types(db, manager, i64::MAX).await,
     );
 
     // Policies: a period, a currency from the list, limits and the threshold.
@@ -327,6 +338,7 @@ pub(crate) async fn run(
         "manager adds a Mileage policy for 2026 in USD with a 100.00 per-claim limit",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -341,6 +353,7 @@ pub(crate) async fn run(
         "manager adds a Mileage policy from June 2026 (overlapping)",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &policy(mileage.id, date(2026, 6, 1), None, "USD"),
@@ -351,6 +364,7 @@ pub(crate) async fn run(
         "manager adds a Meals policy in EUR (not a company currency)",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &policy(meals.id, date(2026, 1, 1), None, "EUR"),
@@ -361,6 +375,7 @@ pub(crate) async fn run(
         "manager adds a Meals policy without a receipt threshold",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &policy(meals.id, date(2026, 1, 1), None, "MYR"),
@@ -370,7 +385,7 @@ pub(crate) async fn run(
     show(
         "manager adds a Meals policy ending before it starts, with a three-decimal limit and a negative yearly limit",
         claims
-            .create_policy(
+            .create_policy(db,
                 manager,
                 company,
                 &NewPolicy {
@@ -386,6 +401,7 @@ pub(crate) async fn run(
         "manager adds a policy for a claim type that does not exist",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &policy(i64::MAX, date(2026, 1, 1), None, "MYR"),
@@ -396,6 +412,7 @@ pub(crate) async fn run(
         "manager adds an open-ended Meals policy in MYR with a 25.00 receipt threshold",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -410,6 +427,7 @@ pub(crate) async fn run(
         "manager adds a Mileage policy with a 1,000,000,000,000.00 limit",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -423,6 +441,7 @@ pub(crate) async fn run(
         "manager adds an open-ended Phone policy in MYR with a threshold (dropped: no receipts)",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -435,31 +454,32 @@ pub(crate) async fn run(
     show(
         "manager ends the 2026 Mileage policy on 2026-12-31",
         claims
-            .end_policy(manager, company, mileage_2026.id, date(2026, 12, 31))
+            .end_policy(db, manager, company, mileage_2026.id, date(2026, 12, 31))
             .await,
     );
     show(
         "manager ends it again",
         claims
-            .end_policy(manager, company, mileage_2026.id, date(2026, 11, 30))
+            .end_policy(db, manager, company, mileage_2026.id, date(2026, 11, 30))
             .await,
     );
     show(
         "manager ends the Meals policy before it started",
         claims
-            .end_policy(manager, company, meals_policy.id, date(2025, 12, 31))
+            .end_policy(db, manager, company, meals_policy.id, date(2025, 12, 31))
             .await,
     );
     show(
         "manager ends a policy that does not exist",
         claims
-            .end_policy(manager, company, i64::MAX, date(2026, 12, 31))
+            .end_policy(db, manager, company, i64::MAX, date(2026, 12, 31))
             .await,
     );
     show(
         "manager adds a Mileage policy from 2027 (no overlap now)",
         claims
             .create_policy(
+                db,
                 manager,
                 company,
                 &policy(mileage.id, date(2027, 1, 1), None, "USD"),
@@ -468,7 +488,7 @@ pub(crate) async fn run(
     );
     show(
         &format!("manager lists company {company}'s policies"),
-        claims.policies(manager, company).await,
+        claims.policies(db, manager, company).await,
     );
 
     // What is open to whom.
@@ -476,37 +496,41 @@ pub(crate) async fn run(
         "open claim types today, every eligibility",
         show(
             "manager reads the claim types open today",
-            claims.open_claim_types(manager, company, None, None).await,
+            claims
+                .open_claim_types(db, manager, company, None, None)
+                .await,
         ),
     );
     print_open(
         "open to the manager's own employee",
         show(
             "manager reads the claim types open to themselves",
-            claims.self_open_claim_types(manager, company).await,
+            claims.self_open_claim_types(db, manager, company).await,
         ),
     );
     show(
         "manager resolves their own employee",
-        claims.self_service_employee(manager, company).await,
+        claims.self_service_employee(db, manager, company).await,
     );
     show(
         "admin (grant-all, no affiliation) reads the claim types open to themselves",
-        claims.self_open_claim_types(admin, company).await,
+        claims.self_open_claim_types(db, admin, company).await,
     );
     show(
         "staff (linked, without the submit grant) reads the claim types open to themselves",
-        claims.self_open_claim_types(&staff, company).await,
+        claims.self_open_claim_types(db, &staff, company).await,
     );
     show(
         &format!("contractor reads the claim types open to themselves at company {other_company}"),
         claims
-            .self_open_claim_types(contractor, other_company)
+            .self_open_claim_types(db, contractor, other_company)
             .await,
     );
     show(
         &format!("manager reads the claim types open to themselves at company {other_company}"),
-        claims.self_open_claim_types(manager, other_company).await,
+        claims
+            .self_open_claim_types(db, manager, other_company)
+            .await,
     );
 
     // Assignments open the assigned-only type to Sam Staff.
@@ -514,6 +538,7 @@ pub(crate) async fn run(
         "manager adds the assignment Field staff from 2026-01-01",
         claims
             .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -529,6 +554,7 @@ pub(crate) async fn run(
         "manager adds an assignment ending before it starts",
         claims
             .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -542,54 +568,75 @@ pub(crate) async fn run(
     );
     show(
         &format!("manager lists company {company}'s assignable employees"),
-        claims.assignable_employees(manager, company).await,
+        claims.assignable_employees(db, manager, company).await,
     );
     show(
         "manager sets Field staff's members to Phone and Sam Staff",
         claims
-            .set_assignment_members(manager, company, field.id, &[phone.id], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[phone.id],
+                &[staff_employment],
+            )
             .await,
     );
     show(
         "manager sets the same members again (no change)",
         claims
-            .set_assignment_members(manager, company, field.id, &[phone.id], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[phone.id],
+                &[staff_employment],
+            )
             .await,
     );
     show(
         "manager sets a member employee that does not exist",
         claims
-            .set_assignment_members(manager, company, field.id, &[phone.id], &[i64::MAX])
+            .set_assignment_members(db, manager, company, field.id, &[phone.id], &[i64::MAX])
             .await,
     );
     show(
         "manager sets a member claim type that does not exist",
         claims
-            .set_assignment_members(manager, company, field.id, &[i64::MAX], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[i64::MAX],
+                &[staff_employment],
+            )
             .await,
     );
     show(
         "manager sets members with an id of zero",
         claims
-            .set_assignment_members(manager, company, field.id, &[0], &[])
+            .set_assignment_members(db, manager, company, field.id, &[0], &[])
             .await,
     );
     show(
         "viewer sets Field staff's members",
         claims
-            .set_assignment_members(viewer, company, field.id, &[], &[])
+            .set_assignment_members(db, viewer, company, field.id, &[], &[])
             .await,
     );
     show(
         &format!("manager lists company {company}'s assignments"),
-        claims.assignments(manager, company).await,
+        claims.assignments(db, manager, company).await,
     );
     print_open(
         "open to Sam Staff today",
         show(
             "manager reads the claim types open to Sam Staff today",
             claims
-                .open_claim_types(manager, company, None, Some(staff_employment))
+                .open_claim_types(db, manager, company, None, Some(staff_employment))
                 .await,
         ),
     );
@@ -598,20 +645,20 @@ pub(crate) async fn run(
         show(
             "manager reads the claim types open to their own employee today",
             claims
-                .open_claim_types(manager, company, None, Some(manager_employment))
+                .open_claim_types(db, manager, company, None, Some(manager_employment))
                 .await,
         ),
     );
     show(
         "manager ends Field staff on 2026-12-31",
         claims
-            .end_assignment(manager, company, field.id, date(2026, 12, 31))
+            .end_assignment(db, manager, company, field.id, date(2026, 12, 31))
             .await,
     );
     show(
         "manager ends it again",
         claims
-            .end_assignment(manager, company, field.id, date(2027, 1, 31))
+            .end_assignment(db, manager, company, field.id, date(2027, 1, 31))
             .await,
     );
     print_open(
@@ -620,6 +667,7 @@ pub(crate) async fn run(
             "manager reads the claim types open to Sam Staff on 2027-01-15",
             claims
                 .open_claim_types(
+                    db,
                     manager,
                     company,
                     Some(date(2027, 1, 15)),
@@ -633,38 +681,40 @@ pub(crate) async fn run(
     show(
         "manager deactivates the category Travel",
         claims
-            .set_category_active(manager, company, travel.id, false)
+            .set_category_active(db, manager, company, travel.id, false)
             .await,
     );
     print_open(
         "open while Travel is inactive",
         show(
             "manager reads the claim types open today",
-            claims.open_claim_types(manager, company, None, None).await,
+            claims
+                .open_claim_types(db, manager, company, None, None)
+                .await,
         ),
     );
     show(
         "manager reactivates the category Travel",
         claims
-            .set_category_active(manager, company, travel.id, true)
+            .set_category_active(db, manager, company, travel.id, true)
             .await,
     );
     show(
         "manager deactivates the claim type Phone",
         claims
-            .set_claim_type_active(manager, company, phone.id, false)
+            .set_claim_type_active(db, manager, company, phone.id, false)
             .await,
     );
     show(
         "manager deactivates a claim type that does not exist",
         claims
-            .set_claim_type_active(manager, company, i64::MAX, false)
+            .set_claim_type_active(db, manager, company, i64::MAX, false)
             .await,
     );
     show(
         "manager reactivates the claim type Phone",
         claims
-            .set_claim_type_active(manager, company, phone.id, true)
+            .set_claim_type_active(db, manager, company, phone.id, true)
             .await,
     );
 
@@ -715,6 +765,7 @@ pub(crate) async fn run(
 /// After PW1 creates a pending employment, prove that it is assignable even
 /// though it is absent from Workforce's working-staff directory.
 pub(crate) async fn all_status_members(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
     company: i64,
@@ -722,7 +773,7 @@ pub(crate) async fn all_status_members(
     let claims = services.get::<Claims>(CLAIMS)?;
     let employees = saved(show(
         "Claims picker includes pending employments",
-        claims.assignable_employees(manager, company).await,
+        claims.assignable_employees(db, manager, company).await,
     ))?;
     let pending = employees
         .iter()
@@ -732,6 +783,7 @@ pub(crate) async fn all_status_members(
         "manager creates an assignment for pending staff",
         claims
             .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -744,7 +796,7 @@ pub(crate) async fn all_status_members(
             .await,
     ))?;
     let types = claims
-        .claim_types(manager, company)
+        .claim_types(db, manager, company)
         .await
         .map_err(|_| Error::Internal)?;
     let phone = types
@@ -754,17 +806,25 @@ pub(crate) async fn all_status_members(
     saved(show(
         "manager assigns a pending employee to Phone",
         claims
-            .set_assignment_members(manager, company, assignment.id, &[phone.id], &[pending.id])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                assignment.id,
+                &[phone.id],
+                &[pending.id],
+            )
             .await,
     ))?;
     Ok(())
 }
 
 walkthrough_step!("claims", after = ["skills_catalog"], |ctx| async move {
-    let client = ctx.db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     // Claims (slice PC1): currencies, catalog, policies and assignments, on
     // the employments created above.
     crate::claims::run(
+        &mut ctx.db,
         &ctx.services,
         &client,
         crate::claims::Context {
@@ -790,7 +850,8 @@ walkthrough_step!(
     after = ["leave_after_unlink"],
     |ctx| async move {
         // Claims assignment pickers include the pending employment PW1 created.
-        crate::claims::all_status_members(&ctx.services, &ctx.manager, crate::COMPANY).await?;
+        crate::claims::all_status_members(&mut ctx.db, &ctx.services, &ctx.manager, crate::COMPANY)
+            .await?;
 
         Ok(())
     }

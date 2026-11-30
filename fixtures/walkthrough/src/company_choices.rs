@@ -2,7 +2,8 @@
 //! Standalone proof on an empty disposable database, with browser records.
 use bilibi_authz::grants::Grants;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
 use bilibi_people_workforce::{authorization, SETTINGS_MANAGE};
@@ -14,28 +15,31 @@ async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, 1, 4, "company choices proof".into())
         .await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     for key in grants.vocabulary().capabilities.keys() {
         if key.starts_with("people.") || *key == bilibi_company::TENANT_WIDE {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -69,7 +73,7 @@ async fn run(url: &str) -> Result<()> {
             ),
             ..Default::default()
         };
-        let company = match companies.create_company(&admin, &new).await? {
+        let company = match companies.create_company(db, &admin, &new).await? {
             CreateOutcome::Created(company) => company,
             CreateOutcome::Refused(errors) => {
                 eprintln!("company refused: {errors:?}");
@@ -78,6 +82,7 @@ async fn run(url: &str) -> Result<()> {
         };
         references
             .create_entry(
+                db,
                 &manager,
                 company.id,
                 &NewEntry::new(
@@ -93,7 +98,7 @@ async fn run(url: &str) -> Result<()> {
             })?;
         if status == "suspended" {
             companies
-                .suspend_company(&admin, company.id, Some("Chooser walkthrough"))
+                .suspend_company(db, &admin, company.id, Some("Chooser walkthrough"))
                 .await
                 .map_err(|e| {
                     eprintln!("suspend: {e}");
@@ -101,7 +106,7 @@ async fn run(url: &str) -> Result<()> {
                 })?;
         } else if status == "archived" {
             companies
-                .archive_company(&admin, company.id, Some("Chooser walkthrough"))
+                .archive_company(db, &admin, company.id, Some("Chooser walkthrough"))
                 .await
                 .map_err(|e| {
                     eprintln!("archive: {e}");

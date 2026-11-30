@@ -7,6 +7,7 @@ use crate::{
     AssessableEmployee, NewActionType, Result, Skills, SkillsError, Write, ACTIONS_APPROVE,
     ACTIONS_MANAGE, ACTIONS_UPDATE, ACTIONS_VIEW, CATALOG_MANAGE,
 };
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
@@ -14,27 +15,27 @@ use jiff::civil::Date;
 use tokio_postgres::Client;
 
 impl Skills {
-    pub async fn list_action_types(&self, scope: &Scope, company: i64) -> Result<Vec<ActionType>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_action_types(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<ActionType>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company).await?;
         actions::types(&**client, scope.tenant(), company).await
     }
 
     pub async fn create_action_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &NewActionType,
     ) -> Result<ActionType> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                CATALOG_MANAGE,
-                "create_action_type",
-            )
+            .begin(client, scope, company, CATALOG_MANAGE, "create_action_type")
             .await?;
         let row = actions::create_type(&mut w, input).await?;
         w.tx.commit().await?;
@@ -43,15 +44,16 @@ impl Skills {
 
     pub async fn set_action_type_active(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         active: bool,
     ) -> Result<ActionType> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 CATALOG_MANAGE,
@@ -72,10 +74,11 @@ impl Skills {
     /// or provider. Names come through Workforce's Core directory summaries.
     pub async fn action_people(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
     ) -> Result<Vec<AssessableEmployee>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, ACTIONS_MANAGE).await?;
         self.current_company(&**client, scope, company).await?;
         let mut rows = Vec::new();
@@ -99,19 +102,14 @@ impl Skills {
     /// key replays the same objective and type, exactly as Bilimbi does.
     pub async fn propose_action(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &ActionInput,
     ) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                ACTIONS_MANAGE,
-                "propose_action",
-            )
+            .begin(client, scope, company, ACTIONS_MANAGE, "propose_action")
             .await?;
         let (row, replay) = actions::propose(self, &mut w, scope, input).await?;
         if replay {
@@ -124,14 +122,15 @@ impl Skills {
 
     pub async fn revise_action(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         plan: &ActionPlan,
     ) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, ACTIONS_MANAGE, "revise_action")
+            .begin(client, scope, company, ACTIONS_MANAGE, "revise_action")
             .await?;
         let row = actions::revise(self, &mut w, scope, id, plan).await?;
         w.tx.commit().await?;
@@ -140,16 +139,16 @@ impl Skills {
 
     /// The proposer and the employee cannot approve, including a formerly
     /// working employee or an account relinked since its scope was minted.
-    pub async fn approve_action(&self, scope: &Scope, company: i64, id: i64) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+    pub async fn approve_action(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Action> {
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(
-                &mut client,
-                scope,
-                company,
-                ACTIONS_APPROVE,
-                "approve_action",
-            )
+            .begin(client, scope, company, ACTIONS_APPROVE, "approve_action")
             .await?;
         let subject = action_rows::get(w.sql(), w.tenant, company, id).await?;
         self.workforce
@@ -185,24 +184,32 @@ impl Skills {
         Ok(row)
     }
 
-    pub async fn start_action(&self, scope: &Scope, company: i64, id: i64) -> Result<Action> {
-        self.progress_action(scope, company, id, Progress::Start)
+    pub async fn start_action(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Action> {
+        self.progress_action(db, scope, company, id, Progress::Start)
             .await
     }
     pub async fn hold_action(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         reason: &str,
     ) -> Result<Action> {
-        self.progress_action(scope, company, id, Progress::Hold(reason))
+        self.progress_action(db, scope, company, id, Progress::Hold(reason))
             .await
     }
     /// Records the finished intervention. A finalized assessment on or after
     /// its UTC completion day supplies the result; completion alone never does.
     pub async fn complete_action(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
@@ -210,6 +217,7 @@ impl Skills {
         reassessment_due_on: Date,
     ) -> Result<Action> {
         self.progress_action(
+            db,
             scope,
             company,
             id,
@@ -219,31 +227,31 @@ impl Skills {
     }
     pub async fn cancel_action(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         id: i64,
         reason: &str,
     ) -> Result<Action> {
-        self.progress_action(scope, company, id, Progress::Cancel(reason))
+        self.progress_action(db, scope, company, id, Progress::Cancel(reason))
             .await
     }
     async fn progress_action(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         command: Progress<'_>,
     ) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let action = match &command {
             Progress::Start => "start_action",
             Progress::Hold(_) => "hold_action",
             Progress::Complete(..) => "complete_action",
             Progress::Cancel(_) => "cancel_action",
         };
-        let mut w = self
-            .begin_actions(&mut client, scope, company, action)
-            .await?;
+        let mut w = self.begin_actions(client, scope, company, action).await?;
         let own = actions::progress_owner(self, &w, scope).await?;
         let old = action_rows::lock(&w, id).await?;
         if own.is_some_and(|id| id != old.owner_employee_id) {
@@ -259,14 +267,15 @@ impl Skills {
     /// automatically. The assessment must pass the same subject/date rules.
     pub async fn link_action_reassessment(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         assessment: i64,
     ) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin_actions(&mut client, scope, company, "link_action_reassessment")
+            .begin_actions(client, scope, company, "link_action_reassessment")
             .await?;
         let own = actions::progress_owner(self, &w, scope).await?;
         let old = action_rows::lock(&w, id).await?;
@@ -282,15 +291,16 @@ impl Skills {
     /// Comments are append-only events, including on terminal actions.
     pub async fn comment_action(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
         comment: &str,
         evidence: Option<&str>,
     ) -> Result<Action> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin_actions(&mut client, scope, company, "comment_action")
+            .begin_actions(client, scope, company, "comment_action")
             .await?;
         let own = actions::progress_owner(self, &w, scope).await?;
         let row = action_rows::lock(&w, id).await?;
@@ -309,11 +319,12 @@ impl Skills {
     /// mandatory and highest priority first while open, newest first closed.
     pub async fn list_actions(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         group: ActionGroup,
     ) -> Result<Vec<ActionView>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, ACTIONS_VIEW).await?;
         self.current_company(&**client, scope, company).await?;
         let reach = access::reach_with(self, &**client, scope, company, ACTIONS_MANAGE).await?;
@@ -336,11 +347,12 @@ impl Skills {
 
     pub async fn owned_actions(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         group: ActionGroup,
     ) -> Result<Vec<ActionView>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, ACTIONS_UPDATE).await?;
         self.current_company(&**client, scope, company).await?;
         let me = self
@@ -362,11 +374,12 @@ impl Skills {
 
     pub async fn action_events(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<Vec<ActionEvent>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::authorize_any(
             &**client,
             scope,

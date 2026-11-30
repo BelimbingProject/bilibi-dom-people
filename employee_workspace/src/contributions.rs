@@ -2,7 +2,7 @@
 use crate::{EmployeeWorkspace, SERVICE};
 use crate::{CAPABILITIES, MANAGE, MODULE, REVIEW, VIEW};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::contributions::{
     Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
@@ -25,12 +25,10 @@ inventory::submit! {
             ("people-employee-workspace-002-inline-versions", include_str!("../migrations/002-inline-versions.sql"))],
         services: &[
             Service { id: SERVICE, factory: |s| Ok(Arc::new(EmployeeWorkspace::new(
-                s.get::<Db>("base/database.pool")?.as_ref().clone(),
                 s.get::<MutationBoundary>("base/database.mutations")?,
                 s.get(bilibi_people_workforce::SERVICE)?,
             ))) },
-            Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                s.get::<Db>("base/database.pool")?.as_ref().clone(), s.get(SERVICE)?, s.get(bilibi_people_workforce::SERVICE)?,
+            Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new( s.get(SERVICE)?, s.get(bilibi_people_workforce::SERVICE)?,
                 s.get(bilibi_person::SERVICE)?, s.get(bilibi_affiliation::SERVICE)?,
             ))))) },
         ],

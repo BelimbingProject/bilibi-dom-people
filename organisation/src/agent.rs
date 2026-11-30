@@ -122,13 +122,13 @@ async fn review_create(
     input: &CreateInput,
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
-    let db = facade.db.get().await.map_err(Error::from)?;
-    authorization::authorize(&**db, scope, input.company_id, MANAGE)
+    let connection = client.sql_client().await?;
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
         .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
-        .live_company(&**db, scope, input.company_id)
+        .live_company(connection, scope, input.company_id)
         .await
         .map_err(refusal)?;
     let new = NewPosition {
@@ -138,15 +138,14 @@ async fn review_create(
     let valid = positions::validate_position(&new)
         .map_err(|errors| refusal(OrganisationError::Invalid(errors)))?;
     if let Some(parent) = valid.parent_id {
-        positions::find(&**db, input.company_id, parent)
+        positions::find(connection, input.company_id, parent)
             .await
             .map_err(refusal)?
             .ok_or(AgentError::NotFound)?;
     }
-    positions::check_code(&**db, input.company_id, &valid.code)
+    positions::check_code(connection, input.company_id, &valid.code)
         .await
         .map_err(refusal)?;
-    let _ = client;
     Ok(
         json!({"effect":"create", "company_id":input.company_id, "code":valid.code, "parent_id":valid.parent_id}),
     )
@@ -158,29 +157,28 @@ async fn review_parent(
     input: &ParentInput,
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
-    let db = facade.db.get().await.map_err(Error::from)?;
-    authorization::authorize(&**db, scope, input.company_id, MANAGE)
+    let connection = client.sql_client().await?;
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
         .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
-        .live_company(&**db, scope, input.company_id)
+        .live_company(connection, scope, input.company_id)
         .await
         .map_err(refusal)?;
-    let position = positions::find(&**db, input.company_id, input.position_id)
+    let position = positions::find(connection, input.company_id, input.position_id)
         .await
         .map_err(refusal)?
         .ok_or(AgentError::NotFound)?;
     if let Some(parent_id) = input.parent_id {
-        positions::find(&**db, input.company_id, parent_id)
+        positions::find(connection, input.company_id, parent_id)
             .await
             .map_err(refusal)?
             .ok_or(AgentError::NotFound)?;
-        positions::reject_cycle(&**db, input.company_id, position.id, Some(parent_id))
+        positions::reject_cycle(connection, input.company_id, position.id, Some(parent_id))
             .await
             .map_err(refusal)?;
     }
-    let _ = client;
     Ok(
         json!({"effect":"move", "company_id":input.company_id, "position_id":position.id, "code":position.code, "previous_parent_id":position.parent_id, "parent_id":input.parent_id}),
     )
@@ -193,25 +191,24 @@ async fn review_version(
     new: &NewVersion,
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
-    let db = facade.db.get().await.map_err(Error::from)?;
-    authorization::authorize(&**db, scope, input.company_id, MANAGE)
+    let connection = client.sql_client().await?;
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
         .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
-        .live_company(&**db, scope, input.company_id)
+        .live_company(connection, scope, input.company_id)
         .await
         .map_err(refusal)?;
-    let position = positions::find(&**db, input.company_id, input.position_id)
+    let position = positions::find(connection, input.company_id, input.position_id)
         .await
         .map_err(refusal)?
         .ok_or(AgentError::NotFound)?;
     let valid = positions::validate_version(new)
         .map_err(|errors| refusal(OrganisationError::Invalid(errors)))?;
-    positions::check_version(&**db, position.id, &valid)
+    positions::check_version(connection, position.id, &valid)
         .await
         .map_err(refusal)?;
-    let _ = client;
     Ok(
         json!({"effect":"append_version", "company_id":input.company_id, "position_id":position.id, "code":position.code, "version":valid.version, "title":valid.title, "effective_from":valid.effective_from.to_string(), "effective_to":valid.effective_to.map(|date| date.to_string())}),
     )

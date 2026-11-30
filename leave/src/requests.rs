@@ -4,6 +4,7 @@ use crate::{
     LeaveError, LedgerEntry, MutationTransaction, Result, Scope, REQUESTS_APPROVE, SELF_VIEW,
 };
 use bilibi_database::Change;
+use bilibi_database::Db;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::json;
@@ -126,8 +127,8 @@ pub(super) struct SubmittedRequest {
 
 impl Leave {
     /// Today's date in the company's configured `localization.timezone`.
-    pub async fn today(&self, scope: &Scope, company_id: i64) -> Result<Date> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn today(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Date> {
+        let client = db.get().await.map_err(Error::from)?;
         let company = self.current_company(&**client, scope, company_id).await?;
         self.today_on(&**client, scope, &company).await
     }
@@ -158,20 +159,31 @@ impl Leave {
     /// Balances and ledger of the account's currently linked employee.
     pub async fn self_summary(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         on: Option<Date>,
     ) -> Result<SelfSummary> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        self.self_summary_on(&**client, scope, company_id, on).await
+    }
+
+    pub(super) async fn self_summary_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        on: Option<Date>,
+    ) -> Result<SelfSummary> {
         let me = self
             .workforce
-            .authorize_self(&**client, scope, company_id, SELF_VIEW)
+            .authorize_self(client, scope, company_id, SELF_VIEW)
             .await?;
-        drop(client);
-        let rules = self.rules(scope, company_id).await?;
+        let company = self.current_company(client, scope, company_id).await?;
+        let rules = self.read_rules(client, scope, &company).await?;
         let year = rules.leave_year(match on {
             Some(date) => date,
-            None => self.today(scope, company_id).await?,
+            None => self.today_on(client, scope, &company).await?,
         });
         let (starts_on, ends_on) = rules.year_range(year)?;
         Ok(SelfSummary {
@@ -179,16 +191,21 @@ impl Leave {
             starts_on,
             ends_on,
             balances: self
-                .balances(scope, company_id, me.employee_id, year)
+                .balances_on(client, scope, company_id, me.employee_id, year)
                 .await?,
             entries: self
-                .entries(scope, company_id, me.employee_id, year)
+                .entries_on(client, scope, company_id, me.employee_id, year)
                 .await?,
         })
     }
     /// Latest 50 own requests, newest start first. Resolves the link again.
-    pub async fn self_requests(&self, scope: &Scope, company_id: i64) -> Result<Vec<Request>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn self_requests(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Request>> {
+        let client = db.get().await.map_err(Error::from)?;
 
         let me = self
             .workforce
@@ -197,17 +214,33 @@ impl Leave {
         client.query(&format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 ORDER BY starts_on DESC, id DESC LIMIT 50"), &[&scope.tenant(), &company_id, &me.employee_id]).await.map_err(Error::from)?.iter().map(read).collect()
     }
     /// One leave request home. Self ownership is resolved anew for every read.
-    pub async fn request(&self, scope: &Scope, company_id: i64, id: i64) -> Result<PendingRequest> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn request(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+    ) -> Result<PendingRequest> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.request_on(&**client, scope, company_id, id).await
+    }
+
+    pub(super) async fn request_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+    ) -> Result<PendingRequest> {
         let reviewer =
-            match authorization::authorize(&**client, scope, company_id, REQUESTS_APPROVE).await {
+            match authorization::authorize(client, scope, company_id, REQUESTS_APPROVE).await {
                 Ok(_) => true,
                 Err(crate::WorkforceError::Unauthorized | crate::WorkforceError::NotFound) => false,
                 Err(error) => return Err(error.into()),
             };
         let owner = match self
             .workforce
-            .authorize_self(&**client, scope, company_id, SELF_VIEW)
+            .authorize_self(client, scope, company_id, SELF_VIEW)
             .await
         {
             Ok(employee) => Some(employee.employee_id),
@@ -220,10 +253,10 @@ impl Leave {
         };
         let row=client.query_opt(&format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND (employee_id=$4 OR ($5 AND status='pending'))"),&[&scope.tenant(),&company_id,&id,&owner,&reviewer]).await.map_err(Error::from)?.ok_or(LeaveError::NotFound)?;
         let request = read(&row)?;
-        self.current_company(&**client, scope, company_id).await?;
+        self.current_company(client, scope, company_id).await?;
         let employees = self
             .workforce
-            .employees_by_ids(&**client, scope, company_id, &[request.employee_id])
+            .employees_by_ids(client, scope, company_id, &[request.employee_id])
             .await?
             .require_current()
             .map_err(|e| LeaveError::NotCurrent(e.0))?;
@@ -239,10 +272,11 @@ impl Leave {
     /// Pending requests (at most 200), earliest start first, for an approver.
     pub async fn pending_requests(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<PendingRequest>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REQUESTS_APPROVE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let requests: Vec<Request> = client.query(&format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND status='pending' ORDER BY starts_on, id LIMIT 200"), &[&scope.tenant(), &company_id]).await.map_err(Error::from)?.iter().map(read).collect::<Result<_>>()?;
@@ -272,31 +306,40 @@ impl Leave {
     /// Pending or approved type IDs overlapping the inclusive Payroll window.
     pub async fn requested_type_ids(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         from: Date,
         to: Date,
     ) -> Result<Vec<i64>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_company(&**client, scope, company_id).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        self.requested_type_ids_on(&**client, scope, company_id, from, to)
+            .await
+    }
+
+    pub async fn requested_type_ids_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<i64>> {
+        self.current_company(client, scope, company_id).await?;
         Ok(client.query("SELECT DISTINCT leave_type_id FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND status IN ('pending','approved') AND starts_on <= $4::text::date AND ends_on >= $3::text::date ORDER BY leave_type_id", &[&scope.tenant(), &company_id, &from.to_string(), &to.to_string()]).await.map_err(Error::from)?.iter().map(|r| r.get(0)).collect())
     }
     /// Submits for the signed-in employee, re-proved under the employment lock.
     /// Identical key replays return the saved request without new audit rows.
     pub async fn submit_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewRequest,
     ) -> Result<Request> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.submit_request",
-            )
+            .begin(client, scope, company_id, "people.leave.submit_request")
             .await?;
         let result = self
             .submit_request_in(&mut tx, scope, company_id, new)
@@ -364,7 +407,7 @@ impl Leave {
         }
         let exceptions = self
             .reference_data
-            .list_calendar_exceptions(scope, company_id)
+            .list_calendar_exceptions_on(tx.sql(), scope, company_id)
             .await
             .map_err(|_| LeaveError::Unavailable)?;
         let mut days = Vec::new();
@@ -431,20 +474,16 @@ impl Leave {
     /// cannot decide; rejection requires a note. Approval rechecks cover.
     pub async fn decide_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
         decision: Decision,
         note: Option<&str>,
     ) -> Result<Request> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.decide_request",
-            )
+            .begin(client, scope, company_id, "people.leave.decide_request")
             .await?;
         let result = self
             .decide_request_in(&mut tx, scope, company_id, request_id, decision, note)
@@ -543,18 +582,14 @@ impl Leave {
     /// its start. An approved cancellation restores the taken quantity.
     pub async fn cancel_request(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         request_id: i64,
     ) -> Result<Request> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.cancel_request",
-            )
+            .begin(client, scope, company_id, "people.leave.cancel_request")
             .await?;
         let result = self
             .cancel_request_in(&mut tx, scope, company_id, request_id)

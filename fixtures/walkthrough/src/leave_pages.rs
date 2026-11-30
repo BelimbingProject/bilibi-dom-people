@@ -1,6 +1,7 @@
 //! PL3: a small standalone fixture for the two Leave pages, through facades.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{
     Leave, NewEntry, NewLeaveType, NewRequest, POLICIES_MANAGE, REQUESTS_APPROVE, SELF_VIEW,
@@ -16,27 +17,30 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth
         .authenticate(&**client, 1, 4, "walkthrough".into())
         .await?;
     for key in [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -48,6 +52,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     grants
         .set_direct(
+            db,
             &admin,
             3,
             SELF_VIEW,
@@ -58,6 +63,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             7,
             SELF_VIEW,
@@ -72,6 +78,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let employee = workforce
         .create_employment(
+            db,
             &admin,
             1,
             &NewEmployment::new(1, 1, "PL3-001", "employment", "active"),
@@ -85,6 +92,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     // A second linked account has no types yet, matching the parity capture.
     workforce
         .create_employment(
+            db,
             &admin,
             2,
             &NewEmployment::new(2, 2, "PL3-002", "employment", "active"),
@@ -94,7 +102,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             eprintln!("PL3 empty-company employment: {error}");
             Error::Internal
         })?;
-    let today = leave.today(&manager, 1).await.map_err(failed)?;
+    let today = leave.today(db, &manager, 1).await.map_err(failed)?;
     let mut future = today.checked_add(8.days()).map_err(|_| Error::Internal)?;
     while future.weekday().to_monday_one_offset() > 5 {
         future = future.tomorrow().map_err(|_| Error::Internal)?;
@@ -104,11 +112,12 @@ pub(super) async fn run(url: &str) -> Result<()> {
         ("pl3-hour", "PL3 hour leave", "hour"),
     ] {
         let kind = leave
-            .create_type(&manager, 1, &NewLeaveType::new(code, name, unit))
+            .create_type(db, &manager, 1, &NewLeaveType::new(code, name, unit))
             .await
             .map_err(failed)?;
         leave
             .record_entry(
+                db,
                 &manager,
                 1,
                 employee.id,
@@ -128,7 +137,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             let mut request = NewRequest::new(kind.id, future, "pl3-browser-pending");
             request.reason = Some("PL3 approval interaction".into());
             leave
-                .submit_request(&manager, 1, &request)
+                .submit_request(db, &manager, 1, &request)
                 .await
                 .map_err(failed)?;
         }

@@ -4,15 +4,22 @@ use crate::{
     store::{self, Kind},
     *,
 };
+use bilibi_database::Db;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 impl Payroll {
     /// Calculate once; a retry returns the stored calculation without audit writes.
-    pub async fn calculate(&self, scope: &Scope, company: i64, run_id: i64) -> Result<Calculation> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn calculate(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+    ) -> Result<Calculation> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(&mut c, scope, company, MANAGE, "people.payroll.calculate")
+            .begin(c, scope, company, MANAGE, "people.payroll.calculate")
             .await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
         if run.locked_at.is_none() {
@@ -67,8 +74,14 @@ impl Payroll {
         tx.commit().await?;
         Ok(calculation)
     }
-    pub async fn run_output(&self, scope: &Scope, company: i64, run_id: i64) -> Result<RunOutput> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+    pub async fn run_output(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+    ) -> Result<RunOutput> {
+        let c = db.get_mut().await.map_err(Error::from)?;
         // Authorization refreshes account metadata, so prove access before
         // opening the read-only snapshot used for the output records.
         self.authorize(&**c, scope, company, VIEW).await?;
@@ -97,15 +110,16 @@ impl Payroll {
     /// every contribution author are excluded, even with APPROVE permission.
     pub async fn decide_run(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         run_id: i64,
         outcome: &str,
         reason: &str,
     ) -> Result<Decision> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(&mut c, scope, company, APPROVE, "people.payroll.decide_run")
+            .begin(c, scope, company, APPROVE, "people.payroll.decide_run")
             .await?;
         if !matches!(outcome, "approved" | "rejected")
             || reason.trim().is_empty()
@@ -160,22 +174,24 @@ impl Payroll {
     }
     pub async fn approve_run(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
         reason: &str,
     ) -> Result<Decision> {
-        self.decide_run(scope, company, run, "approved", reason)
+        self.decide_run(db, scope, company, run, "approved", reason)
             .await
     }
     pub async fn reject_run(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
         reason: &str,
     ) -> Result<Decision> {
-        self.decide_run(scope, company, run, "rejected", reason)
+        self.decide_run(db, scope, company, run, "rejected", reason)
             .await
     }
 }

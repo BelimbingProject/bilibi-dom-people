@@ -4,7 +4,7 @@ use crate::{
     catalog, writable, FieldError, Result, Session, Training, TrainingError, RECORDS_MANAGE,
     RECORDS_VIEW,
 };
-use bilibi_database::{Change, Error, MutationTransaction};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use serde::Serialize;
 use serde_json::json;
@@ -101,11 +101,12 @@ impl Training {
     /// after later revisions); changed attendance with the same key refuses.
     pub async fn record(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         input: &NewAttendance,
     ) -> Result<AttendanceFact> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_MANAGE)
             .await?;
         if input.session_id <= 0 || input.employee_id <= 0 {
@@ -113,10 +114,7 @@ impl Training {
         }
         let mut tx = self
             .mutations
-            .begin(
-                &mut client,
-                scope.mutation_context("people.training.record"),
-            )
+            .begin(client, scope.mutation_context("people.training.record"))
             .await?;
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
@@ -187,8 +185,8 @@ impl Training {
     }
 
     /// At most 500 sessions, newest first, for the training records workspace.
-    pub async fn sessions(&self, scope: &Scope, company_id: i64) -> Result<Vec<Session>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn sessions(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Session>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_VIEW)
             .await?;
         catalog::record_sessions(&**client, scope.tenant(), company_id).await
@@ -197,11 +195,12 @@ impl Training {
     /// has an empty history, matching Bilimbi's scoped query.
     pub async fn history(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         session_id: i64,
     ) -> Result<Vec<AttendanceFact>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_VIEW)
             .await?;
         if session_id <= 0 {
@@ -212,10 +211,11 @@ impl Training {
     /// Current employment choices; names come from the Workforce directory.
     pub async fn participation_employees(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<EmployeeOption>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_MANAGE)
             .await?;
         let read = self

@@ -40,6 +40,8 @@ fn input(session_id: i64, employee_id: i64, key: &str, status: Status) -> NewAtt
     }
 }
 pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -58,6 +60,7 @@ pub(crate) async fn run(
     ] {
         grants
             .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -70,6 +73,7 @@ pub(crate) async fn run(
     let course = required(
         training
             .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -83,6 +87,7 @@ pub(crate) async fn run(
     let event = required(
         training
             .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -103,15 +108,15 @@ pub(crate) async fn run(
     };
     let session = required(
         training
-            .create_session(manager, COMPANY, &session_input)
+            .create_session(db, manager, COMPANY, &session_input)
             .await,
     )?;
     let first = input(session.id, employees.0, "pt2-first", Status::Confirmed);
-    let fact = required(training.record(manager, COMPANY, &first).await)?;
+    let fact = required(training.record(db, manager, COMPANY, &first).await)?;
     println!("confirmed fact={} revision={}", fact.id, fact.revision);
     let mut replay = first.clone();
     replay.reason = format!("  {}  ", first.reason);
-    let replay = required(training.record(manager, COMPANY, &replay).await)?;
+    let replay = required(training.record(db, manager, COMPANY, &replay).await)?;
     if replay != fact {
         return Err(Error::Internal);
     }
@@ -123,12 +128,12 @@ pub(crate) async fn run(
     conflict.status = Status::Absent;
     refused(
         "key conflict",
-        training.record(manager, COMPANY, &conflict).await,
+        training.record(db, manager, COMPANY, &conflict).await,
     )?;
     let mut correction = first.clone();
     correction.import_key = "pt2-confirmed-correction".into();
     correction.reason = "Register signed".into();
-    let revised = required(training.record(manager, COMPANY, &correction).await)?;
+    let revised = required(training.record(db, manager, COMPANY, &correction).await)?;
     if revised.revision != 2 {
         return Err(Error::Internal);
     }
@@ -137,7 +142,7 @@ pub(crate) async fn run(
         revised.revision
     );
     let second = input(session.id, employees.1, "pt2-second", Status::Confirmed);
-    match training.record(manager, COMPANY, &second).await {
+    match training.record(db, manager, COMPANY, &second).await {
         Err(TrainingError::AttendanceCapacityExceeded) => {
             println!("new confirmed employee at capacity: refused")
         }
@@ -146,19 +151,20 @@ pub(crate) async fn run(
     let mut absence = first.clone();
     absence.import_key = "pt2-absence".into();
     absence.status = Status::Absent;
-    let absent = required(training.record(manager, COMPANY, &absence).await)?;
-    let admitted = required(training.record(manager, COMPANY, &second).await)?;
+    let absent = required(training.record(db, manager, COMPANY, &absence).await)?;
+    let admitted = required(training.record(db, manager, COMPANY, &second).await)?;
     println!(
         "revision {} releases place; employee {} admitted as fact {}",
         absent.revision, admitted.employee_id, admitted.id
     );
-    if required(training.record(manager, COMPANY, &first).await)?.id != fact.id {
+    if required(training.record(db, manager, COMPANY, &first).await)?.id != fact.id {
         return Err(Error::Internal);
     }
     refused(
         "missing session",
         training
             .record(
+                db,
                 manager,
                 COMPANY,
                 &input(i64::MAX, employees.0, "pt2-no-session", Status::Absent),
@@ -169,6 +175,7 @@ pub(crate) async fn run(
         "missing employee",
         training
             .record(
+                db,
                 manager,
                 COMPANY,
                 &input(session.id, i64::MAX, "pt2-no-employee", Status::Absent),
@@ -177,12 +184,12 @@ pub(crate) async fn run(
     )?;
     refused(
         "viewer record",
-        training.record(viewer, COMPANY, &first).await,
+        training.record(db, viewer, COMPANY, &first).await,
     )?;
     refused(
         "other tenant",
         training
-            .history(manager, OTHER_TENANT_COMPANY, session.id)
+            .history(db, manager, OTHER_TENANT_COMPANY, session.id)
             .await,
     )?;
     let mut invalid = first.clone();
@@ -191,17 +198,18 @@ pub(crate) async fn run(
     invalid.status = Status::Absent;
     refused(
         "blank reason",
-        training.record(manager, COMPANY, &invalid).await,
+        training.record(db, manager, COMPANY, &invalid).await,
     )?;
-    let history = required(training.history(manager, COMPANY, session.id).await)?;
+    let history = required(training.history(db, manager, COMPANY, session.id).await)?;
     println!("history: {history:?}");
     println!(
         "sessions={} employees={:?}",
-        required(training.sessions(manager, COMPANY).await)?.len(),
-        required(training.participation_employees(manager, COMPANY).await)?
+        required(training.sessions(db, manager, COMPANY).await)?.len(),
+        required(training.participation_employees(db, manager, COMPANY).await)?
     );
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             RECORDS_MANAGE,
@@ -210,10 +218,11 @@ pub(crate) async fn run(
         .await?;
     refused(
         "record after grant revoked, same scope",
-        training.record(manager, COMPANY, &first).await,
+        training.record(db, manager, COMPANY, &first).await,
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             RECORDS_MANAGE,
@@ -227,6 +236,7 @@ pub(crate) async fn run(
     let race = required(
         training
             .create_session(
+                db,
                 manager,
                 COMPANY,
                 &NewSession {
@@ -238,10 +248,19 @@ pub(crate) async fn run(
     )?;
     let a = input(race.id, employees.0, "pt2-race-a", Status::Confirmed);
     let b = input(race.id, employees.1, "pt2-race-b", Status::Confirmed);
-    let (a, b) = tokio::join!(
-        training.record(manager, COMPANY, &a),
-        training.record(manager, COMPANY, &b)
-    );
+    let first_request = {
+        let training = training.clone();
+        let manager = manager.clone();
+        let input = a.clone();
+        move |mut unit| async move { training.record(&mut unit, &manager, COMPANY, &input).await }
+    };
+    let second_request = {
+        let training = training.clone();
+        let manager = manager.clone();
+        let input = b.clone();
+        move |mut unit| async move { training.record(&mut unit, &manager, COMPANY, &input).await }
+    };
+    let (a, b) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     println!("simultaneous last-place contenders: {a:?}, {b:?}");
     if !matches!(
         (&a, &b),
@@ -271,16 +290,15 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?;
     let settings = services.get::<Settings>("base/settings.store")?;
     let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
     for (key, value) in [
         ("artifacts.storage_root", json!(root)),
         ("artifacts.retention_days", json!(30)),
         ("artifacts.purge_max_attempts", json!(1)),
     ] {
-        let mut connection = db.get().await?;
+        let connection = db.get_mut().await?;
         let mut tx = mutations
             .begin(
-                &mut connection,
+                connection,
                 admin.mutation_context("people.training.proof.configure"),
             )
             .await?;
@@ -310,7 +328,13 @@ pub(crate) async fn run(
         ))
         .await?;
     let publication = training
-        .attach(manager, COMPANY, fact.id, b"%PDF-1.7\nreservation proof")
+        .attach(
+            db,
+            manager,
+            COMPANY,
+            fact.id,
+            b"%PDF-1.7\nreservation proof",
+        )
         .await;
     client.batch_execute("DROP TRIGGER walkthrough_pt2_revoke_create ON base_artifacts; DROP FUNCTION walkthrough_pt2_revoke_create()").await?;
     refused(
@@ -319,6 +343,7 @@ pub(crate) async fn run(
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,
@@ -328,11 +353,13 @@ pub(crate) async fn run(
         )
         .await?;
     let reserved: i64 = client.query_one("SELECT count(*) FROM base_artifacts WHERE owner_id='people/training' AND ready_at IS NULL AND purged_at IS NULL", &[]).await?.get(0);
-    if reserved != 1 || !required(training.evidence(manager, COMPANY, fact.id).await)?.is_empty() {
+    if reserved != 1
+        || !required(training.evidence(db, manager, COMPANY, fact.id).await)?.is_empty()
+    {
         return Err(Error::Internal);
     }
     client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE owner_id='people/training' AND ready_at IS NULL", &[]).await?;
-    let recovered = required(training.purge(manager, COMPANY).await)?;
+    let recovered = required(training.purge(db, manager, COMPANY).await)?;
     if recovered.purged.len() != 1 || !recovered.failed.is_empty() {
         return Err(Error::Internal);
     }
@@ -341,27 +368,27 @@ pub(crate) async fn run(
     refused(
         "non-PDF attach",
         training
-            .attach(manager, COMPANY, fact.id, b"not a PDF")
+            .attach(db, manager, COMPANY, fact.id, b"not a PDF")
             .await,
     )?;
     refused(
         "missing fact attach",
         training
-            .attach(manager, COMPANY, i64::MAX, b"%PDF-1.7\n")
+            .attach(db, manager, COMPANY, i64::MAX, b"%PDF-1.7\n")
             .await,
     )?;
     refused(
         "viewer attach",
         training
-            .attach(viewer, COMPANY, fact.id, b"%PDF-1.7\n")
+            .attach(db, viewer, COMPANY, fact.id, b"%PDF-1.7\n")
             .await,
     )?;
     // The upload contract is a header gate, just like Bilimbi (not PdfOwner).
     let bytes = b"%PDF-1.7\nParticipation evidence fixture\n%%EOF\n";
-    let evidence = required(training.attach(manager, COMPANY, fact.id, bytes).await)?;
+    let evidence = required(training.attach(db, manager, COMPANY, fact.id, bytes).await)?;
     let document = required(
         training
-            .read_evidence(manager, COMPANY, &evidence.artifact_id)
+            .read_evidence(db, manager, COMPANY, &evidence.artifact_id)
             .await,
     )?;
     if document.bytes != bytes {
@@ -376,17 +403,18 @@ pub(crate) async fn run(
     refused(
         "viewer evidence read",
         training
-            .read_evidence(viewer, COMPANY, &evidence.artifact_id)
+            .read_evidence(db, viewer, COMPANY, &evidence.artifact_id)
             .await,
     )?;
     refused(
         "wrong company evidence read",
         training
-            .read_evidence(manager, OTHER_TENANT_COMPANY, &evidence.artifact_id)
+            .read_evidence(db, manager, OTHER_TENANT_COMPANY, &evidence.artifact_id)
             .await,
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,
@@ -395,10 +423,11 @@ pub(crate) async fn run(
         .await?;
     refused(
         "attach after grant revoked, same scope",
-        training.attach(manager, COMPANY, fact.id, bytes).await,
+        training.attach(db, manager, COMPANY, fact.id, bytes).await,
     )?;
     grants
         .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,
@@ -424,21 +453,21 @@ pub(crate) async fn run(
     }
     println!("SQL evidence update/delete/truncate: refused");
     // Keep this first evidence available for the authenticated HTTP proof.
-    let expired = required(training.attach(manager, COMPANY, fact.id, bytes).await)?;
+    let expired = required(training.attach(db, manager, COMPANY, fact.id, bytes).await)?;
     client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE public_id=$1", &[&expired.artifact_id]).await?;
     refused(
         "read expired evidence",
         training
-            .read_evidence(manager, COMPANY, &expired.artifact_id)
+            .read_evidence(db, manager, COMPANY, &expired.artifact_id)
             .await,
     )?;
-    refused("viewer purge", training.purge(viewer, COMPANY).await)?;
+    refused("viewer purge", training.purge(db, viewer, COMPANY).await)?;
     // An unsafe root makes Base hold the failed purge after its first attempt.
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500))
         .map_err(|_| Error::Internal)?;
-    let purged = required(training.purge(manager, COMPANY).await)?;
+    let purged = required(training.purge(db, manager, COMPANY).await)?;
     println!("unavailable storage purge: {purged:?}");
-    let holds = required(training.purge_holds(manager, COMPANY).await)?;
+    let holds = required(training.purge_holds(db, manager, COMPANY).await)?;
     println!("purge holds: {holds:?}");
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
         .map_err(|_| Error::Internal)?;
@@ -450,13 +479,13 @@ pub(crate) async fn run(
     }
     required(
         training
-            .retry_purge(manager, COMPANY, &expired.artifact_id)
+            .retry_purge(db, manager, COMPANY, &expired.artifact_id)
             .await,
     )?;
-    if !required(training.purge_holds(manager, COMPANY).await)?.is_empty() {
+    if !required(training.purge_holds(db, manager, COMPANY).await)?.is_empty() {
         return Err(Error::Internal);
     }
-    let provenance = required(training.evidence(manager, COMPANY, fact.id).await)?;
+    let provenance = required(training.evidence(db, manager, COMPANY, fact.id).await)?;
     println!(
         "retry completed; permanent provenance rows={} (purged document still recorded)",
         provenance.len()
@@ -468,9 +497,11 @@ walkthrough_step!(
     "participation",
     after = ["employee_detail"],
     |ctx| async move {
-        let client = ctx.db.get().await?;
+        let client = bilibi_walkthrough_fixture::checking().await?;
         // PT2: the appended participation/evidence proof block.
         crate::participation::run(
+            &ctx.pool,
+            &mut ctx.db,
             &ctx.services,
             &client,
             &ctx.admin,

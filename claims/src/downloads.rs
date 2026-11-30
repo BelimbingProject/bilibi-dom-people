@@ -26,7 +26,7 @@ impl download::Download<Scope, Error> for Downloads {
             }
             let export = self
                 .0
-                .handoff_export(request.scope, id("company_id")?, id("id")?)
+                .handoff_export(request.db, request.scope, id("company_id")?, id("id")?)
                 .await
                 .map_err(|e| match e {
                     ClaimsError::Unauthorized => Error::Forbidden,

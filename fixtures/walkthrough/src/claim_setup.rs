@@ -26,11 +26,13 @@ fn saved<T>(value: std::result::Result<T, ClaimsError>) -> Result<T> {
     })
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     payload: Value,
 ) -> Result<LiveBody> {
     page.update(LiveRequest {
+        db,
         scope,
         credential: "pc4-proof",
         input: LiveInput::Event(&payload),
@@ -42,15 +44,17 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(url)?;
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth
         .authenticate(&**client, 1, 4, "pc4-proof".into())
@@ -62,6 +66,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     if matches!(action, "revoke" | "restore") {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 MANAGE,
@@ -77,7 +82,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     if action == "archive" {
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-            .archive_company(&admin, 2, Some("PC4 disposable page proof"))
+            .archive_company(db, &admin, 2, Some("PC4 disposable page proof"))
             .await
             .map_err(|_| Error::Invalid)?;
         return Ok(());
@@ -96,6 +101,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         let before = count().await?;
         let result = claims
             .create_category(
+                db,
                 &manager,
                 2,
                 &NewCategory {
@@ -132,6 +138,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let category = saved(
         claims
             .create_category(
+                db,
                 &manager,
                 company,
                 &NewCategory {
@@ -147,6 +154,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             saved(
                 claims
                     .create_claim_type(
+                        db,
                         &manager,
                         company,
                         &NewClaimType {
@@ -162,7 +170,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             .id,
         );
     }
-    let employees = saved(claims.assignable_employees(&manager, company).await)?;
+    let employees = saved(claims.assignable_employees(db, &manager, company).await)?;
     require(
         !employees.is_empty(),
         "company has an assignable employment",
@@ -170,6 +178,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let assignment = saved(
         claims
             .create_assignment(
+                db,
                 &manager,
                 company,
                 &NewAssignment {
@@ -181,18 +190,19 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             )
             .await,
     )?;
-    let currencies = saved(claims.currencies(&manager, company).await)?;
+    let currencies = saved(claims.currencies(db, &manager, company).await)?;
     let currency = currencies.first().cloned().unwrap_or_else(|| "ABC".into());
     if currencies.is_empty() {
         saved(
             claims
-                .put_currencies(&manager, company, std::slice::from_ref(&currency))
+                .put_currencies(db, &manager, company, std::slice::from_ref(&currency))
                 .await,
         )?;
     }
     let policy = saved(
         claims
             .create_policy(
+                db,
                 &manager,
                 company,
                 &NewPolicy {
@@ -213,6 +223,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let mut page = pages
         .0
         .mount(PageRequest {
+            db,
             operation: "setup",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -224,6 +235,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     let first = page
         .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "pc4-proof",
             input: LiveInput::Refresh,
@@ -241,12 +253,12 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     for n in 0..80 {
         payload[format!("a_filler_{n:03}")] = json!("ignored");
     }
-    let body = event(page.as_mut(), &manager, payload).await?;
+    let body = event(db, page.as_mut(), &manager, payload).await?;
     require(
         body.html.contains("Assignment members saved."),
         "membership event succeeds beyond 64 posted fields",
     )?;
-    let current = saved(claims.assignments(&manager, company).await)?
+    let current = saved(claims.assignments(db, &manager, company).await)?
         .into_iter()
         .find(|a| a.id == assignment.id)
         .ok_or(Error::NotFound)?;
@@ -256,7 +268,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             && current.employee_ids.len() == employees.len(),
         "all seventy types and employment IDs were stored",
     )?;
-    let invalid = event(page.as_mut(), &manager, json!({"type":"save_assignment_members", "assignment_id":assignment.id.to_string(), "filters[employee_ids][]":["invalid"]})).await?;
+    let invalid = event(db, page.as_mut(), &manager, json!({"type":"save_assignment_members", "assignment_id":assignment.id.to_string(), "filters[employee_ids][]":["invalid"]})).await?;
     require(
         invalid
             .html
@@ -264,6 +276,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         "malformed membership refuses without clearing stored members",
     )?;
     let empty = event(
+        db,
         page.as_mut(),
         &manager,
         json!({"type":"save_assignment_members", "assignment_id":assignment.id.to_string(), "filters[claim_type_ids][]":[""], "filters[employee_ids][]":[""]}),
@@ -273,7 +286,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         empty.html.contains("Assignment members saved."),
         "hidden empty values clear both selections",
     )?;
-    let current = saved(claims.assignments(&manager, company).await)?
+    let current = saved(claims.assignments(db, &manager, company).await)?
         .into_iter()
         .find(|a| a.id == assignment.id)
         .ok_or(Error::NotFound)?;
@@ -282,25 +295,32 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         "empty selections persisted",
     )?;
     let end = json!({"type":"end_policy", "policy_id":policy.id.to_string(), "effective_to":"2025-12-31"});
-    let body = event(page.as_mut(), &manager, end.clone()).await?;
+    let body = event(db, page.as_mut(), &manager, end.clone()).await?;
     require(
         body.html.contains("claim-setup-confirm"),
         "ending a policy opens ConfirmDialog",
     )?;
-    event(page.as_mut(), &manager, json!({"type":"cancel_end"})).await?;
+    event(db, page.as_mut(), &manager, json!({"type":"cancel_end"})).await?;
     require(
-        saved(claims.policies(&manager, company).await)?
+        saved(claims.policies(db, &manager, company).await)?
             .iter()
             .any(|p| p.id == policy.id && p.effective_to.is_none()),
         "Cancel leaves the policy open",
     )?;
-    event(page.as_mut(), &manager, end.clone()).await?;
-    grants
-        .set_direct(&admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
-        .await?;
-    let refused = event(page.as_mut(), &manager, json!({"type":"confirm_end"})).await?;
+    event(db, page.as_mut(), &manager, end.clone()).await?;
     grants
         .set_direct(
+            db,
+            &admin,
+            1,
+            MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let refused = event(db, page.as_mut(), &manager, json!({"type":"confirm_end"})).await?;
+    grants
+        .set_direct(
+            db,
             &admin,
             1,
             MANAGE,
@@ -315,13 +335,14 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         "revoked permission refuses confirmation and clears setup records",
     )?;
     require(
-        saved(claims.policies(&manager, company).await)?
+        saved(claims.policies(db, &manager, company).await)?
             .iter()
             .any(|p| p.id == policy.id && p.effective_to.is_none()),
         "revoked confirmation wrote nothing",
     )?;
-    event(page.as_mut(), &manager, end).await?;
+    event(db, page.as_mut(), &manager, end).await?;
     let body = event(
+        db,
         page.as_mut(),
         &manager,
         json!({"type":"confirm_end", "policy_id":"9999999", "effective_to":"2030-01-01"}),
@@ -332,13 +353,14 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         "confirmation uses the server-held record and date",
     )?;
     require(
-        saved(claims.policies(&manager, company).await)?
+        saved(claims.policies(db, &manager, company).await)?
             .iter()
             .any(|p| p.id == policy.id && p.effective_to == Some(date(2025, 12, 31))),
         "reviewed policy end persisted",
     )?;
-    event(page.as_mut(), &manager, json!({"type":"end_assignment", "assignment_id":assignment.id.to_string(), "effective_to":"2025-12-31"})).await?;
+    event(db, page.as_mut(), &manager, json!({"type":"end_assignment", "assignment_id":assignment.id.to_string(), "effective_to":"2025-12-31"})).await?;
     let body = event(
+        db,
         page.as_mut(),
         &manager,
         json!({"type":"select_company", "company_id": &switch_company}),
@@ -350,7 +372,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         "changing company clears pending confirmation and updates the address",
     )?;
     require(
-        saved(claims.assignments(&manager, company).await)?
+        saved(claims.assignments(db, &manager, company).await)?
             .iter()
             .any(|a| a.id == assignment.id && a.effective_to.is_none()),
         "switching company did not end the assignment",

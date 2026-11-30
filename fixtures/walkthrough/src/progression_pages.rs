@@ -1,7 +1,8 @@
 //! PG2 disposable page proof. Business records and grants use their owners.
 use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates, OrganisationId};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_performance as pm;
 use bilibi_people_progression as pg;
@@ -12,10 +13,12 @@ use bilibi_user::UserService;
 use std::sync::Arc;
 
 pub async fn run(url: &str, command: &str) -> Result<()> {
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -36,6 +39,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
             let person = persons
                 .create(
+                    db,
                     &admin,
                     &PersonInput {
                         name: "PG2 policy reader".into(),
@@ -49,6 +53,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
             let affiliation = affiliations
                 .create(
+                    db,
                     &admin,
                     &AffiliationInput {
                         person_id: person.id,
@@ -61,6 +66,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
                 )
                 .await?;
             crate::give_staff_desk(
+                db,
                 services.get::<UserService>("core/user.accounts")?.as_ref(),
                 &admin,
                 2,
@@ -78,6 +84,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             ] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         1,
                         cap,
@@ -90,6 +97,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             for cap in [pg::SELF_VIEW, pm::SELF_VIEW, sk::SELF_VIEW] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         3,
                         cap,
@@ -101,6 +109,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             }
             grants
                 .set_direct(
+                    db,
                     &admin,
                     2,
                     pg::POLICY_VIEW,
@@ -111,6 +120,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
                 .await?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     2,
                     pg::POLICY_MANAGE,
@@ -124,6 +134,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
         "revoke-manage" | "restore-manage" => {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     pg::POLICY_MANAGE,
@@ -139,6 +150,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
         "both" | "performance-only" | "progression-only" | "neither" => {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     3,
                     pg::SELF_VIEW,
@@ -151,6 +163,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
                 .await?;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     3,
                     pm::SELF_VIEW,
@@ -166,6 +179,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
         "deny-evidence" | "restore-evidence" => {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     3,
                     sk::SELF_VIEW,
@@ -182,6 +196,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             for cap in [pg::SELF_VIEW, pm::SELF_VIEW] {
                 grants
                     .set_direct(
+                        db,
                         &admin,
                         2,
                         cap,
@@ -201,6 +216,7 @@ pub async fn run(url: &str, command: &str) -> Result<()> {
             for version in 1..=26 {
                 progression
                     .draft(
+                        db,
                         &manager,
                         1,
                         &pg::DraftInput {

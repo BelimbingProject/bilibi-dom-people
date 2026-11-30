@@ -1,12 +1,16 @@
 //! Fixture-only collection: each proof owns its registration and ordering edges.
 use crate::{Employment, Scope, Services};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 /// Records from the shared Workforce setup. Module-specific proof state stays
 /// with its owner; `scopes` holds signed-in accounts kept for later unlink checks.
 pub(crate) struct Context {
-    pub db: Db,
+    /// The walkthrough's pool, for a proof that runs another request (its
+    /// own unit in its own task) beside this one.
+    pub pool: bilibi_database_pool::Pool,
+    /// The walkthrough's own unit of work (ADR 37).
+    pub db: bilibi_database::Db,
     pub services: Services,
     pub admin: Scope,
     pub manager: Scope,

@@ -1,12 +1,13 @@
 //! Bilimbi Progression authorization, report reach and owner projections.
 use crate::{Progression, ProgressionError as E, Result, Write};
+use bilibi_database::Db;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use tokio_postgres::{Client, GenericClient};
 
 impl Progression {
-    pub async fn allowed(&self, scope: &Scope, company: i64, capability: &str) -> bool {
-        let Ok(client) = self.db.get().await else {
+    pub async fn allowed(&self, db: &Db, scope: &Scope, company: i64, capability: &str) -> bool {
+        let Ok(client) = db.get().await else {
             return false;
         };
         authorization::allowed(&**client, scope, company, capability).await

@@ -1,7 +1,7 @@
 //! Bilimbi Progression.Contributions: policies and separately authorized standing.
 use crate::{Progression, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_menu::{MenuItem, Requirement};
 use bilibi_module_registry::contributions::{
     Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
@@ -22,7 +22,6 @@ inventory::submit! { Module {
     dependencies: &["base/authz", "base/database", "base/datetime", "base/menu", "base/module_registry", "base/tenancy", "base/ui", "core/company", "people/performance", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-progression-001-progression", include_str!("../migrations/001-progression.sql"))],
     services: &[Service {id: SERVICE, factory: |services| Ok(Arc::new(Progression {
-        db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
         mutations: services.get::<MutationBoundary>("base/database.mutations")?,
         workforce: services.get(bilibi_people_workforce::SERVICE)?,
         performance: services.get(bilibi_people_performance::SERVICE)?,

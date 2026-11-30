@@ -1,5 +1,6 @@
 //! Bilimbi Performance actor-specific reads. Subject filters run before LIMIT.
 use crate::{store, tables::Table as T, *};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
@@ -8,11 +9,12 @@ use tokio_postgres::{types::ToSql, GenericClient};
 impl Performance {
     pub async fn reviews(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         options: PageOptions,
     ) -> Result<Page<Review>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, VIEW).await?;
         let own = self
             .workforce
@@ -21,8 +23,14 @@ impl Performance {
         review_page(&**client, scope, company, options,
             "AND t.actor_user_id = $3 AND (t.status = 'released' OR $4::bigint IS NULL OR t.employee_id <> $4)", &[&scope.user(), &own]).await
     }
-    pub async fn review(&self, scope: &Scope, company: i64, id: i64) -> Result<ReviewDetail> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn review(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<ReviewDetail> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, VIEW).await?;
         let row: Review = store::get(&**client, scope, company, T::Review, id).await?;
         if row.actor_user_id != scope.user()
@@ -43,11 +51,12 @@ impl Performance {
     }
     pub async fn my_records(
         &self,
+        db: &Db,
         scope: &Scope,
         company: i64,
         options: PageOptions,
     ) -> Result<MyRecords> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, SELF_VIEW).await?;
         let own = self
             .workforce
@@ -78,8 +87,13 @@ impl Performance {
             targets,
         })
     }
-    pub async fn planning_records(&self, scope: &Scope, company: i64) -> Result<PlanningRecords> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn planning_records(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<PlanningRecords> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, VIEW).await?;
         let own = self
             .workforce
@@ -155,8 +169,13 @@ impl Performance {
             prior_reviews,
         })
     }
-    pub async fn planning_choices(&self, scope: &Scope, company: i64) -> Result<PlanningChoices> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn planning_choices(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<PlanningChoices> {
+        let client = db.get().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, VIEW).await?;
         let people = self
             .workforce
@@ -232,7 +251,7 @@ impl Performance {
             .collect::<Result<_>>()?;
         let profiles = self
             .skills
-            .list_profiles(scope, company)
+            .list_profiles(db, scope, company)
             .await
             .map_err(|_| PerformanceError::ProfileUnavailable)?
             .into_iter()

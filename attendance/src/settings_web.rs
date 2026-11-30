@@ -23,13 +23,12 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/attendance.settings_pages";
 struct Core {
-    db: Db,
     attendance: Arc<Attendance>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(db: Db, attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { db, attendance }))
+    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
+        Self(Arc::new(Core { attendance }))
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,7 +127,7 @@ impl Page<Scope, Error> for Pages {
         Box::pin(async move {
             let mut state = State::new(self.0.clone(), Area::parse(r.operation), r.query)?;
             state
-                .load(r.scope.ok_or(Error::Unauthorized)?, true)
+                .load(r.db, r.scope.ok_or(Error::Unauthorized)?, true)
                 .await?;
             Ok(PageBody {
                 html: state.render()?,
@@ -209,8 +208,8 @@ impl State {
             flash: None,
         })
     }
-    async fn load(&mut self, scope: &Scope, changed: bool) -> Result<()> {
-        let c = self.core.db.get().await?;
+    async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
+        let c = db.get().await?;
         self.companies =
             match authorization::company_choices(&**c, scope, self.area.capability(), self.company)
                 .await
@@ -238,9 +237,8 @@ impl State {
         };
         self.instance =
             Some(bilibi_system::Instance::resolve(&self.core.attendance.settings, &**c).await?);
-        drop(c);
         if let Some(company) = self.company {
-            match self.read(scope, company).await {
+            match self.read(db, scope, company).await {
                 Ok(()) => self.available = true,
                 Err(AttendanceError::Failed(e)) => return Err(e),
                 Err(_) => {
@@ -253,14 +251,19 @@ impl State {
         }
         Ok(())
     }
-    async fn read(&mut self, scope: &Scope, company: i64) -> crate::Result<()> {
+    async fn read(
+        &mut self,
+        db: &bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> crate::Result<()> {
         let a = &self.core.attendance;
         match self.area {
             Area::Rules => {
-                self.rules = Some(a.rules(scope, company).await?);
+                self.rules = Some(a.rules(db, scope, company).await?);
             }
             Area::Shifts => {
-                for s in a.list_shift_templates(scope, company).await? {
+                for s in a.list_shift_templates(db, scope, company).await? {
                     self.rows.push(
                         FlexRow::new(s.id.to_string())
                             .slot("name", Html::text(&s.name))
@@ -304,8 +307,8 @@ impl State {
                 }
             }
             Area::Locations => {
-                self.rules = Some(a.rules(scope, company).await?);
-                for l in a.list_clocking_locations(scope, company).await? {
+                self.rules = Some(a.rules(db, scope, company).await?);
+                for l in a.list_clocking_locations(db, scope, company).await? {
                     self.rows.push(
                         FlexRow::new(l.id.to_string())
                             .slot("name", Html::text(&l.name))
@@ -342,7 +345,7 @@ impl State {
                 }
             }
             Area::Allowances => {
-                for r in a.list_allowance_rules(scope, company).await? {
+                for r in a.list_allowance_rules(db, scope, company).await? {
                     let mut actions = Html::EMPTY;
                     if r.status == "active" {
                         let body = html(
@@ -477,8 +480,8 @@ impl State {
         self.message(StatusKind::Error, text);
         Ok(())
     }
-    async fn permitted(&mut self, scope: &Scope) -> Result<bool> {
-        let c = self.core.db.get().await?;
+    async fn permitted(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
+        let c = db.get().await?;
         if let Some(company) = self.company {
             match authorization::authorize(&**c, scope, company, self.area.capability()).await {
                 Ok(_) => return Ok(true),
@@ -490,7 +493,12 @@ impl State {
         self.message(StatusKind::Error, self.refusal());
         Ok(false)
     }
-    async fn event(&mut self, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        payload: &Value,
+    ) -> Result<bool> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         match event {
             "clear-flash" => {
@@ -518,7 +526,7 @@ impl State {
             }
             _ => {}
         }
-        if !self.permitted(scope).await? {
+        if !self.permitted(db, scope).await? {
             return Ok(false);
         }
         let company = self.company.ok_or(Error::Invalid)?;
@@ -526,7 +534,7 @@ impl State {
             "save_rules" | "create" => {
                 self.form = params::form_values_checked(payload, "form", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
-                let result = self.create(scope, company).await;
+                let result = self.create(db, scope, company).await;
                 match result {
                     Ok(()) => {
                         self.form.clear();
@@ -557,13 +565,13 @@ impl State {
                         let status = if self.area == Area::Shifts {
                             self.core
                                 .attendance
-                                .list_shift_templates(scope, company)
+                                .list_shift_templates(db, scope, company)
                                 .await
                                 .map(|rows| rows.into_iter().find(|r| r.id == id).map(|r| r.status))
                         } else {
                             self.core
                                 .attendance
-                                .list_clocking_locations(scope, company)
+                                .list_clocking_locations(db, scope, company)
                                 .await
                                 .map(|rows| rows.into_iter().find(|r| r.id == id).map(|r| r.status))
                         };
@@ -606,19 +614,19 @@ impl State {
                     let a = &self.core.attendance;
                     let result = match pending {
                         Pending::Status(id, status) if self.area == Area::Shifts => a
-                            .set_shift_template_status(scope, company, id, &status)
+                            .set_shift_template_status(db, scope, company, id, &status)
                             .await
                             .map(|_| ()),
                         Pending::Status(id, status) if self.area == Area::Locations => a
-                            .set_clocking_location_status(scope, company, id, &status)
+                            .set_clocking_location_status(db, scope, company, id, &status)
                             .await
                             .map(|_| ()),
                         Pending::Retire(id) if self.area == Area::Allowances => a
-                            .retire_allowance_rule(scope, company, id)
+                            .retire_allowance_rule(db, scope, company, id)
                             .await
                             .map(|_| ()),
                         Pending::End(id, date) if self.area == Area::Allowances => a
-                            .end_allowance_rule(scope, company, id, date)
+                            .end_allowance_rule(db, scope, company, id, date)
                             .await
                             .map(|_| ()),
                         _ => return Ok(false),
@@ -640,13 +648,19 @@ impl State {
         }
         Ok(true)
     }
-    async fn create(&self, scope: &Scope, company: i64) -> crate::Result<()> {
+    async fn create(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        company: i64,
+    ) -> crate::Result<()> {
         let v = |k: &str| self.form.get(k).cloned().unwrap_or_default();
         let bad = || AttendanceError::Invalid(vec![]);
         let a = &self.core.attendance;
         match self.area {
             Area::Rules => a
                 .put_rules(
+                    db,
                     scope,
                     company,
                     &RuleChanges {
@@ -671,6 +685,7 @@ impl State {
                 .map(|_| ()),
             Area::Shifts => a
                 .create_shift_template(
+                    db,
                     scope,
                     company,
                     &NewShiftTemplate {
@@ -685,6 +700,7 @@ impl State {
                 .map(|_| ()),
             Area::Locations => a
                 .create_clocking_location(
+                    db,
                     scope,
                     company,
                     &NewClockingLocation {
@@ -699,6 +715,7 @@ impl State {
                 .map(|_| ()),
             Area::Allowances => a
                 .create_allowance_rule(
+                    db,
                     scope,
                     company,
                     &NewAllowanceRule {
@@ -1053,10 +1070,10 @@ impl LiveState<Scope, Error> for State {
                     self.form.clear();
                     true
                 }
-                LiveInput::Event(payload) => self.event(r.scope, payload).await?,
+                LiveInput::Event(payload) => self.event(r.db, r.scope, payload).await?,
                 LiveInput::Refresh => true,
             };
-            self.load(r.scope, changed).await?;
+            self.load(r.db, r.scope, changed).await?;
             let mut query = self.list.to_params();
             if let Some(company) = self.company {
                 query.insert("company_id".into(), company.to_string());

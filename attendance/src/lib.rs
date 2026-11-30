@@ -184,7 +184,6 @@ impl From<bilibi_party_ids::InvalidId> for AttendanceError {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Attendance {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
@@ -194,8 +193,8 @@ impl Attendance {
     /// The company's five rules (Bilimbi `rules/2`): no capability, as a
     /// clock event and a self-service page both read them; the company must
     /// be a live company of the scope's tenant.
-    pub async fn rules(&self, scope: &Scope, company_id: i64) -> Result<Rules> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn rules(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Rules> {
+        let client = db.get().await.map_err(Error::from)?;
         let company =
             access::current_company(&self.workforce, &**client, scope, company_id).await?;
         rules::read(&**client, &self.settings, scope, &company).await
@@ -208,11 +207,12 @@ impl Attendance {
     /// Returns the rules as they now read.
     pub async fn put_rules(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         changes: &RuleChanges,
     ) -> Result<Rules> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         bilibi_people_workforce::authorization::authorize(
             &**client,
             scope,
@@ -227,7 +227,7 @@ impl Attendance {
             let mut tx = self
                 .mutations
                 .begin(
-                    &mut client,
+                    client,
                     scope.mutation_context("people.attendance.put_rules"),
                 )
                 .await?;
@@ -265,16 +265,17 @@ impl Attendance {
     /// is not a working employee of the company is `NotFound`.
     pub async fn record_clock(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
     ) -> Result<ClockEvent> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.attendance.record_clock"),
             )
             .await?;
@@ -346,27 +347,20 @@ impl Attendance {
     /// deterministic review summary. Commit rechecks them under the company lock.
     pub(crate) async fn preview_clock_for_agent(
         &self,
+        client: &tokio_postgres::Client,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
     ) -> Result<Value> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        bilibi_people_workforce::authorization::authorize(
-            &**client,
-            scope,
-            company_id,
-            CLOCK_RECORD,
-        )
-        .await?;
-        access::require_employee(&self.workforce, &**client, scope, company_id, employee_id)
+        bilibi_people_workforce::authorization::authorize(client, scope, company_id, CLOCK_RECORD)
             .await?;
-        let company =
-            access::current_company(&self.workforce, &**client, scope, company_id).await?;
-        let rules = rules::read(&**client, &self.settings, scope, &company).await?;
+        access::require_employee(&self.workforce, client, scope, company_id, employee_id).await?;
+        let company = access::current_company(&self.workforce, client, scope, company_id).await?;
+        let rules = rules::read(client, &self.settings, scope, &company).await?;
         let event = clock::normalize(input, &rules.timezone)?;
         let location = locations::place(
-            &**client,
+            client,
             scope,
             company_id,
             event.point(),
@@ -393,15 +387,14 @@ impl Attendance {
     /// linked working employee, resolved now (Bilimbi `self_days/2`): the
     /// actor needs `people.attendance.self.view` for the company, and an
     /// account not linked to a working employee there is `NotLinked`.
-    pub async fn self_days(&self, scope: &Scope, company_id: i64) -> Result<Vec<Day>> {
-        let client = self.db.get().await.map_err(bilibi_database::Error::from)?;
+    pub async fn self_days(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Vec<Day>> {
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let employee_id = self
             .workforce
             .authorize_self(&**client, scope, company_id, SELF_VIEW)
             .await?
             .employee_id;
-        drop(client);
-        self.list_days(scope, company_id, employee_id).await
+        self.list_days(db, scope, company_id, employee_id).await
     }
 
     /// The [`DAYS_SHOWN`] most recent days of one working employee of the
@@ -410,11 +403,12 @@ impl Attendance {
     /// `exception_pending`.
     pub async fn list_days(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
     ) -> Result<Vec<Day>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::require_employee(&self.workforce, &**client, scope, company_id, employee_id)
             .await?;
         let company =
@@ -434,10 +428,11 @@ impl Attendance {
     /// `list_shift_templates/2`); no capability.
     pub async fn list_shift_templates(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<ShiftTemplate>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::current_company(&self.workforce, &**client, scope, company_id).await?;
         shifts::list(&**client, scope, company_id).await
     }
@@ -449,11 +444,12 @@ impl Attendance {
     /// words.
     pub async fn create_shift_template(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewShiftTemplate,
     ) -> Result<ShiftTemplate> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         bilibi_people_workforce::authorization::authorize(
             &**client,
             scope,
@@ -465,7 +461,7 @@ impl Attendance {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.attendance.create_shift_template"),
             )
             .await?;
@@ -482,12 +478,13 @@ impl Attendance {
     /// missing is `NotFound`. Templates are never deleted.
     pub async fn set_shift_template_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         template_id: i64,
         status: &str,
     ) -> Result<ShiftTemplate> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         bilibi_people_workforce::authorization::authorize(
             &**client,
             scope,
@@ -499,7 +496,7 @@ impl Attendance {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.attendance.set_shift_template_status"),
             )
             .await?;
@@ -513,10 +510,11 @@ impl Attendance {
     /// `list_clocking_locations/2`); no capability.
     pub async fn list_clocking_locations(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<ClockingLocation>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         access::current_company(&self.workforce, &**client, scope, company_id).await?;
         locations::list(&**client, scope, company_id).await
     }
@@ -527,11 +525,12 @@ impl Attendance {
     /// errors in Bilimbi's words.
     pub async fn create_clocking_location(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewClockingLocation,
     ) -> Result<ClockingLocation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         bilibi_people_workforce::authorization::authorize(
             &**client,
             scope,
@@ -543,7 +542,7 @@ impl Attendance {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.attendance.create_clocking_location"),
             )
             .await?;
@@ -561,12 +560,13 @@ impl Attendance {
     /// event; the events it placed keep naming it.
     pub async fn set_clocking_location_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         location_id: i64,
         status: &str,
     ) -> Result<ClockingLocation> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         bilibi_people_workforce::authorization::authorize(
             &**client,
             scope,
@@ -578,7 +578,7 @@ impl Attendance {
         let mut tx = self
             .mutations
             .begin(
-                &mut client,
+                client,
                 scope.mutation_context("people.attendance.set_clocking_location_status"),
             )
             .await?;

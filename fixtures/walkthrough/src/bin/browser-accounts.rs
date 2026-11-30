@@ -1,7 +1,7 @@
 //! PU1 browser accounts on an already installed disposable People walkthrough.
 //! Mirrors Bilimbi's manager and viewer permission states, through Base Authz.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Authentication;
 use std::sync::Arc;
@@ -12,7 +12,10 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let client = db.get().await?;
     // Refuse an installation without the exact disposable fixture identities.
     for (id, email) in [
@@ -33,7 +36,7 @@ async fn main() -> Result<()> {
     }
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -50,6 +53,7 @@ async fn main() -> Result<()> {
         if key.starts_with("people.") {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -66,6 +70,7 @@ async fn main() -> Result<()> {
             let read = key.ends_with(".view") && !self_service;
             grants
                 .set_direct(
+                    db,
                     &admin,
                     2,
                     key,
@@ -80,6 +85,7 @@ async fn main() -> Result<()> {
     }
     grants
         .set_direct(
+            db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -98,6 +104,7 @@ async fn main() -> Result<()> {
         let person = services
             .get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?
             .create(
+                db,
                 &admin,
                 &bilibi_person::PersonInput {
                     name: "Browser employee".into(),
@@ -111,6 +118,7 @@ async fn main() -> Result<()> {
         let affiliation = services
             .get::<bilibi_affiliation::AffiliationService>(bilibi_affiliation::SERVICE)?
             .create(
+                db,
                 &admin,
                 &bilibi_affiliation::AffiliationInput {
                     person_id: person.id,

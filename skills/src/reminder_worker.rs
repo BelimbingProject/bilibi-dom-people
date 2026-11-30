@@ -1,5 +1,6 @@
 //! Bilimbi Skills.ReminderWorker, running as the enqueuing operator.
 use crate::{Skills, SkillsError};
+use bilibi_database::Db;
 use bilibi_database::{Error, Result};
 use bilibi_queue::{Execution, Handler, HandlerFuture, Outcome};
 use serde_json::{json, Value};
@@ -22,7 +23,12 @@ pub(super) fn validate(args: Value) -> Result<Value> {
     Ok(json!({"company_id": company}))
 }
 impl Handler for ReminderWorker {
-    fn perform<'a>(&'a self, execution: &'a Execution, args: Value) -> HandlerFuture<'a> {
+    fn perform<'a>(
+        &'a self,
+        db: &'a mut Db,
+        execution: &'a Execution,
+        args: Value,
+    ) -> HandlerFuture<'a> {
         Box::pin(async move {
             let Some(scope) = execution.scope() else {
                 return Outcome::Cancel("not_authorized");
@@ -35,7 +41,7 @@ impl Handler for ReminderWorker {
             };
             match self
                 .0
-                .issue_reminders_run(scope, company, None, Some(execution))
+                .issue_reminders_run(db, scope, company, None, Some(execution))
                 .await
             {
                 Ok(_) => Outcome::Completed,

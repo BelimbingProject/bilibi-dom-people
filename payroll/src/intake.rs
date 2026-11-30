@@ -4,23 +4,26 @@ use crate::{
     store::{self, Kind},
     *,
 };
+use bilibi_database::Db;
 use rust_decimal::Decimal;
 use serde_json::json;
 
 impl Payroll {
     pub async fn intake(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
         input: &NewContribution,
     ) -> Result<Contribution> {
-        self.accept(scope, company, run, input, None).await
+        self.accept(db, scope, company, run, input, None).await
     }
     /// `source_key` selects the frozen Leave/Claims mapping. The contribution's
     /// own `source_key` remains the company-unique operator replay key.
     pub async fn intake_mapped(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
@@ -29,6 +32,7 @@ impl Payroll {
         input: &NewContribution,
     ) -> Result<Contribution> {
         self.accept(
+            db,
             scope,
             company,
             run,
@@ -41,6 +45,7 @@ impl Payroll {
     /// configured value is not added or used to infer eligibility.
     pub async fn intake_attendance_allowance(
         &self,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
         run: i64,
@@ -48,6 +53,7 @@ impl Payroll {
         input: &NewContribution,
     ) -> Result<Contribution> {
         self.accept(
+            db,
             scope,
             company,
             run,
@@ -58,15 +64,16 @@ impl Payroll {
     }
     async fn accept(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         run_id: i64,
         original: &NewContribution,
         mapping: Option<Mapped<'_>>,
     ) -> Result<Contribution> {
-        let mut c = self.db.get().await.map_err(Error::from)?;
+        let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(&mut c, scope, company, MANAGE, "people.payroll.intake")
+            .begin(c, scope, company, MANAGE, "people.payroll.intake")
             .await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
         if store::one_for_run::<Calculation>(tx.sql(), scope, company, Kind::Calculation, run_id)

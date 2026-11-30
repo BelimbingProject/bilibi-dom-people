@@ -192,7 +192,13 @@ impl Reviews {
         self.pending = None;
         self.draft.clear();
     }
-    pub async fn load(&mut self, training: &Training, scope: &Scope, company: Option<i64>) {
+    pub async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        training: &Training,
+        scope: &Scope,
+        company: Option<i64>,
+    ) {
         if self.company != company {
             self.reset();
             self.company = company;
@@ -209,13 +215,16 @@ impl Reviews {
         } else {
             [EFFECTIVENESS_VIEW, EFFECTIVENESS_ANSWER]
         };
-        self.enabled = training.allowed(scope, company, caps[0]).await
-            && training.allowed(scope, company, caps[1]).await;
+        self.enabled = training.allowed(db, scope, company, caps[0]).await
+            && training.allowed(db, scope, company, caps[1]).await;
         if !self.enabled {
             self.reset();
             return;
         }
-        match training.evaluation_reviews(scope, company, self.kind).await {
+        match training
+            .evaluation_reviews(db, scope, company, self.kind)
+            .await
+        {
             Ok(tasks) => {
                 self.tasks = tasks;
                 self.list.page = self.list.paginate(&self.tasks).counts.page;
@@ -271,6 +280,7 @@ impl Reviews {
     }
     pub async fn event(
         &mut self,
+        db: &mut bilibi_database::Db,
         training: &Training,
         scope: &Scope,
         payload: &Value,
@@ -312,7 +322,7 @@ impl Reviews {
         } else {
             EFFECTIVENESS_ANSWER
         };
-        if !self.enabled || !training.allowed(scope, company, cap).await {
+        if !self.enabled || !training.allowed(db, scope, company, cap).await {
             self.reset();
             return Ok(Some((StatusKind::Error, self.refusal().into())));
         }
@@ -373,7 +383,7 @@ impl Reviews {
                 return Ok(None);
             };
             match training
-                .answer_evaluation(scope, company, task.review.id, &values, &reason)
+                .answer_evaluation(db, scope, company, task.review.id, &values, &reason)
                 .await
             {
                 Ok(_) => {

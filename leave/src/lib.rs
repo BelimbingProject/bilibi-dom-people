@@ -401,7 +401,6 @@ pub struct RequestRules {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Leave {
-    db: Db,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
@@ -413,8 +412,8 @@ impl Leave {
     // ── Company leave year and request rules ──────────────────────────────
 
     /// The company's leave year rules (Bilimbi `rules/2`); no capability.
-    pub async fn rules(&self, scope: &Scope, company_id: i64) -> Result<Rules> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn rules(&self, db: &Db, scope: &Scope, company_id: i64) -> Result<Rules> {
+        let client = db.get().await.map_err(Error::from)?;
         let company = self.current_company(&**client, scope, company_id).await?;
         self.read_rules(&**client, scope, &company).await
     }
@@ -422,15 +421,21 @@ impl Leave {
     /// Sets the month the leave year begins (`people.leave.policies.manage`).
     /// Refused as `YearInUse` once the company has ledger entries, which
     /// carry their leave year; a month outside 1 to 12 is `InvalidRules`.
-    pub async fn put_rules(&self, scope: &Scope, company_id: i64, month: i32) -> Result<Rules> {
+    pub async fn put_rules(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        month: i32,
+    ) -> Result<Rules> {
         if !(1..=12).contains(&month) {
             return Err(LeaveError::InvalidRules);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         let company = self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
-            .begin_policy(&mut client, scope, company_id, "people.leave.put_rules")
+            .begin_policy(client, scope, company_id, "people.leave.put_rules")
             .await?;
         let tenant = scope.tenant();
         types::lock_all(tx.sql(), tenant, company_id).await?;
@@ -459,8 +464,13 @@ impl Leave {
 
     /// The company's request rules (Bilimbi `Requests.request_rules/2`);
     /// no capability.
-    pub async fn request_rules(&self, scope: &Scope, company_id: i64) -> Result<RequestRules> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn request_rules(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<RequestRules> {
+        let client = db.get().await.map_err(Error::from)?;
         let company = self.current_company(&**client, scope, company_id).await?;
         self.read_request_rules(&**client, scope, &company).await
     }
@@ -470,6 +480,7 @@ impl Leave {
     /// limit of 0 to 366 days; anything else is `InvalidRequestRules`.
     pub async fn put_request_rules(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         rules: &RequestRules,
@@ -486,16 +497,11 @@ impl Leave {
         let mut weekdays = rules.working_weekdays.clone();
         weekdays.sort_unstable();
         weekdays.dedup();
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
-            .begin_policy(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.put_request_rules",
-            )
+            .begin_policy(client, scope, company_id, "people.leave.put_request_rules")
             .await?;
         let target = target(company_id)?;
         self.settings
@@ -527,10 +533,24 @@ impl Leave {
 
     /// The company's types, active first then by name (Bilimbi
     /// `list_types/2`); no capability.
-    pub async fn list_types(&self, scope: &Scope, company_id: i64) -> Result<Vec<LeaveType>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_company(&**client, scope, company_id).await?;
-        types::list(&**client, scope.tenant(), company_id).await
+    pub async fn list_types(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<LeaveType>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.list_types_on(&**client, scope, company_id).await
+    }
+
+    pub async fn list_types_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<LeaveType>> {
+        self.current_company(client, scope, company_id).await?;
+        types::list(client, scope.tenant(), company_id).await
     }
 
     /// Adds an active type (`people.leave.policies.manage`). Refused values
@@ -539,16 +559,17 @@ impl Leave {
     /// unit.
     pub async fn create_type(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         new: &NewLeaveType,
     ) -> Result<LeaveType> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let valid = types::validate(new).map_err(LeaveError::Invalid)?;
         let mut tx = self
-            .begin_policy(&mut client, scope, company_id, "people.leave.create_type")
+            .begin_policy(client, scope, company_id, "people.leave.create_type")
             .await?;
         if types::code_taken(tx.sql(), company_id, &valid.code).await? {
             return Err(LeaveError::Invalid(vec![FieldError::new(
@@ -567,6 +588,7 @@ impl Leave {
     /// `archived` is `InvalidStatus`; a type of another company is `NotFound`.
     pub async fn set_type_status(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         type_id: i64,
@@ -575,16 +597,11 @@ impl Leave {
         if !types::status_valid(status) {
             return Err(LeaveError::InvalidStatus);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
-            .begin_policy(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.set_type_status",
-            )
+            .begin_policy(client, scope, company_id, "people.leave.set_type_status")
             .await?;
         let before = types::lock(tx.sql(), scope.tenant(), company_id, type_id)
             .await?
@@ -598,8 +615,13 @@ impl Leave {
 
     /// Every policy version of the company, by type and newest version
     /// first (Bilimbi `list_policies/2`); no capability.
-    pub async fn list_policies(&self, scope: &Scope, company_id: i64) -> Result<Vec<Policy>> {
-        let client = self.db.get().await.map_err(Error::from)?;
+    pub async fn list_policies(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<Policy>> {
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         policies::list(&**client, scope.tenant(), company_id).await
     }
@@ -614,6 +636,7 @@ impl Leave {
     /// archived or missing type is `NotFound`.
     pub async fn add_policy(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         type_id: i64,
@@ -625,11 +648,11 @@ impl Leave {
             .carry_forward_cap
             .map(|cap| input::non_negative_quantity(cap).ok_or(LeaveError::InvalidPolicy))
             .transpose()?;
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
-            .begin_policy(&mut client, scope, company_id, "people.leave.add_policy")
+            .begin_policy(client, scope, company_id, "people.leave.add_policy")
             .await?;
         let tenant = scope.tenant();
         let leave_type = types::lock_active(tx.sql(), tenant, company_id, type_id)
@@ -675,12 +698,13 @@ impl Leave {
     /// none is `NotFound`. No capability.
     pub async fn policy_on(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         type_id: i64,
         date: Date,
     ) -> Result<Policy> {
-        let client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company_id).await?;
         policies::effective(&**client, scope.tenant(), company_id, type_id, date)
             .await?
@@ -699,6 +723,7 @@ impl Leave {
     /// is not current is `NotCurrent`.
     pub async fn grant_entitlements(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         leave_year: i32,
@@ -706,7 +731,7 @@ impl Leave {
         if !GRANT_YEARS.contains(&leave_year) {
             return Err(LeaveError::InvalidYear);
         }
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         let company = self.current_company(&**client, scope, company_id).await?;
         let employees = self
@@ -717,12 +742,7 @@ impl Leave {
             .map_err(|not_current| LeaveError::NotCurrent(not_current.0))?;
         let employee_ids = employee_ids(&employees)?;
         let mut tx = self
-            .begin_policy(
-                &mut client,
-                scope,
-                company_id,
-                "people.leave.grant_entitlements",
-            )
+            .begin_policy(client, scope, company_id, "people.leave.grant_entitlements")
             .await?;
         let tenant = scope.tenant();
         let active: Vec<LeaveType> = types::lock_all(tx.sql(), tenant, company_id)
@@ -798,15 +818,16 @@ impl Leave {
     /// `NotFound`; malformed input is `InvalidEntry`.
     pub async fn record_entry(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         new: &NewEntry,
     ) -> Result<LedgerEntry> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         let mut tx = self
-            .begin_policy(&mut client, scope, company_id, "people.leave.record_entry")
+            .begin_policy(client, scope, company_id, "people.leave.record_entry")
             .await?;
         let entry = self
             .record_entry_in(&mut tx, scope, company_id, employee_id, new)
@@ -827,19 +848,32 @@ impl Leave {
     /// working employee of the company is `NotFound`.
     pub async fn balances(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         leave_year: i32,
     ) -> Result<Vec<Balance>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_employee(&**client, scope, company_id, employee_id)
+        let client = db.get().await.map_err(Error::from)?;
+        self.balances_on(&**client, scope, company_id, employee_id, leave_year)
+            .await
+    }
+
+    async fn balances_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        leave_year: i32,
+    ) -> Result<Vec<Balance>> {
+        self.current_employee(client, scope, company_id, employee_id)
             .await?;
         let tenant = scope.tenant();
-        let totals = ledger::totals(&**client, tenant, company_id, employee_id, leave_year).await?;
+        let totals = ledger::totals(client, tenant, company_id, employee_id, leave_year).await?;
         let pending =
-            ledger::pending_totals(&**client, tenant, company_id, employee_id, leave_year).await?;
-        Ok(types::by_name(&**client, tenant, company_id)
+            ledger::pending_totals(client, tenant, company_id, employee_id, leave_year).await?;
+        Ok(types::by_name(client, tenant, company_id)
             .await?
             .into_iter()
             .filter(|leave_type| {
@@ -857,22 +891,28 @@ impl Leave {
     /// (Bilimbi `entries/4`); no capability.
     pub async fn entries(
         &self,
+        db: &Db,
         scope: &Scope,
         company_id: i64,
         employee_id: i64,
         leave_year: i32,
     ) -> Result<Vec<LedgerEntry>> {
-        let client = self.db.get().await.map_err(Error::from)?;
-        self.current_employee(&**client, scope, company_id, employee_id)
+        let client = db.get().await.map_err(Error::from)?;
+        self.entries_on(&**client, scope, company_id, employee_id, leave_year)
+            .await
+    }
+
+    async fn entries_on(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        leave_year: i32,
+    ) -> Result<Vec<LedgerEntry>> {
+        self.current_employee(client, scope, company_id, employee_id)
             .await?;
-        ledger::list(
-            &**client,
-            scope.tenant(),
-            company_id,
-            employee_id,
-            leave_year,
-        )
-        .await
+        ledger::list(client, scope.tenant(), company_id, employee_id, leave_year).await
     }
 
     // ── Private ───────────────────────────────────────────────────────────

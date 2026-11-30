@@ -25,6 +25,7 @@ fn check(ok: bool, message: &str) -> Result<()> {
     Ok(())
 }
 async fn mount(
+    db: &mut bilibi_database::Db,
     services: &Services,
     scope: &Scope,
     operation: &'static str,
@@ -35,6 +36,7 @@ async fn mount(
     let mut page = pages
         .0
         .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &path,
@@ -45,6 +47,7 @@ async fn mount(
         .await?
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
+        db,
         scope,
         credential: "pk5",
         input: LiveInput::Refresh,
@@ -53,12 +56,14 @@ async fn mount(
     Ok(page)
 }
 async fn event(
+    db: &mut bilibi_database::Db,
     page: &mut Box<dyn LiveState<Scope, Error>>,
     scope: &Scope,
     payload: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
+            db,
             scope,
             credential: "pk5",
             input: LiveInput::Event(&payload),
@@ -74,15 +79,17 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = bilibi_database::pool(&url)?;
+    let pool = bilibi_database_pool::pool(&url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth.authenticate(&**client, 1, 4, "pk5".into()).await?;
     let manager = auth.authenticate(&**client, 1, 1, "pk5".into()).await?;
@@ -101,6 +108,7 @@ async fn main() -> Result<()> {
     if mode == "revoke-review" || mode == "restore-review" {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 ASSESSMENTS_REVIEW,
@@ -114,10 +122,14 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if mode == "unlink-staff" {
-        users.unlink(&admin, 3).await.map_err(|_| Error::Internal)?;
+        users
+            .unlink(db, &admin, 3)
+            .await
+            .map_err(|_| Error::Internal)?;
         return Ok(());
     }
     bilibi_people_walkthrough::give_staff_desk(
+        db,
         &users,
         &admin,
         3,
@@ -132,6 +144,7 @@ async fn main() -> Result<()> {
     for cap in CAPABILITIES {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -144,6 +157,7 @@ async fn main() -> Result<()> {
     for cap in CAPABILITIES {
         grants
             .set_direct(
+                db,
                 &admin,
                 2,
                 cap,
@@ -157,6 +171,7 @@ async fn main() -> Result<()> {
     }
     grants
         .set_direct(
+            db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -167,6 +182,7 @@ async fn main() -> Result<()> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             3,
             SELF_VIEW,
@@ -176,7 +192,7 @@ async fn main() -> Result<()> {
         )
         .await?;
     let staff = auth.authenticate(&**client, 1, 3, "pk5".into()).await?;
-    let skill = must(skills.list_skills(&admin, 1).await)?
+    let skill = must(skills.list_skills(db, &admin, 1).await)?
         .into_iter()
         .find(|s| s.code == "welding")
         .ok_or(Error::Internal)?;
@@ -193,6 +209,7 @@ async fn main() -> Result<()> {
         let kind = must(
             skills
                 .create_action_type(
+                    db,
                     &admin,
                     1,
                     &NewActionType {
@@ -206,6 +223,7 @@ async fn main() -> Result<()> {
         let action = must(
             skills
                 .propose_action(
+                    db,
                     &manager,
                     1,
                     &ActionInput {
@@ -237,10 +255,11 @@ async fn main() -> Result<()> {
                 )
                 .await,
         )?;
-        must(skills.approve_action(&admin, 1, action.id).await)?;
+        must(skills.approve_action(db, &admin, 1, action.id).await)?;
         must(
             skills
                 .request_reassessment(
+                    db,
                     &manager,
                     1,
                     employee,
@@ -252,9 +271,10 @@ async fn main() -> Result<()> {
         println!("PK5 My skills action and reassessment browser records ready.");
         return Ok(());
     }
-    let a = must(skills.submit_assessment(&admin, 1, &input).await)?;
-    let mut page = mount(&services, &manager, "assessments").await?;
+    let a = must(skills.submit_assessment(db, &admin, 1, &input).await)?;
+    let mut page = mount(db, &services, &manager, "assessments").await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"review_assessment", "id":a.id.to_string()}),
@@ -264,11 +284,11 @@ async fn main() -> Result<()> {
         html.contains("id=\"skills-confirm\""),
         "Verify waits for a confirmation",
     )?;
-    event(&mut page, &manager, json!({"type":"dismiss_confirm"})).await?;
+    event(db, &mut page, &manager, json!({"type":"dismiss_confirm"})).await?;
     check(
         must(
             skills
-                .list_assessments(&admin, 1, &AssessmentFilters::default())
+                .list_assessments(db, &admin, 1, &AssessmentFilters::default())
                 .await,
         )?
         .iter()
@@ -276,6 +296,7 @@ async fn main() -> Result<()> {
         "Cancel writes nothing",
     )?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"review_assessment", "id":a.id.to_string()}),
@@ -283,19 +304,21 @@ async fn main() -> Result<()> {
     .await?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             ASSESSMENTS_REVIEW,
             Some(bilibi_authz::grants::Direct::Deny),
         )
         .await?;
-    let html = event(&mut page, &manager, json!({"type":"confirm"})).await?;
+    let html = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
         html.contains("You cannot do that for this company."),
         "revoked permission refuses an already-open confirmation",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             ASSESSMENTS_REVIEW,
@@ -305,12 +328,14 @@ async fn main() -> Result<()> {
         )
         .await?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"review_assessment", "id":a.id.to_string()}),
     )
     .await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"confirm", "id":"999999"}),
@@ -321,20 +346,22 @@ async fn main() -> Result<()> {
         "confirmation ignores a replacement target",
     )?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"finalize_assessment", "id":a.id.to_string()}),
     )
     .await?;
     check(
-        event(&mut page, &manager, json!({"type":"confirm"}))
+        event(db, &mut page, &manager, json!({"type":"confirm"}))
             .await?
             .contains("Assessment finalized; the current score is updated."),
         "finalization updates the current score",
     )?;
-    let mut own = mount(&services, &staff, "my").await?;
+    let mut own = mount(db, &services, &staff, "my").await?;
     check(
         event(
+            db,
             &mut own,
             &staff,
             json!({"type":"scores_grid", "op":"zoom_preset", "preset":"compact"}),
@@ -343,8 +370,12 @@ async fn main() -> Result<()> {
         .contains(&skill.name),
         "My skills shows finalized scores in compact rows",
     )?;
-    users.unlink(&admin, 3).await.map_err(|_| Error::Internal)?;
+    users
+        .unlink(db, &admin, 3)
+        .await
+        .map_err(|_| Error::Internal)?;
     let html = event(
+        db,
         &mut own,
         &staff,
         json!({"type":"scores_grid", "op":"zoom_preset", "preset":"normal"}),
@@ -356,6 +387,7 @@ async fn main() -> Result<()> {
         "unlinking the account removes scores on the next table event",
     )?;
     bilibi_people_walkthrough::give_staff_desk(
+        db,
         &users,
         &admin,
         3,
@@ -364,8 +396,9 @@ async fn main() -> Result<()> {
     )
     .await
     .map_err(|_| Error::Internal)?;
-    let mut restricted = mount(&services, &viewer, "assessments").await?;
+    let mut restricted = mount(db, &services, &viewer, "assessments").await?;
     let html = event(
+        db,
         &mut restricted,
         &viewer,
         json!({"type":"create_assessment"}),
@@ -376,14 +409,14 @@ async fn main() -> Result<()> {
             && !html.contains("id=\"assessment-form\""),
         "restricted reader sees the withheld-control sentence and cannot submit",
     )?;
-    let html = event(&mut page, &manager, json!({"type":"create_assessment", "assessment[employee_id]":employee.to_string(), "assessment[skill_id]":skill.id.to_string(), "assessment[assessed_level]":"1", "assessment[evidence]":"Observation evidence. ".repeat(80)})).await?;
+    let html = event(db, &mut page, &manager, json!({"type":"create_assessment", "assessment[employee_id]":employee.to_string(), "assessment[skill_id]":skill.id.to_string(), "assessment[assessed_level]":"1", "assessment[evidence]":"Observation evidence. ".repeat(80)})).await?;
     check(
         html.contains("Assessment submitted for review."),
         "evidence longer than one KiB reaches owner validation",
     )?;
     let submitted = must(
         skills
-            .list_assessments(&admin, 1, &AssessmentFilters::default())
+            .list_assessments(db, &admin, 1, &AssessmentFilters::default())
             .await,
     )?
     .into_iter()
@@ -392,32 +425,35 @@ async fn main() -> Result<()> {
             && r.assessment.evidence.starts_with("Observation evidence.")
     })
     .ok_or(Error::Internal)?;
-    let mut admin_page = mount(&services, &admin, "assessments").await?;
+    let mut admin_page = mount(db, &services, &admin, "assessments").await?;
     event(
+        db,
         &mut admin_page,
         &admin,
         json!({"type":"start_return", "id":submitted.assessment.id.to_string()}),
     )
     .await?;
     event(
+        db,
         &mut admin_page,
         &admin,
         json!({"type":"return_assessment", "note":"Include the observation date."}),
     )
     .await?;
     check(
-        event(&mut admin_page, &admin, json!({"type":"confirm"}))
+        event(db, &mut admin_page, &admin, json!({"type":"confirm"}))
             .await?
             .contains("Assessment returned to the assessor."),
         "Return retains its reason through confirmation",
     )?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"start_correction", "id":submitted.assessment.id.to_string()}),
     )
     .await?;
-    let html = event(&mut page, &manager, json!({"type":"create_assessment", "assessment[employee_id]":employee.to_string(), "assessment[skill_id]":skill.id.to_string(), "assessment[assessed_level]":"1", "assessment[evidence]":"Corrected dated observation."})).await?;
+    let html = event(db, &mut page, &manager, json!({"type":"create_assessment", "assessment[employee_id]":employee.to_string(), "assessment[skill_id]":skill.id.to_string(), "assessment[assessed_level]":"1", "assessment[evidence]":"Corrected dated observation."})).await?;
     check(
         html.contains("Assessment submitted for review."),
         "returned work is corrected by a new submission",
@@ -425,7 +461,7 @@ async fn main() -> Result<()> {
     check(
         must(
             skills
-                .list_assessments(&admin, 1, &AssessmentFilters::default())
+                .list_assessments(db, &admin, 1, &AssessmentFilters::default())
                 .await,
         )?
         .iter()
@@ -433,6 +469,7 @@ async fn main() -> Result<()> {
         "correction retains the returned assessment as its predecessor",
     )?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"register_grid", "op":"remove", "spec":"status"}),
@@ -443,12 +480,14 @@ async fn main() -> Result<()> {
         "register column settings remain usable",
     )?;
     event(
+        db,
         &mut page,
         &manager,
         json!({"type":"register_grid", "op":"suggest", "add":"Status"}),
     )
     .await?;
     let html = event(
+        db,
         &mut page,
         &manager,
         json!({"type":"register_grid", "op":"add_typed", "add":"Status"}),
@@ -459,6 +498,7 @@ async fn main() -> Result<()> {
     must(
         skills
             .submit_assessment(
+                db,
                 &admin,
                 1,
                 &AssessmentInput {

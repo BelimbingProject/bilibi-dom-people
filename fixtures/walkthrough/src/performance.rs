@@ -1,7 +1,8 @@
 //! PM1 running-system proof. Creates its own records through owner facades.
 use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates, OrganisationId};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_organisation::{NewAssignment, NewPosition, NewVersion, Organisation};
 use bilibi_people_performance::{self as pm, *};
@@ -70,12 +71,14 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::migrate(&db, &modules).await?;
-    bilibi_walkthrough_fixture::install(&db).await?;
+    bilibi_database::migrate(db, &modules).await?;
+    bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -83,10 +86,10 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
             .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
             .set_enforced(false);
     }
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    grants.reconcile().await?;
+    grants.reconcile(db).await?;
     let admin = auth
         .authenticate(&**client, 1, 4, "walkthrough".into())
         .await?;
@@ -103,6 +106,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     for capability in pm::CAPABILITIES {
         grants
             .set_direct(
+                db,
                 &admin,
                 1,
                 capability,
@@ -113,6 +117,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
             .await?;
         grants
             .set_direct(
+                db,
                 &admin,
                 3,
                 capability,
@@ -126,6 +131,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     saved(
         references
             .create_entry(
+                db,
                 &admin,
                 1,
                 &NewEntry::new("employment_type", "pm1_type", "PM1 employment type"),
@@ -135,6 +141,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let manager_employee = saved(
         people
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(1, 1, "PM1-001", "pm1_type", "active"),
@@ -145,6 +152,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let person = saved(
         persons
             .create(
+                db,
                 &admin,
                 &PersonInput {
                     name: "PM1 Employee".into(),
@@ -158,6 +166,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
     let affiliation = affiliations
         .create(
+            db,
             &admin,
             &AffiliationInput {
                 person_id: person.id,
@@ -172,6 +181,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let users = services.get::<UserService>("core/user.accounts")?;
     saved(
         crate::give_staff_desk(
+            db,
             &users,
             &admin,
             3,
@@ -183,6 +193,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let employee = saved(
         people
             .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment {
@@ -202,11 +213,12 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         .authenticate(&**client, 1, 3, "walkthrough".into())
         .await?;
     let position = saved(
-        org.create_position(&admin, 1, &NewPosition::new("PM1-POSITION"))
+        org.create_position(db, &admin, 1, &NewPosition::new("PM1-POSITION"))
             .await,
     )?;
     saved(
         org.record_version(
+            db,
             &admin,
             1,
             position.id,
@@ -221,6 +233,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     )?;
     saved(
         org.assign(
+            db,
             &admin,
             1,
             position.id,
@@ -236,6 +249,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let category = saved(
         skills
             .create_category(
+                db,
                 &admin,
                 1,
                 &sk::NewCategory {
@@ -249,6 +263,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let skill = saved(
         skills
             .create_skill(
+                db,
                 &admin,
                 1,
                 &sk::NewSkill {
@@ -264,6 +279,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let scale = saved(
         skills
             .create_scale(
+                db,
                 &admin,
                 1,
                 &sk::NewScale {
@@ -277,6 +293,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         saved(
             skills
                 .put_scale_level(
+                    db,
                     &admin,
                     1,
                     scale.id,
@@ -290,10 +307,11 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
                 .await,
         )?;
     }
-    saved(skills.publish_scale(&admin, 1, scale.id).await)?;
+    saved(skills.publish_scale(db, &admin, 1, scale.id).await)?;
     let profile = saved(
         skills
             .create_profile(
+                db,
                 &admin,
                 1,
                 &sk::NewProfile {
@@ -307,6 +325,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     saved(
         skills
             .put_item(
+                db,
                 &admin,
                 1,
                 profile.id,
@@ -323,12 +342,12 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     )?;
     saved(
         skills
-            .add_selector(&admin, 1, profile.id, sk::Target::Company)
+            .add_selector(db, &admin, 1, profile.id, sk::Target::Company)
             .await,
     )?;
     saved(
         skills
-            .publish_profile(&admin, 1, profile.id, date(2020, 1, 1))
+            .publish_profile(db, &admin, 1, profile.id, date(2020, 1, 1))
             .await,
     )?;
 
@@ -351,24 +370,25 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     };
     refused(
         performance
-            .draft_description(&viewer, 1, &description_input)
+            .draft_description(db, &viewer, 1, &description_input)
             .await,
         |e| matches!(e, PerformanceError::Unauthorized),
         "ungranted description writer",
     )?;
     let description = saved(
         performance
-            .draft_description(&manager, 1, &description_input)
+            .draft_description(db, &manager, 1, &description_input)
             .await,
     )?;
     saved(
         performance
-            .publish_description(&manager, 1, description.id)
+            .publish_description(db, &manager, 1, description.id)
             .await,
     )?;
     let overlap = saved(
         performance
             .draft_description(
+                db,
                 &manager,
                 1,
                 &DescriptionInput {
@@ -380,7 +400,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     )?;
     refused(
         performance
-            .publish_description(&manager, 1, overlap.id)
+            .publish_description(db, &manager, 1, overlap.id)
             .await,
         |e| matches!(e, PerformanceError::OverlappingDescription),
         "overlapping description",
@@ -388,6 +408,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .draft_description(
+                db,
                 &manager,
                 1,
                 &DescriptionInput {
@@ -402,6 +423,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .draft_description(
+                db,
                 &manager,
                 1,
                 &DescriptionInput {
@@ -430,7 +452,11 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         precision: 2,
         interpretation: "Fixture interpretation".into(),
     };
-    let definition = saved(performance.define_kpi(&manager, 1, &definition_input).await)?;
+    let definition = saved(
+        performance
+            .define_kpi(db, &manager, 1, &definition_input)
+            .await,
+    )?;
     prove(
         definition.rubric.is_none(),
         "blank optional rubric stays absent",
@@ -438,6 +464,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .define_kpi(
+                db,
                 &manager,
                 1,
                 &DefinitionInput {
@@ -461,6 +488,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .propose_target(
+                db,
                 &manager,
                 1,
                 &TargetInput {
@@ -472,35 +500,40 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         |e| matches!(e, PerformanceError::OutOfReach),
         "self target",
     )?;
-    let target = saved(performance.propose_target(&manager, 1, &target_input).await)?;
+    let target = saved(
+        performance
+            .propose_target(db, &manager, 1, &target_input)
+            .await,
+    )?;
     refused(
         performance
-            .review_target(&manager, 1, target.id, "Self")
+            .review_target(db, &manager, 1, target.id, "Self")
             .await,
         |e| matches!(e, PerformanceError::SelfApproval),
         "author target review",
     )?;
     refused(
         performance
-            .review_target(&staff, 1, target.id, "Self")
+            .review_target(db, &staff, 1, target.id, "Self")
             .await,
         |e| matches!(e, PerformanceError::SelfApproval),
         "employee target review",
     )?;
     refused(
-        performance.publish_target(&admin, 1, target.id).await,
+        performance.publish_target(db, &admin, 1, target.id).await,
         |e| matches!(e, PerformanceError::NotPublishable),
         "unreviewed communication",
     )?;
     saved(
         performance
-            .review_target(&admin, 1, target.id, "Independent rationale")
+            .review_target(db, &admin, 1, target.id, "Independent rationale")
             .await,
     )?;
-    saved(performance.publish_target(&admin, 1, target.id).await)?;
+    saved(performance.publish_target(db, &admin, 1, target.id).await)?;
     let confidential = saved(
         performance
             .propose_target(
+                db,
                 &manager,
                 1,
                 &TargetInput {
@@ -512,17 +545,20 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     )?;
     saved(
         performance
-            .review_target(&admin, 1, confidential.id, "Confidential rationale")
+            .review_target(db, &admin, 1, confidential.id, "Confidential rationale")
             .await,
     )?;
     refused(
-        performance.publish_target(&admin, 1, confidential.id).await,
+        performance
+            .publish_target(db, &admin, 1, confidential.id)
+            .await,
         |e| matches!(e, PerformanceError::NotPublishable),
         "confidential communication",
     )?;
     let amended = saved(
         performance
             .amend_target(
+                db,
                 &manager,
                 1,
                 target.id,
@@ -541,6 +577,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .amend_target(
+                db,
                 &manager,
                 1,
                 target.id,
@@ -557,6 +594,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let observation = saved(
         performance
             .record_observation(
+                db,
                 &manager,
                 1,
                 &ObservationInput {
@@ -573,6 +611,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let correction = saved(
         performance
             .correct_observation(
+                db,
                 &manager,
                 1,
                 observation.id,
@@ -602,6 +641,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .draft_review(
+                db,
                 &manager,
                 1,
                 &ReviewInput {
@@ -613,28 +653,32 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         |e| matches!(e, PerformanceError::EvidenceRequired),
         "review without pins",
     )?;
-    let review = saved(performance.draft_review(&manager, 1, &review_input).await)?;
+    let review = saved(
+        performance
+            .draft_review(db, &manager, 1, &review_input)
+            .await,
+    )?;
     prove(
-        saved(performance.planning_records(&staff, 1).await)?
+        saved(performance.planning_records(db, &staff, 1).await)?
             .drafts
             .is_empty(),
         "subject cannot see own release queue",
     )?;
     prove(
-        saved(performance.planning_records(&staff, 1).await)?
+        saved(performance.planning_records(db, &staff, 1).await)?
             .targets
             .is_empty(),
         "subject cannot see own confidential/planning targets",
     )?;
     refused(
-        performance.review(&staff, 1, review.id).await,
+        performance.review(db, &staff, 1, review.id).await,
         |e| matches!(e, PerformanceError::NotFound),
         "subject inspecting draft",
     )?;
     prove(
         saved(
             performance
-                .my_records(&staff, 1, PageOptions::default())
+                .my_records(db, &staff, 1, PageOptions::default())
                 .await,
         )?
         .reviews
@@ -643,18 +687,19 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         "draft absent from My performance",
     )?;
     refused(
-        performance.release_review(&manager, 1, review.id).await,
+        performance.release_review(db, &manager, 1, review.id).await,
         |e| matches!(e, PerformanceError::SelfApproval),
         "author review release",
     )?;
     refused(
-        performance.release_review(&staff, 1, review.id).await,
+        performance.release_review(db, &staff, 1, review.id).await,
         |e| matches!(e, PerformanceError::SelfApproval),
         "subject review release",
     )?;
     let future = saved(
         performance
             .draft_review(
+                db,
                 &manager,
                 1,
                 &ReviewInput {
@@ -665,20 +710,20 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
             .await,
     )?;
     refused(
-        performance.release_review(&admin, 1, future.id).await,
+        performance.release_review(db, &admin, 1, future.id).await,
         |e| matches!(e, PerformanceError::FutureCutoff),
         "future UTC cutoff",
     )?;
-    let released = saved(performance.release_review(&admin, 1, review.id).await)?;
+    let released = saved(performance.release_review(db, &admin, 1, review.id).await)?;
     prove(released.status == "released", "independent release")?;
     saved(
         performance
-            .respond(&staff, 1, review.id, "Employee response")
+            .respond(db, &staff, 1, review.id, "Employee response")
             .await,
     )?;
     refused(
         performance
-            .respond(&staff, 1, review.id, "Second response")
+            .respond(db, &staff, 1, review.id, "Second response")
             .await,
         |e| matches!(e, PerformanceError::InvariantRefused),
         "second employee response",
@@ -686,6 +731,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let corrected_review = saved(
         performance
             .correct_review(
+                db,
                 &manager,
                 1,
                 review.id,
@@ -703,12 +749,13 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     )?;
     saved(
         performance
-            .release_review(&admin, 1, corrected_review.id)
+            .release_review(db, &admin, 1, corrected_review.id)
             .await,
     )?;
     let retained_cutoff = saved(
         performance
             .correct_review(
+                db,
                 &manager,
                 1,
                 corrected_review.id,
@@ -731,6 +778,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let authored = saved(
         performance
             .reviews(
+                db,
                 &manager,
                 1,
                 PageOptions {
@@ -747,6 +795,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     refused(
         performance
             .reviews(
+                db,
                 &manager,
                 1,
                 PageOptions {
@@ -759,16 +808,16 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         "invalid review pagination",
     )?;
     refused(
-        performance.review(&admin, 2, review.id).await,
+        performance.review(db, &admin, 2, review.id).await,
         |e| matches!(e, PerformanceError::NotFound),
         "cross-company review identity",
     )?;
     refused(
-        performance.review(&viewer, 1, review.id).await,
+        performance.review(db, &viewer, 1, review.id).await,
         |e| matches!(e, PerformanceError::Unauthorized),
         "ungranted review reader",
     )?;
-    let original = saved(performance.review(&manager, 1, review.id).await)?;
+    let original = saved(performance.review(db, &manager, 1, review.id).await)?;
     prove(
         original.review.rationale == "Original rationale"
             && original.observations.len() == 1
@@ -779,6 +828,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let mine = saved(
         performance
             .my_records(
+                db,
                 &staff,
                 1,
                 PageOptions {
@@ -794,7 +844,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
             && mine.targets.iter().all(|t| !t.confidential),
         "released history, safe pagination and communicated targets",
     )?;
-    let choices = saved(performance.planning_choices(&manager, 1).await)?;
+    let choices = saved(performance.planning_choices(db, &manager, 1).await)?;
     prove(
         choices.employees.iter().any(|e| e.id == employee.id)
             && choices.descriptions.iter().all(|d| d.status == "published"),
@@ -805,13 +855,14 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         .await?;
     refused(
         performance
-            .define_kpi(&impersonated, 1, &definition_input)
+            .define_kpi(db, &impersonated, 1, &definition_input)
             .await,
         |e| matches!(e, PerformanceError::ImpersonationRefused),
         "impersonated decision",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             KPIS_SUBMIT,
@@ -819,12 +870,15 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
         )
         .await?;
     refused(
-        performance.define_kpi(&manager, 1, &definition_input).await,
+        performance
+            .define_kpi(db, &manager, 1, &definition_input)
+            .await,
         |e| matches!(e, PerformanceError::Unauthorized),
         "revoked grant using existing scope",
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             1,
             KPIS_SUBMIT,
@@ -833,16 +887,17 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
             )),
         )
         .await?;
-    saved(users.unlink(&admin, 3).await)?;
+    saved(users.unlink(db, &admin, 3).await)?;
     refused(
         performance
-            .respond(&staff, 1, corrected_review.id, "Old link")
+            .respond(db, &staff, 1, corrected_review.id, "Old link")
             .await,
         |e| matches!(e, PerformanceError::Unavailable),
         "old scope after unlink",
     )?;
     saved(
         crate::give_staff_desk(
+            db,
             &users,
             &admin,
             3,
@@ -885,7 +940,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     prove(count >= 25, "every performance mutation and pin is audited")?;
     println!("PM1 proof complete: {count} audited changes");
     if pages {
-        super::performance_pages::verify(&services).await?;
+        super::performance_pages::verify(db, &services).await?;
     }
     Ok(())
 }

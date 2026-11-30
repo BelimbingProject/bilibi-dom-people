@@ -1,5 +1,6 @@
 //! Bilimbi Performance descriptions and governed KPI definitions.
 use crate::{store, tables::Table as T, validate as v, *};
+use bilibi_database::Db;
 use bilibi_database::Error;
 use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
@@ -8,14 +9,15 @@ impl Performance {
     /// Appends a complete immutable draft with exact position/profile versions.
     pub async fn draft_description(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &DescriptionInput,
     ) -> Result<Description> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 DESCRIPTIONS_MANAGE,
@@ -60,14 +62,15 @@ impl Performance {
     /// Publishes only the pinned versions and an inclusive, nonoverlapping interval.
     pub async fn publish_description(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         id: i64,
     ) -> Result<Description> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
             .begin(
-                &mut client,
+                client,
                 scope,
                 company,
                 DESCRIPTIONS_MANAGE,
@@ -142,16 +145,16 @@ impl Performance {
                 .as_i64()
                 .filter(|i| *i > 0)
                 .ok_or(PerformanceError::ProfileUnavailable)?;
-            let profile =
-                self.skills
-                    .get_profile(scope, company, id)
-                    .await
-                    .map_err(|e| match e {
-                        bilibi_people_skills::SkillsError::Failed(error) => {
-                            PerformanceError::from(error)
-                        }
-                        _ => PerformanceError::ProfileUnavailable,
-                    })?;
+            let profile = self
+                .skills
+                .get_profile_on(client, scope, company, id)
+                .await
+                .map_err(|e| match e {
+                    bilibi_people_skills::SkillsError::Failed(error) => {
+                        PerformanceError::from(error)
+                    }
+                    _ => PerformanceError::ProfileUnavailable,
+                })?;
             if profile.profile.status != "published"
                 || i64::from(profile.profile.version) != version
             {
@@ -163,13 +166,14 @@ impl Performance {
     /// Records provenance and interpretation; calculation_version is never executed.
     pub async fn define_kpi(
         &self,
+        db: &mut Db,
         scope: &Scope,
         company: i64,
         input: &DefinitionInput,
     ) -> Result<Definition> {
-        let mut client = self.db.get().await.map_err(Error::from)?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut w = self
-            .begin(&mut client, scope, company, KPIS_SUBMIT, "define_kpi")
+            .begin(client, scope, company, KPIS_SUBMIT, "define_kpi")
             .await?;
         let value = v::clean(
             input,

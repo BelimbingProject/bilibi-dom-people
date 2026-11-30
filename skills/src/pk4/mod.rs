@@ -3,7 +3,7 @@
 mod catalog;
 mod profile;
 use crate::{Skills, SkillsError, CATALOG_VIEW};
-use bilibi_database::{Db, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
@@ -20,22 +20,13 @@ const FORBIDDEN: &str = "You cannot change this company's skills.";
 const MISSING: &str = "That record is not available to you.";
 const PUBLISH_FORBIDDEN: &str = "You cannot publish or retire this company's profiles.";
 struct Core {
-    db: Db,
     skills: Arc<Skills>,
     instances: Arc<bilibi_system::Instances>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(
-        db: Db,
-        skills: Arc<Skills>,
-        instances: Arc<bilibi_system::Instances>,
-    ) -> Self {
-        Self(Arc::new(Core {
-            db,
-            skills,
-            instances,
-        }))
+    pub(crate) fn new(skills: Arc<Skills>, instances: Arc<bilibi_system::Instances>) -> Self {
+        Self(Arc::new(Core { skills, instances }))
     }
     fn state(&self, request: &PageRequest<'_, Scope>) -> Result<Box<dyn LiveState<Scope, Error>>> {
         match request.operation {
@@ -68,6 +59,7 @@ impl Page<Scope, Error> for Pages {
             let mut state = self.state(&request)?;
             let body = state
                 .update(bilibi_ui::page::LiveRequest {
+                    db: request.db,
                     scope,
                     credential: "",
                     input: bilibi_ui::page::LiveInput::Refresh,
@@ -81,7 +73,7 @@ impl Page<Scope, Error> for Pages {
                     (Some(company), Some(id)) => self
                         .0
                         .skills
-                        .get_profile(scope, company, id)
+                        .get_profile(request.db, scope, company, id)
                         .await
                         .ok()
                         .map(|p| p.profile.name),
@@ -151,8 +143,14 @@ impl Company {
             banner: Html::EMPTY,
         }
     }
-    async fn load(&mut self, core: &Core, scope: &Scope, fallback: bool) -> Result<()> {
-        let client = core.db.get().await?;
+    async fn load(
+        &mut self,
+        db: &bilibi_database::Db,
+        core: &Core,
+        scope: &Scope,
+        fallback: bool,
+    ) -> Result<()> {
+        let client = db.get().await?;
         self.companies = authorization::company_choices(&**client, scope, CATALOG_VIEW, self.id)
             .await
             .unwrap_or_default();
@@ -167,17 +165,23 @@ impl Company {
         self.id = self.selected.as_ref().map(|c| c.id);
         self.banner = core
             .instances
-            .resolve()
+            .resolve(db)
             .await?
             .banner("skills-catalog-confirm-instance", "")
             .map_err(|_| Error::Internal)?;
         Ok(())
     }
-    async fn allowed(&self, core: &Core, scope: &Scope, capability: &str) -> bool {
+    async fn allowed(
+        &self,
+        db: &bilibi_database::Db,
+        _core: &Core,
+        scope: &Scope,
+        capability: &str,
+    ) -> bool {
         let Some(id) = self.id else {
             return false;
         };
-        let Ok(client) = core.db.get().await else {
+        let Ok(client) = db.get().await else {
             return false;
         };
         authorization::authorize_company(&**client, scope, id, CATALOG_VIEW)

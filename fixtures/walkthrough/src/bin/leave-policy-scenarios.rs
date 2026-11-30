@@ -2,7 +2,7 @@
 //! `deny`/`allow` change the manager's live grant while its page stays open.
 //! `skips` creates >200 real skipped balances through the Leave facade.
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, Result};
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{Leave, NewEntry, NewLeaveType, NewPolicy, POLICIES_MANAGE};
 use bilibi_people_workforce::Workforce;
@@ -16,10 +16,13 @@ async fn main() -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let pool =
+        bilibi_database_pool::pool(&std::env::var("DATABASE_URL").map_err(|_| Error::Invalid)?)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -48,6 +51,7 @@ async fn main() -> Result<()> {
         Some(action @ ("deny" | "allow")) => {
             grants
                 .set_direct(
+                    db,
                     &admin,
                     1,
                     POLICIES_MANAGE,
@@ -75,13 +79,20 @@ async fn main() -> Result<()> {
                 .into_iter()
                 .next()
                 .ok_or(Error::NotFound)?;
-            let rules = leave.rules(&manager, 1).await.map_err(|_| Error::Invalid)?;
-            let today = leave.today(&manager, 1).await.map_err(|_| Error::Invalid)?;
+            let rules = leave
+                .rules(db, &manager, 1)
+                .await
+                .map_err(|_| Error::Invalid)?;
+            let today = leave
+                .today(db, &manager, 1)
+                .await
+                .map_err(|_| Error::Invalid)?;
             let year = rules.leave_year(today) - 1;
             let (from, _) = rules.year_range(year - 1).map_err(|_| Error::Invalid)?;
             for index in 0..201 {
                 let kind = leave
                     .create_type(
+                        db,
                         &manager,
                         1,
                         &NewLeaveType::new(
@@ -94,6 +105,7 @@ async fn main() -> Result<()> {
                     .map_err(|_| Error::Invalid)?;
                 leave
                     .add_policy(
+                        db,
                         &manager,
                         1,
                         kind.id,
@@ -107,6 +119,7 @@ async fn main() -> Result<()> {
                     .map_err(|_| Error::Invalid)?;
                 leave
                     .record_entry(
+                        db,
                         &manager,
                         1,
                         employee
@@ -128,11 +141,11 @@ async fn main() -> Result<()> {
                     .map_err(|_| Error::Invalid)?;
             }
             let counts = leave
-                .carry_forward(&manager, 1, year)
+                .carry_forward(db, &manager, 1, year)
                 .await
                 .map_err(|_| Error::Invalid)?;
             let report = leave
-                .carry_forward_skipped(&manager, 1)
+                .carry_forward_skipped(db, &manager, 1)
                 .await
                 .map_err(|_| Error::Invalid)?;
             if report.skips.len() != 200 || report.total <= 200 {

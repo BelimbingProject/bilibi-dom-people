@@ -6,7 +6,7 @@
 //! land with their pages (PK4–PK6).
 use crate::{policy, Skills, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
-use bilibi_database::{Db, MutationBoundary};
+use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, ValueType, DEFINITIONS};
 use serde_json::json;
@@ -87,7 +87,6 @@ inventory::submit! {
             id: SERVICE,
             factory: |services| {
                 Ok(Arc::new(Skills {
-                    db: services.get::<Db>("base/database.pool")?.as_ref().clone(),
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
@@ -97,16 +96,15 @@ inventory::submit! {
             },
         }, Service {
             id: crate::pk4::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk4::Pages::new(
-                services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?,
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk4::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?,
             ))))),
         }, Service {
             id: crate::pk5::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk5::Pages::new(services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk5::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
 
         }, Service {
             id: crate::pk6::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk6::Pages::new(services.get::<Db>("base/database.pool")?.as_ref().clone(), services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk6::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
         }, Service {
             id: crate::reminder_worker::SERVICE,
             factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(crate::reminder_worker::ReminderWorker(services.get(SERVICE)?))))),

@@ -1,7 +1,8 @@
 //! Bilimbi Payroll document and retention proof through the real mounted services.
 use super::{ADMIN, COMPANY, MANAGER, OTHER_COMPANY, OTHER_TENANT_COMPANY, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
-use bilibi_database::{pool, Error, MutationBoundary, Result};
+use bilibi_database::{Error, MutationBoundary, Result};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_payroll::{
     NewClassification, NewContribution, NewItem, NewPeriod, Payroll, PayrollError as Refusal,
@@ -50,13 +51,18 @@ fn denied<T>(
         }
     }
 }
-async fn setting(services: &Services, admin: &Scope, key: &str, value: Value) -> Result<()> {
-    let db = services.get::<bilibi_database::Db>("base/database.pool")?;
-    let mut c = db.get().await?;
+async fn setting(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    key: &str,
+    value: Value,
+) -> Result<()> {
+    let c = db.get_mut().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
         .begin(
-            &mut c,
+            c,
             admin.mutation_context("walkthrough.payroll.documents.settings"),
         )
         .await?;
@@ -85,9 +91,11 @@ pub async fn run(url: &str) -> Result<()> {
     bilibi_core::link();
     bilibi_domains::link();
     bilibi_extensions::link();
-    let db = pool(url)?;
+    let pool = pool(url)?;
+    let mut unit = pool.open();
+    let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.database", Arc::new(db.clone()))?;
+    crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -96,7 +104,7 @@ pub async fn run(url: &str) -> Result<()> {
             .set_enforced(false);
     }
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let c = db.get().await?;
+    let c = bilibi_walkthrough_fixture::checking().await?;
     let admin = auth
         .authenticate(&**c, TENANT, ADMIN, "PY3 proof".into())
         .await?;
@@ -113,6 +121,7 @@ pub async fn run(url: &str) -> Result<()> {
     for key in [MANAGE, VIEW] {
         grants
             .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 key,
@@ -136,12 +145,13 @@ pub async fn run(url: &str) -> Result<()> {
     let from = date(2090, 1, 1);
     must(
         payroll
-            .put_settings(&manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
+            .put_settings(db, &manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
             .await,
     )?;
     let class = must(
         payroll
             .create_classification(
+                db,
                 &manager,
                 COMPANY,
                 &NewClassification {
@@ -156,6 +166,7 @@ pub async fn run(url: &str) -> Result<()> {
     let item = must(
         payroll
             .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -173,6 +184,7 @@ pub async fn run(url: &str) -> Result<()> {
     let period = must(
         payroll
             .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -186,13 +198,13 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let run = must(
         payroll
-            .freeze_setup(&manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, period.id, "XAA")
             .await,
     )?;
     denied(
         "unapproved document",
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
@@ -200,6 +212,7 @@ pub async fn run(url: &str) -> Result<()> {
         must(
             payroll
                 .intake(
+                    db,
                     &manager,
                     COMPANY,
                     run.id,
@@ -223,24 +236,25 @@ pub async fn run(url: &str) -> Result<()> {
                 .await,
         )?;
     }
-    must(payroll.lock_run(&manager, COMPANY, run.id).await)?;
-    must(payroll.calculate(&manager, COMPANY, run.id).await)?;
+    must(payroll.lock_run(db, &manager, COMPANY, run.id).await)?;
+    must(payroll.calculate(db, &manager, COMPANY, run.id).await)?;
     denied(
         "calculated but undecided document",
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
     must(
         payroll
-            .approve_run(&admin, COMPANY, run.id, "Frozen result checked")
+            .approve_run(db, &admin, COMPANY, run.id, "Frozen result checked")
             .await,
     )?;
     let next = from.tomorrow().map_err(|_| Error::Invalid)?;
     let rejected_period = must(
         payroll
             .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -254,12 +268,13 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let rejected = must(
         payroll
-            .freeze_setup(&manager, COMPANY, rejected_period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, rejected_period.id, "XAA")
             .await,
     )?;
     must(
         payroll
             .intake(
+                db,
                 &manager,
                 COMPANY,
                 rejected.id,
@@ -275,17 +290,17 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    must(payroll.lock_run(&manager, COMPANY, rejected.id).await)?;
-    must(payroll.calculate(&manager, COMPANY, rejected.id).await)?;
+    must(payroll.lock_run(db, &manager, COMPANY, rejected.id).await)?;
+    must(payroll.calculate(db, &manager, COMPANY, rejected.id).await)?;
     must(
         payroll
-            .reject_run(&admin, COMPANY, rejected.id, "Not approved")
+            .reject_run(db, &admin, COMPANY, rejected.id, "Not approved")
             .await,
     )?;
     denied(
         "rejected document",
         payroll
-            .generate_document(&manager, COMPANY, rejected.id, "report", None)
+            .generate_document(db, &manager, COMPANY, rejected.id, "report", None)
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
@@ -298,7 +313,7 @@ pub async fn run(url: &str) -> Result<()> {
         denied(
             "invalid kind or employee",
             payroll
-                .generate_document(&manager, COMPANY, run.id, kind, employee)
+                .generate_document(db, &manager, COMPANY, run.id, kind, employee)
                 .await,
             |e| matches!(e, Refusal::NotFound | Refusal::InvalidDocument),
         )?;
@@ -306,41 +321,49 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "viewer cannot generate",
         payroll
-            .generate_document(&viewer, COMPANY, run.id, "report", None)
+            .generate_document(db, &viewer, COMPANY, run.id, "report", None)
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
-    setting(&services, &admin, "artifacts.storage_root", json!("")).await?;
+    setting(db, &services, &admin, "artifacts.storage_root", json!("")).await?;
     denied(
         "missing storage policy",
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
         |e| {
             matches!(e, Refusal::ArtifactPolicy)
                 || matches!(e, Refusal::ArtifactFailed(error) if error.code() == "unsafe_root")
         },
     )?;
-    setting(&services, &admin, "artifacts.storage_root", json!(root)).await?;
-    setting(&services, &admin, "artifacts.retention_days", Value::Null).await?;
+    setting(db, &services, &admin, "artifacts.storage_root", json!(root)).await?;
+    setting(
+        db,
+        &services,
+        &admin,
+        "artifacts.retention_days",
+        Value::Null,
+    )
+    .await?;
     denied(
         "missing retention policy",
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
         |e| matches!(e, Refusal::ArtifactPolicy),
     )?;
-    setting(&services, &admin, "artifacts.retention_days", json!(30)).await?;
+    setting(db, &services, &admin, "artifacts.retention_days", json!(30)).await?;
     check("refusals publish no artifact", c.query_one("SELECT count(*) FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id='people/payroll'", &[&TENANT, &COMPANY]).await?.get::<_, i64>(0) == 0)?;
     let report = must(
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
     )?;
     // Live company settings must never alter an approved document.
     must(
         payroll
             .put_settings(
+                db,
                 &manager,
                 COMPANY,
                 "changed-after-approval",
@@ -350,23 +373,23 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let repeat = must(
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
     )?;
     let slip = must(
         payroll
-            .generate_document(&manager, COMPANY, run.id, "payslip", Some(ids[0]))
+            .generate_document(db, &manager, COMPANY, run.id, "payslip", Some(ids[0]))
             .await,
     )?;
     let bytes = must(
         payroll
-            .read_document(&manager, COMPANY, &report.artifact_id)
+            .read_document(db, &manager, COMPANY, &report.artifact_id)
             .await,
     )?
     .bytes;
     let repeated = must(
         payroll
-            .read_document(&manager, COMPANY, &repeat.artifact_id)
+            .read_document(db, &manager, COMPANY, &repeat.artifact_id)
             .await,
     )?
     .bytes;
@@ -376,13 +399,13 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let slip_bytes = must(
         payroll
-            .read_document(&manager, COMPANY, &slip.artifact_id)
+            .read_document(db, &manager, COMPANY, &slip.artifact_id)
             .await,
     )?
     .bytes;
     write(&out.join("report.pdf"), &bytes)?;
     write(&out.join("payslip.pdf"), &slip_bytes)?;
-    let output = must(payroll.run_output(&manager, COMPANY, run.id).await)?;
+    let output = must(payroll.run_output(db, &manager, COMPANY, run.id).await)?;
     write(&out.join("frozen.json"), &serde_json::to_vec(&json!({"run_id": run.id,"employee_id": ids[0],"currency":run.currency,"calculation":output.calculation})).map_err(|_| Error::Internal)?)?;
     check(
         "provenance contains only approved documents",
@@ -392,7 +415,7 @@ pub async fn run(url: &str) -> Result<()> {
         denied(
             "foreign company cannot download",
             payroll
-                .read_document(&manager, company, &report.artifact_id)
+                .read_document(db, &manager, company, &report.artifact_id)
                 .await,
             |e| {
                 matches!(
@@ -404,13 +427,15 @@ pub async fn run(url: &str) -> Result<()> {
     }
     denied(
         "unknown artifact",
-        payroll.read_document(&manager, COMPANY, "invalid").await,
+        payroll
+            .read_document(db, &manager, COMPANY, "invalid")
+            .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
     denied(
         "viewer cannot download",
         payroll
-            .read_document(&viewer, COMPANY, &report.artifact_id)
+            .read_document(db, &viewer, COMPANY, &report.artifact_id)
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
@@ -420,7 +445,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "impersonated download",
         payroll
-            .read_document(&impersonated, COMPANY, &report.artifact_id)
+            .read_document(db, &impersonated, COMPANY, &report.artifact_id)
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
@@ -430,6 +455,7 @@ pub async fn run(url: &str) -> Result<()> {
     let response = download
         .0
         .serve(DownloadRequest {
+            db,
             operation: "document",
             scope: &manager,
             path: &path,
@@ -453,6 +479,7 @@ pub async fn run(url: &str) -> Result<()> {
         download
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "document",
                 scope: &manager,
                 path: &path,
@@ -463,6 +490,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             VIEW,
@@ -472,7 +500,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "revoked view refuses same sealed scope",
         payroll
-            .read_document(&manager, COMPANY, &report.artifact_id)
+            .read_document(db, &manager, COMPANY, &report.artifact_id)
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
@@ -481,6 +509,7 @@ pub async fn run(url: &str) -> Result<()> {
         download
             .0
             .serve(DownloadRequest {
+                db,
                 operation: "document",
                 scope: &manager,
                 path: &path,
@@ -491,6 +520,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             VIEW,
@@ -501,6 +531,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -510,17 +541,18 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "revoked manage refuses generation",
         payroll
-            .generate_document(&manager, COMPANY, run.id, "report", None)
+            .generate_document(db, &manager, COMPANY, run.id, "report", None)
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     denied(
         "revoked manage refuses purge",
-        payroll.purge(&manager, COMPANY).await,
+        payroll.purge(db, &manager, COMPANY).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     grants
         .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -534,14 +566,21 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "expired document cannot download",
         payroll
-            .read_document(&manager, COMPANY, &repeat.artifact_id)
+            .read_document(db, &manager, COMPANY, &repeat.artifact_id)
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
-    setting(&services, &admin, "artifacts.purge_max_attempts", json!(1)).await?;
+    setting(
+        db,
+        &services,
+        &admin,
+        "artifacts.purge_max_attempts",
+        json!(1),
+    )
+    .await?;
     let moved = out.join("temporarily-unavailable");
     std::fs::rename(&root, &moved).map_err(|_| Error::Internal)?;
-    let failed = payroll.purge(&manager, COMPANY).await;
+    let failed = payroll.purge(db, &manager, COMPANY).await;
     std::fs::rename(&moved, &root).map_err(|_| Error::Internal)?;
     let failed = must(failed)?;
     check(
@@ -551,7 +590,7 @@ pub async fn run(url: &str) -> Result<()> {
             .iter()
             .any(|(id, _)| id == &repeat.artifact_id),
     )?;
-    let holds = must(payroll.purge_holds(&manager, COMPANY).await)?;
+    let holds = must(payroll.purge_holds(db, &manager, COMPANY).await)?;
     check(
         "failed cleanup reaches operator hold",
         holds
@@ -560,16 +599,16 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         payroll
-            .retry_purge(&manager, COMPANY, &repeat.artifact_id)
+            .retry_purge(db, &manager, COMPANY, &repeat.artifact_id)
             .await,
     )?;
     check(
         "retry clears hold",
-        must(payroll.purge_holds(&manager, COMPANY).await)?.is_empty(),
+        must(payroll.purge_holds(db, &manager, COMPANY).await)?.is_empty(),
     )?;
     check(
         "purge keeps immutable provenance",
-        must(payroll.run_output(&manager, COMPANY, run.id).await)?
+        must(payroll.run_output(db, &manager, COMPANY, run.id).await)?
             .documents
             .len()
             == 3,
@@ -578,7 +617,7 @@ pub async fn run(url: &str) -> Result<()> {
         "unexpired bytes survive purge",
         must(
             payroll
-                .read_document(&manager, COMPANY, &report.artifact_id)
+                .read_document(db, &manager, COMPANY, &report.artifact_id)
                 .await,
         )?
         .bytes
