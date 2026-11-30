@@ -150,12 +150,12 @@ an empty object on the absent side of a creation).
 
 ## Capabilities
 
-| Capability | Tenant Owner |
+| Capability | Tenant Owner and Staff |
 | --- | --- |
-| `people.organisation.view` | |
-| `people.organisation.manage` | |
+| `people.organisation.view` | Yes |
+| `people.organisation.manage` | Yes |
 
-Bilimbi grants neither to a system role; an administrator grants them. Both
+Bilimbi grants neither to a system role; Bilibi gives both to Tenant Owner and to Staff, the everyday role a tenant copies into narrower roles. Both
 live under the Authz domain `people`; `view` and `manage` are verbs Base
 declares. The explorer opens under `view`, offers its assign and end
 controls to an actor holding `manage`, and refuses the event, with Bilimbi's

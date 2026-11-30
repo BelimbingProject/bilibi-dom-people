@@ -35,7 +35,7 @@ inventory::submit! {
             bilibi_authz::CapabilityDefinition::tenant(REQUESTS_VIEW),bilibi_authz::CapabilityDefinition::tenant(PLANS_SUBMIT),
             bilibi_authz::CapabilityDefinition::tenant(PLANS_APPROVE),bilibi_authz::CapabilityDefinition::tenant(PLANS_VIEW),
             bilibi_authz::CapabilityDefinition::tenant(BUDGETS_VIEW),bilibi_authz::CapabilityDefinition::tenant(BUDGETS_MANAGE),
-        ], roles:&[],system_principals:&[],
+        ], roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[REQUESTS_SUBMIT, REQUESTS_RECOMMEND, REQUESTS_REVIEW, REQUESTS_APPROVE, REQUESTS_VIEW, PLANS_SUBMIT, PLANS_APPROVE, PLANS_VIEW, BUDGETS_VIEW, BUDGETS_MANAGE] }, bilibi_authz::RoleDefinition::staff(&[REQUESTS_SUBMIT, REQUESTS_RECOMMEND, REQUESTS_REVIEW, REQUESTS_APPROVE, REQUESTS_VIEW, PLANS_SUBMIT, PLANS_APPROVE, PLANS_VIEW, BUDGETS_VIEW, BUDGETS_MANAGE])],system_principals:&[],
     })
 }
 fn currencies_valid(value: &Value) -> bool {

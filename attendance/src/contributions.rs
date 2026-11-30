@@ -119,7 +119,7 @@ inventory::submit! {
             C::tenant(SELF_VIEW), C::tenant(RULES_MANAGE), C::tenant(ROSTER_MANAGE),
             C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCK_RECORD),
         ],
-        roles: &[],
+        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[SELF_VIEW, RULES_MANAGE, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE, CLOCK_RECORD] }, bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, RULES_MANAGE, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE, CLOCK_RECORD])],
         system_principals: &[],
     })
 }

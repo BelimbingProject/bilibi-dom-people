@@ -79,7 +79,7 @@ inventory::submit! {
         domains: &[],
         verbs: &[],
         capabilities: &[C::tenant(MANAGE)],
-        roles: &[],
+        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[MANAGE] }, bilibi_authz::RoleDefinition::staff(&[MANAGE])],
         system_principals: &[],
     })
 }

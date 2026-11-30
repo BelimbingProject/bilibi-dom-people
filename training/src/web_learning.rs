@@ -32,7 +32,7 @@ const PROVENANCE: Provenance = Provenance {
 
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/training.learning_vocabulary", PROVENANCE, &VocabularyContribution {
-        domains: &[], verbs: &[], capabilities: &[CapabilityDefinition::tenant(LEARNING_VIEW)], roles: &[], system_principals: &[],
+        domains: &[], verbs: &[], capabilities: &[CapabilityDefinition::tenant(LEARNING_VIEW)], roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[LEARNING_VIEW] }, bilibi_authz::RoleDefinition::staff(&[LEARNING_VIEW])], system_principals: &[],
     })
 }
 inventory::submit! {

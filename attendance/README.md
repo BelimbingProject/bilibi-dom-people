@@ -60,7 +60,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All six live under the Authz domain `people` and are granted by an administrator; Bilimbi grants none of them to a system role. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All six live under the Authz domain `people` and are held by Tenant Owner and Staff; Bilimbi gave none of them to a system role. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |

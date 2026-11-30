@@ -131,7 +131,7 @@ inventory::submit! {
             C::tenant(RECORDS_WORKSPACE_VIEW), C::tenant(RECORDS_VIEW), C::tenant(RECORDS_MANAGE),
             C::tenant(EVIDENCE_MANAGE), C::tenant(RETENTION_MANAGE),
         ],
-        roles: &[],
+        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[COURSES_VIEW, COURSES_MANAGE, SESSIONS_VIEW, SESSIONS_MANAGE, RECORDS_WORKSPACE_VIEW, RECORDS_VIEW, RECORDS_MANAGE, EVIDENCE_MANAGE, RETENTION_MANAGE] }, bilibi_authz::RoleDefinition::staff(&[COURSES_VIEW, COURSES_MANAGE, SESSIONS_VIEW, SESSIONS_MANAGE, RECORDS_WORKSPACE_VIEW, RECORDS_VIEW, RECORDS_MANAGE, EVIDENCE_MANAGE, RETENTION_MANAGE])],
         system_principals: &[],
     })
 }
@@ -154,7 +154,7 @@ inventory::submit! {
     Contribution::new(VOCABULARY, "people/training.passport_vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"], verbs: &["generate"],
         capabilities: &[C::tenant(crate::PASSPORT_MY_VIEW), C::tenant(crate::PASSPORT_TEAM_VIEW), C::tenant(crate::PASSPORT_GENERATE), C::tenant(crate::INSIGHTS_VIEW)],
-        roles: &[], system_principals: &[],
+        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[crate::PASSPORT_MY_VIEW, crate::PASSPORT_TEAM_VIEW, crate::PASSPORT_GENERATE, crate::INSIGHTS_VIEW] }, bilibi_authz::RoleDefinition::staff(&[crate::PASSPORT_MY_VIEW, crate::PASSPORT_TEAM_VIEW, crate::PASSPORT_GENERATE, crate::INSIGHTS_VIEW])], system_principals: &[],
     })
 }
 macro_rules! passport_download {

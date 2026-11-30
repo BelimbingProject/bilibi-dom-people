@@ -38,7 +38,7 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
     domains: &["people"], verbs: &["submit", "review", "approve"],
     capabilities: &[C::tenant(VIEW), C::tenant(DESCRIPTIONS_MANAGE), C::tenant(KPIS_SUBMIT), C::tenant(KPIS_REVIEW), C::tenant(KPIS_APPROVE), C::tenant(REVIEWS_SUBMIT), C::tenant(REVIEWS_APPROVE), C::tenant(SELF_VIEW)],
-    roles: &[], system_principals: &[],
+    roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW] }, bilibi_authz::RoleDefinition::staff(&[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW])], system_principals: &[],
 })}
 
 const PAGES: &str = "people/performance.pages";

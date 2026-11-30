@@ -24,9 +24,6 @@ pub const EMPLOYMENT_VIEW: &str = "people.workforce.employment.view";
 pub const EMPLOYMENT_MANAGE: &str = "people.workforce.employment.manage";
 /// Every Workforce capability.
 pub const CAPABILITIES: [&str; 3] = [SETTINGS_MANAGE, EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE];
-/// What Bilimbi grants the Tenant Owner role: the two employment keys; the
-/// settings key is granted by an administrator.
-const TENANT_OWNER: [&str; 2] = [EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE];
 
 /// The company-scoped setting naming which employment statuses count as
 /// working staff; default `probation` and `active`.
@@ -91,8 +88,8 @@ inventory::submit! {
             name: "Tenant Owner",
             description: "Contributed system role; reconciled explicitly",
             grant_all: false,
-            capabilities: &TENANT_OWNER,
-        }],
+            capabilities: &CAPABILITIES,
+        }, RoleDefinition::staff(&CAPABILITIES)],
         system_principals: &[],
     })
 }

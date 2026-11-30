@@ -112,8 +112,7 @@ company refuses and a company's writes serialize.
 
 ## Capabilities
 
-The Authz domain is `people`. Bilimbi grants no Training key to a system
-role: an administrator grants them.
+The Authz domain is `people`. Tenant Owner and Staff hold every Training key; Bilimbi gave them to no system role.
 
 | Capability | Does |
 | --- | --- |
