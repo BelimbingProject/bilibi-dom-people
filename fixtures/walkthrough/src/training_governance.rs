@@ -86,7 +86,8 @@ fn item(request_id: Option<i64>) -> NewLearningPlanItem {
         evaluation_approach: "Observe the result".into(),
     }
 }
-async fn pending(db: &mut bilibi_database::Db,
+async fn pending(
+    db: &mut bilibi_database::Db,
     training: &Training,
     staff: &Scope,
     manager: &Scope,
@@ -103,7 +104,8 @@ async fn pending(db: &mut bilibi_database::Db,
         saved(
             action,
             training
-                .decide_learning_request(db,
+                .decide_learning_request(
+                    db,
                     scope,
                     COMPANY,
                     row.id,
@@ -138,14 +140,16 @@ pub async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     users
-        .link_person(db,
+        .link_person(
+            db,
             admin,
             STAFF,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -169,7 +173,8 @@ pub async fn run(
             BUDGETS_MANAGE,
         ] {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     admin,
                     user,
                     capability,
@@ -253,7 +258,9 @@ pub async fn run(
             "draft hidden from register",
             saved(
                 "register",
-                training.learning_requests(db, scope, COMPANY, audience).await,
+                training
+                    .learning_requests(db, scope, COMPANY, audience)
+                    .await,
             )?
             .iter()
             .all(|r| r.id != draft.id),
@@ -263,7 +270,8 @@ pub async fn run(
             saved(
                 "histories",
                 training
-                    .learning_histories(db,
+                    .learning_histories(
+                        db,
                         scope,
                         COMPANY,
                         LearningKind::Request,
@@ -324,14 +332,16 @@ pub async fn run(
     )?;
     // A second account linked to the subject is also refused, regardless of author ID.
     users
-        .link_person(db,
+        .link_person(
+            db,
             admin,
             VIEWER,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         VIEWER,
@@ -342,7 +352,8 @@ pub async fn run(
     .await
     .map_err(|_| Error::Internal)?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             VIEWER,
             REQUESTS_REVIEW,
@@ -395,7 +406,8 @@ pub async fn run(
     let histories = saved(
         "submitted request histories",
         training
-            .learning_histories(db,
+            .learning_histories(
+                db,
                 admin,
                 COMPANY,
                 LearningKind::Request,
@@ -445,15 +457,24 @@ pub async fn run(
         let training = training.clone();
         let admin = admin.clone();
         let id = p1.id;
-        move |mut unit| async move { training.decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded").await }
+        move |mut unit| async move {
+            training
+                .decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded")
+                .await
+        }
     };
     let second_request = {
         let training = training.clone();
         let admin = admin.clone();
         let id = p2.id;
-        move |mut unit| async move { training.decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded").await }
+        move |mut unit| async move {
+            training
+                .decide_learning_request(&mut unit, &admin, COMPANY, id, "approve", "Funded")
+                .await
+        }
     };
-    let (first, second) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
+    let (first, second) =
+        bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let accepted = match (first, second) {
         (Ok(row), Err(TrainingError::BudgetExceeded))
         | (Err(TrainingError::BudgetExceeded), Ok(row)) => row,
@@ -506,7 +527,8 @@ pub async fn run(
     saved(
         "reject at HOD",
         training
-            .decide_learning_request(db,
+            .decide_learning_request(
+                db,
                 manager,
                 COMPANY,
                 rejected.id,
@@ -533,7 +555,8 @@ pub async fn run(
     let team_plan = saved(
         "create team plan",
         training
-            .create_learning_plan(db,
+            .create_learning_plan(
+                db,
                 manager,
                 COMPANY,
                 &plan(),
@@ -627,7 +650,8 @@ pub async fn run(
     let history = saved(
         "supersession history",
         training
-            .learning_histories(db,
+            .learning_histories(
+                db,
                 admin,
                 COMPANY,
                 LearningKind::Plan,
@@ -649,7 +673,8 @@ pub async fn run(
             .await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             STAFF,
             REQUESTS_SUBMIT,
@@ -664,7 +689,8 @@ pub async fn run(
         TrainingError::Unauthorized,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             STAFF,
             REQUESTS_SUBMIT,
@@ -679,7 +705,8 @@ pub async fn run(
         .map_err(|_| Error::Internal)?;
     // Keep company reach so the refusal specifically proves the current employment link.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             STAFF,
             "admin.company.tenant-wide.manage",

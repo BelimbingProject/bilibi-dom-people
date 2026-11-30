@@ -1,7 +1,7 @@
 //! PY5 executable page proof on a fresh disposable database.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -32,13 +32,15 @@ fn must<T>(result: bilibi_people_payroll::Result<T>) -> Result<T> {
         Error::Internal
     })
 }
-async fn send(db: &mut bilibi_database::Db,
+async fn send(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<String> {
     Ok(page
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "PY5 proof",
             input: LiveInput::Event(&event),
@@ -46,7 +48,8 @@ async fn send(db: &mut bilibi_database::Db,
         .await?
         .html)
 }
-async fn mount(db: &mut bilibi_database::Db,
+async fn mount(
+    db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
     scope: &Scope,
     run: i64,
@@ -57,7 +60,8 @@ async fn mount(db: &mut bilibi_database::Db,
     ]);
     let mut page = pages
         .0
-        .mount(PageRequest { db,
+        .mount(PageRequest {
+            db,
             operation: "runs",
             scope: Some(scope),
             path: &HashMap::new(),
@@ -67,7 +71,8 @@ async fn mount(db: &mut bilibi_database::Db,
         })
         .await?
         .ok_or(Error::Internal)?;
-    page.update(LiveRequest { db,
+    page.update(LiveRequest {
+        db,
         scope,
         credential: "PY5 proof",
         input: LiveInput::Refresh,
@@ -87,8 +92,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -111,7 +122,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ALLOWANCES_MANAGE,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -123,7 +135,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     for key in [VIEW, bilibi_company::TENANT_WIDE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 2,
                 key,
@@ -156,7 +169,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await
             .map_err(|_| Error::Internal)?;
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(1, 1, "PY5-001", "py5_type", "active"),
@@ -184,7 +198,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let class = must(
         payroll
-            .create_classification(db,
+            .create_classification(
+                db,
                 &manager,
                 1,
                 &NewClassification {
@@ -198,7 +213,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let item = must(
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 1,
                 &NewItem {
@@ -215,7 +231,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
-        .create_type(db,
+        .create_type(
+            db,
             &manager,
             1,
             &NewLeaveType::new("py5_leave", "Run proof leave", "day"),
@@ -224,7 +241,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let category = claims
-        .create_category(db,
+        .create_category(
+            db,
             &manager,
             1,
             &NewCategory {
@@ -235,7 +253,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
-        .create_claim_type(db,
+        .create_claim_type(
+            db,
             &manager,
             1,
             &NewClaimType {
@@ -251,7 +270,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     for (kind, id) in [("leave", leave_type.id), ("claims", claim_type.id)] {
         must(
             payroll
-                .create_mapping(db,
+                .create_mapping(
+                    db,
                     &manager,
                     1,
                     &NewMapping {
@@ -285,7 +305,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     must(
         payroll
-            .create_attendance_allowance_mapping(db,
+            .create_attendance_allowance_mapping(
+                db,
                 &manager,
                 1,
                 &NewAttendanceAllowanceMapping {
@@ -301,7 +322,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     for month in 1..=3 {
         let period = must(
             payroll
-                .create_period(db,
+                .create_period(
+                    db,
                     &manager,
                     1,
                     &NewPeriod {
@@ -313,7 +335,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 )
                 .await,
         )?;
-        run_ids.push(must(payroll.freeze_setup(db, &manager, 1, period.id, "XAA").await)?.id);
+        run_ids.push(
+            must(
+                payroll
+                    .freeze_setup(db, &manager, 1, period.id, "XAA")
+                    .await,
+            )?
+            .id,
+        );
     }
     let pages = services.get::<PageService<Scope, Error>>("people/payroll.run_pages")?;
     let run = run_ids[0];
@@ -401,7 +430,13 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     send(db, &mut *page, &manager, json!({"type":"prepare_lock"})).await?;
     grants
-        .set_direct(db, &admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
@@ -415,7 +450,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 .is_none(),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             MANAGE,
@@ -529,13 +565,23 @@ pub(super) async fn run(url: &str) -> Result<()> {
     for doc in &output.documents {
         prove(
             "download is a PDF",
-            must(payroll.read_document(db, &manager, 1, &doc.artifact_id).await)?
-                .bytes
-                .starts_with(b"%PDF-"),
+            must(
+                payroll
+                    .read_document(db, &manager, 1, &doc.artifact_id)
+                    .await,
+            )?
+            .bytes
+            .starts_with(b"%PDF-"),
         )?;
     }
     let mut readonly = mount(db, &pages, &viewer, run).await?;
-    let html = send(db, &mut *readonly, &viewer, json!({"type":"generate_report"})).await?;
+    let html = send(
+        db,
+        &mut *readonly,
+        &viewer,
+        json!({"type":"generate_report"}),
+    )
+    .await?;
     prove(
         "read-only controls withheld and forged write refused",
         html.contains("Read-only payroll access")

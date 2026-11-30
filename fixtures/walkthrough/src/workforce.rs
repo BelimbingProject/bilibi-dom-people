@@ -20,9 +20,18 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     );
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
-    services.provide(bilibi_database::NOTIFICATIONS, std::sync::Arc::new(pool.notifications()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
+    services.provide(
+        bilibi_database::NOTIFICATIONS,
+        std::sync::Arc::new(pool.notifications()),
+    )?;
     // What this program is made of, for Base Software's status and reviews.
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
@@ -111,7 +120,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     let manager_employment = saved(show(
         "manager employs their own affiliation at Company 001",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -131,7 +141,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs the same affiliation again",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -147,7 +158,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "viewer employs the contractor's affiliation at Company 002",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &viewer,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -163,7 +175,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs the contractor's Company 002 affiliation at Company 001",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -179,7 +192,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs with a blank number, the status 'fired' and an end before the start",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -200,7 +214,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // Staff: a new human Person affiliated with Company 001, linked to the
     // fixture's staff account, employed under the manager.
     let staff_person = persons
-        .create(db,
+        .create(
+            db,
             &manager,
             &PersonInput {
                 name: "Sam Staff".into(),
@@ -257,7 +272,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs Sam Staff with the manager's number",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -273,7 +289,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs Sam Staff under an employment that does not exist",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -292,7 +309,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     let staff_employment = saved(show(
         "manager employs Sam Staff on probation under themselves",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment {
@@ -329,7 +347,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "manager employs the AI Agent Person",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -352,7 +371,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     show(
         "contractor employs their own affiliation at Company 002",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &contractor,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -368,7 +388,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     let contractor_employment = saved(show(
         "manager, with an explicit desk, employs the contractor at Company 002",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &manager,
                 OTHER_COMPANY,
                 &NewEmployment {
@@ -512,7 +533,9 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     );
     show(
         "admin sets the working statuses to nothing",
-        workforce.put_working_statuses(db, &admin, COMPANY, &[]).await,
+        workforce
+            .put_working_statuses(db, &admin, COMPANY, &[])
+            .await,
     );
     show(
         "admin sets the working statuses to active only",

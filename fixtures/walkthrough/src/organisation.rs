@@ -158,7 +158,13 @@ pub(crate) struct Cast<'a> {
     pub contractor_employment: i64,
 }
 
-pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_database::Db, services: &Services, client: &Client, cast: Cast<'_>) -> Result<()> {
+pub(crate) async fn run(
+    pool: &bilibi_database_pool::Pool,
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    client: &Client,
+    cast: Cast<'_>,
+) -> Result<()> {
     let Cast {
         admin,
         manager,
@@ -193,7 +199,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     );
     for key in [VIEW, MANAGE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 manager_user,
                 key,
@@ -215,7 +222,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let coo = saved(show(
         "manager creates the position COO under CEO",
         organisation
-            .create_position(db,
+            .create_position(
+                db,
                 manager,
                 company,
                 &NewPosition {
@@ -228,7 +236,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let ops = saved(show(
         "manager creates the position OPS-1 under COO",
         organisation
-            .create_position(db,
+            .create_position(
+                db,
                 manager,
                 company,
                 &NewPosition {
@@ -253,7 +262,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager creates a position under a parent that does not exist",
         organisation
-            .create_position(db,
+            .create_position(
+                db,
                 manager,
                 company,
                 &NewPosition {
@@ -274,7 +284,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         &format!("manager creates a position at company {other_company} under Company 001's CEO"),
         organisation
-            .create_position(db,
+            .create_position(
+                db,
                 manager,
                 other_company,
                 &NewPosition {
@@ -306,7 +317,9 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     );
     show(
         "viewer moves OPS-1 to the root",
-        organisation.set_parent(db, viewer, company, ops.id, None).await,
+        organisation
+            .set_parent(db, viewer, company, ops.id, None)
+            .await,
     );
     show(
         "manager moves OPS-1 under CEO",
@@ -319,7 +332,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records CEO v1 \"Chief Executive Officer\" from 2024-01-01 to 2025-12-31",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -335,7 +349,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records CEO v1 again",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -351,7 +366,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records CEO v2 from 2025-06-01 (overlapping v1)",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -367,7 +383,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records CEO v0 with a blank title ending before it starts",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -383,7 +400,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records CEO v2 \"Chief Executive\" from 2026-01-01",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -399,7 +417,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager records OPS-1 v1 \"Operations Officer\" from 2026-01-01",
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 ops.id,
@@ -417,7 +436,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
             "manager records a version for company {other_company}'s GM as a Company 001 position"
         ),
         organisation
-            .record_version(db,
+            .record_version(
+                db,
                 manager,
                 company,
                 gm.id,
@@ -442,7 +462,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let manager_ceo = saved(show(
         "manager assigns themselves substantively to CEO from 2024-01-01",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -465,7 +486,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let staff_acting = saved(show(
         "manager assigns Sam Staff as acting CEO from 2026-10-01",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 ceo.id,
@@ -480,7 +502,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         &format!("manager assigns the contractor (company {other_company}) to OPS-1"),
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 ops.id,
@@ -491,7 +514,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager assigns Sam Staff to OPS-1 as 'temporary', ending before the start",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 ops.id,
@@ -506,7 +530,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "viewer assigns Sam Staff to OPS-1",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 viewer,
                 company,
                 ops.id,
@@ -517,7 +542,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     show(
         "manager assigns Sam Staff to a position that does not exist",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 i64::MAX,
@@ -528,7 +554,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let staff_ops = saved(show(
         "manager assigns Sam Staff substantively to OPS-1 from 2026-10-01",
         organisation
-            .assign(db,
+            .assign(
+                db,
                 manager,
                 company,
                 ops.id,
@@ -890,7 +917,12 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     let mut work = pool.open();
     let pending = tokio::spawn(async move {
         facade
-            .create_position(&mut work, &queued_scope, company, &NewPosition::new("QUEUED"))
+            .create_position(
+                &mut work,
+                &queued_scope,
+                company,
+                &NewPosition::new("QUEUED"),
+            )
             .await
     });
     let queued = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -914,7 +946,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
         return Err(Error::Internal);
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             manager_user,
             MANAGE,
@@ -924,7 +957,8 @@ pub(crate) async fn run(pool: &bilibi_database_pool::Pool, db: &mut bilibi_datab
     lock.rollback().await?;
     let result = pending.await.map_err(|_| Error::Internal)?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             manager_user,
             MANAGE,

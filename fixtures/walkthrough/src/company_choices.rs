@@ -3,7 +3,7 @@
 use bilibi_authz::grants::Grants;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
 use bilibi_people_workforce::{authorization, SETTINGS_MANAGE};
@@ -22,8 +22,14 @@ async fn run(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -39,7 +45,8 @@ async fn run(url: &str) -> Result<()> {
     for key in grants.vocabulary().capabilities.keys() {
         if key.starts_with("people.") || *key == bilibi_company::TENANT_WIDE {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     1,
                     key,
@@ -81,7 +88,8 @@ async fn run(url: &str) -> Result<()> {
             }
         };
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 &manager,
                 company.id,
                 &NewEntry::new(

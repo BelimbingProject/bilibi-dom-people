@@ -48,14 +48,16 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         .map_err(|_| Error::Internal)?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     users
-        .link_person(db,
+        .link_person(
+            db,
             &admin,
             STAFF,
             bilibi_person::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         &admin,
         STAFF,
@@ -72,7 +74,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
     let grants = services.get::<Grants>("base/authz.grants")?;
     // Viewer can read the queue but cannot pay, batch, or export.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             VIEWER,
             APPROVE,
@@ -82,7 +85,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             VIEWER,
             REIMBURSE,
@@ -90,7 +94,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             STAFF,
             SUBMIT,
@@ -109,7 +114,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         .await
         .map_err(check)?;
     let category = claims
-        .create_category(db,
+        .create_category(
+            db,
             &manager,
             COMPANY,
             &NewCategory {
@@ -120,7 +126,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         .await
         .map_err(check)?;
     let kind = claims
-        .create_claim_type(db,
+        .create_claim_type(
+            db,
             &manager,
             COMPANY,
             &NewClaimType {
@@ -134,7 +141,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         .await
         .map_err(check)?;
     claims
-        .create_policy(db,
+        .create_policy(
+            db,
             &manager,
             COMPANY,
             &NewPolicy {
@@ -159,7 +167,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         (16, "submitted"),
     ] {
         let request = claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -182,7 +191,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         }
         if status == "rejected" {
             claims
-                .reject_request(db,
+                .reject_request(
+                    db,
                     &manager,
                     COMPANY,
                     request.id,
@@ -195,7 +205,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         }
         if status == "reimbursed" {
             claims
-                .reimburse_request(db,
+                .reimburse_request(
+                    db,
                     &manager,
                     COMPANY,
                     request.id,
@@ -212,7 +223,8 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
         );
     }
     let own_claim = claims
-        .submit_request(db,
+        .submit_request(
+            db,
             &manager,
             COMPANY,
             &NewRequest {
@@ -257,8 +269,14 @@ async fn command(url: &str, command: Option<&str>) -> Result<()> {
     }
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     // The same explicit Dev mode as the default disposable walkthrough.

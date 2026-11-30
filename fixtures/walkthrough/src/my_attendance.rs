@@ -11,8 +11,14 @@ async fn run(url: &str, mode: &str) -> Result<()> {
     let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -61,14 +67,16 @@ async fn run(url: &str, mode: &str) -> Result<()> {
             .map_err(|_| Error::Internal)?;
         let users = services.get::<UserService>("core/user.accounts")?;
         users
-            .link_person(db,
+            .link_person(
+                db,
                 &admin,
                 user,
                 PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
             )
             .await
             .map_err(|_| Error::Internal)?;
-        crate::give_staff_desk(db,
+        crate::give_staff_desk(
+            db,
             &users,
             &admin,
             user,
@@ -82,7 +90,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
     }
     if mode == "revoke" || mode == "restore" {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 SELF_VIEW,
@@ -103,7 +112,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         (MANAGER, ROSTER_MANAGE),
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 user,
                 key,
@@ -118,7 +128,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await?;
     let required = mode == "location";
     attendance
-        .put_rules(db,
+        .put_rules(
+            db,
             &manager,
             COMPANY,
             &RuleChanges {
@@ -143,7 +154,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .employee_id;
     let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
     let shift = attendance
-        .create_shift_template(db,
+        .create_shift_template(
+            db,
             &manager,
             COMPANY,
             &NewShiftTemplate {
@@ -160,7 +172,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_add(jiff::Span::new().days(1))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .plan_roster_entry(db,
+        .plan_roster_entry(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -179,7 +192,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     // This replacement remains a draft, so the browser must still show the published rest day.
     attendance
-        .plan_roster_entry(db,
+        .plan_roster_entry(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -192,7 +206,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_add(jiff::Span::new().days(14))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .plan_roster_entry(db,
+        .plan_roster_entry(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -211,7 +226,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
             .checked_sub(jiff::Span::new().hours(days * 24))
             .map_err(|_| Error::Invalid)?;
         attendance
-            .record_clock(db,
+            .record_clock(
+                db,
                 &manager,
                 COMPANY,
                 employee,
@@ -224,7 +240,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .checked_sub(jiff::Span::new().hours(1))
         .map_err(|_| Error::Invalid)?;
     attendance
-        .submit_adjustment(db,
+        .submit_adjustment(
+            db,
             &manager,
             COMPANY,
             &NewAdjustment {
@@ -240,7 +257,8 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     attendance
-        .create_clocking_location(db,
+        .create_clocking_location(
+            db,
             &manager,
             COMPANY,
             &NewClockingLocation {

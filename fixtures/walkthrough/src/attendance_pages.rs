@@ -20,8 +20,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     // Use the installed services once: agent bindings refuse a second bootstrap.
@@ -39,7 +45,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     for key in [ROSTER_MANAGE, ADJUSTMENTS_APPROVE, RULES_MANAGE, SELF_VIEW] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 key,
@@ -50,7 +57,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             STAFF,
             SELF_VIEW,
@@ -61,7 +69,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let manager_employee = workforce
-        .create_employment(db,
+        .create_employment(
+            db,
             &admin,
             COMPANY,
             &NewEmployment::new(
@@ -75,7 +84,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(failed)?;
     workforce
-        .create_employment(db,
+        .create_employment(
+            db,
             &admin,
             OTHER_COMPANY,
             &NewEmployment::new(
@@ -128,7 +138,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     .await
     .map_err(failed)?;
     let staff_employee = workforce
-        .create_employment(db,
+        .create_employment(
+            db,
             &admin,
             COMPANY,
             &NewEmployment::new(
@@ -149,7 +160,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
     attendance
-        .put_rules(db,
+        .put_rules(
+            db,
             &manager,
             COMPANY,
             &RuleChanges {
@@ -161,7 +173,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(failed)?;
     let shift = attendance
-        .create_shift_template(db,
+        .create_shift_template(
+            db,
             &manager,
             COMPANY,
             &NewShiftTemplate {
@@ -178,7 +191,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .to_zoned(jiff::tz::TimeZone::UTC)
         .date();
     attendance
-        .plan_roster_entry(db,
+        .plan_roster_entry(
+            db,
             &manager,
             COMPANY,
             manager_employee.id,
@@ -188,7 +202,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(failed)?;
     attendance
-        .plan_roster_entry(db,
+        .plan_roster_entry(
+            db,
             &manager,
             COMPANY,
             staff_employee.id,
@@ -204,7 +219,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         (&staff, "pa5-staff-out", "17:00", EventType::Out),
     ] {
         attendance
-            .submit_adjustment(db,
+            .submit_adjustment(
+                db,
                 scope,
                 COMPANY,
                 &NewAdjustment {

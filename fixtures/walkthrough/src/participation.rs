@@ -59,7 +59,8 @@ pub(crate) async fn run(
         RETENTION_MANAGE,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -71,7 +72,8 @@ pub(crate) async fn run(
     }
     let course = required(
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -84,7 +86,8 @@ pub(crate) async fn run(
     )?;
     let event = required(
         training
-            .create_event(db,
+            .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -160,7 +163,8 @@ pub(crate) async fn run(
     refused(
         "missing session",
         training
-            .record(db,
+            .record(
+                db,
                 manager,
                 COMPANY,
                 &input(i64::MAX, employees.0, "pt2-no-session", Status::Absent),
@@ -170,7 +174,8 @@ pub(crate) async fn run(
     refused(
         "missing employee",
         training
-            .record(db,
+            .record(
+                db,
                 manager,
                 COMPANY,
                 &input(session.id, i64::MAX, "pt2-no-employee", Status::Absent),
@@ -203,7 +208,8 @@ pub(crate) async fn run(
         required(training.participation_employees(db, manager, COMPANY).await)?
     );
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             RECORDS_MANAGE,
@@ -215,7 +221,8 @@ pub(crate) async fn run(
         training.record(db, manager, COMPANY, &first).await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             RECORDS_MANAGE,
@@ -228,7 +235,8 @@ pub(crate) async fn run(
     // Two calls on separate pool connections contend for one remaining place.
     let race = required(
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &NewSession {
@@ -320,7 +328,13 @@ pub(crate) async fn run(
         ))
         .await?;
     let publication = training
-        .attach(db, manager, COMPANY, fact.id, b"%PDF-1.7\nreservation proof")
+        .attach(
+            db,
+            manager,
+            COMPANY,
+            fact.id,
+            b"%PDF-1.7\nreservation proof",
+        )
         .await;
     client.batch_execute("DROP TRIGGER walkthrough_pt2_revoke_create ON base_artifacts; DROP FUNCTION walkthrough_pt2_revoke_create()").await?;
     refused(
@@ -328,7 +342,8 @@ pub(crate) async fn run(
         publication,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,
@@ -338,7 +353,9 @@ pub(crate) async fn run(
         )
         .await?;
     let reserved: i64 = client.query_one("SELECT count(*) FROM base_artifacts WHERE owner_id='people/training' AND ready_at IS NULL AND purged_at IS NULL", &[]).await?.get(0);
-    if reserved != 1 || !required(training.evidence(db, manager, COMPANY, fact.id).await)?.is_empty() {
+    if reserved != 1
+        || !required(training.evidence(db, manager, COMPANY, fact.id).await)?.is_empty()
+    {
         return Err(Error::Internal);
     }
     client.execute("UPDATE base_artifacts SET expires_at=created_at+interval '1 microsecond' WHERE owner_id='people/training' AND ready_at IS NULL", &[]).await?;
@@ -396,7 +413,8 @@ pub(crate) async fn run(
             .await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,
@@ -408,7 +426,8 @@ pub(crate) async fn run(
         training.attach(db, manager, COMPANY, fact.id, bytes).await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             EVIDENCE_MANAGE,

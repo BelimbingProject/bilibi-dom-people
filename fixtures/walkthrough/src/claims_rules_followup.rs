@@ -32,7 +32,8 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
         .await?;
     let category = kept(
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 &ctx.manager,
                 1,
                 &NewCategory {
@@ -44,7 +45,8 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     let kind = kept(
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 &ctx.manager,
                 1,
                 &NewClaimType {
@@ -59,7 +61,8 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     kept(
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 &ctx.manager,
                 1,
                 &NewPolicy {
@@ -77,7 +80,8 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     let claim = kept(
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 1,
                 &NewRequest {
@@ -94,7 +98,8 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
     )?;
     kept(
         claims
-            .approve_request(db,
+            .approve_request(
+                db,
                 &ctx.manager,
                 1,
                 claim.id,
@@ -111,7 +116,13 @@ walkthrough_command!("rules-source", |url, _argument| async move {
     let mut ctx = crate::workforce::prepare(url).await?;
     bilibi_walkthrough_fixture::set_instance_role(&ctx.db, "development").await?;
     let modules = bilibi_module_registry::discover()?;
-    bilibi_database::seeds::run(&mut ctx.db, &modules, ctx.services.catalog()?, &ctx.services).await?;
+    bilibi_database::seeds::run(
+        &mut ctx.db,
+        &modules,
+        ctx.services.catalog()?,
+        &ctx.services,
+    )
+    .await?;
     let claims = ctx.services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     kept(
         claims

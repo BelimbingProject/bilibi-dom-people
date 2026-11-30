@@ -1,7 +1,7 @@
 //! PL3: a small standalone fixture for the two Leave pages, through facades.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{
     Leave, NewEntry, NewLeaveType, NewRequest, POLICIES_MANAGE, REQUESTS_APPROVE, SELF_VIEW,
@@ -24,8 +24,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -40,7 +46,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     for key in [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -51,7 +58,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             SELF_VIEW,
@@ -61,7 +69,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             7,
             SELF_VIEW,
@@ -75,7 +84,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let employee = workforce
-        .create_employment(db,
+        .create_employment(
+            db,
             &admin,
             1,
             &NewEmployment::new(1, 1, "PL3-001", "employment", "active"),
@@ -88,7 +98,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     // A second linked account has no types yet, matching the parity capture.
     workforce
-        .create_employment(db,
+        .create_employment(
+            db,
             &admin,
             2,
             &NewEmployment::new(2, 2, "PL3-002", "employment", "active"),
@@ -112,7 +123,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await
             .map_err(failed)?;
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 &manager,
                 1,
                 employee.id,

@@ -24,8 +24,14 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -50,7 +56,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     match action {
         "revoke" | "restore" => {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     3,
                     SUBMIT,
@@ -63,7 +70,10 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                 .await?;
         }
         "unlink" => {
-            users.unlink(db, &admin, 3).await.map_err(|_| Error::Invalid)?;
+            users
+                .unlink(db, &admin, 3)
+                .await
+                .map_err(|_| Error::Invalid)?;
         }
         "relink" => {
             let workforce = services
@@ -89,7 +99,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                 .map_err(|_| Error::Invalid)?
                 .require_current()
                 .map_err(|_| Error::Invalid)?;
-            crate::give_staff_desk(db,
+            crate::give_staff_desk(
+                db,
                 &users,
                 &admin,
                 3,
@@ -105,7 +116,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
             let category = saved(
                 claims
-                    .create_category(db,
+                    .create_category(
+                        db,
                         &manager,
                         1,
                         &NewCategory {
@@ -128,7 +140,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             ] {
                 let kind = saved(
                     claims
-                        .create_claim_type(db,
+                        .create_claim_type(
+                            db,
                             &manager,
                             1,
                             &NewClaimType {
@@ -143,7 +156,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                 )?;
                 saved(
                     claims
-                        .create_policy(db,
+                        .create_policy(
+                            db,
                             &manager,
                             1,
                             &NewPolicy {
@@ -169,7 +183,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             ] {
                 let request = saved(
                     claims
-                        .submit_request(db,
+                        .submit_request(
+                            db,
                             &staff,
                             1,
                             &NewRequest {
@@ -188,7 +203,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                     "approved" | "reimbursed" => {
                         saved(
                             claims
-                                .approve_request(db,
+                                .approve_request(
+                                    db,
                                     &manager,
                                     1,
                                     request.id,
@@ -204,7 +220,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                         if state == "reimbursed" {
                             saved(
                                 claims
-                                    .reimburse_request(db,
+                                    .reimburse_request(
+                                        db,
                                         &manager,
                                         1,
                                         request.id,
@@ -217,7 +234,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                     "rejected" => {
                         saved(
                             claims
-                                .reject_request(db,
+                                .reject_request(
+                                    db,
                                     &manager,
                                     1,
                                     request.id,

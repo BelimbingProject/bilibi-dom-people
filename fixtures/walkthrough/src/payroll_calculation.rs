@@ -2,7 +2,7 @@
 use super::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_payroll::{
     Calculation, NewContribution, Payroll, PayrollError as Refusal, APPROVE, MANAGE, VIEW,
@@ -89,8 +89,14 @@ pub async fn run(url: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     // Match the Platform walkthrough's explicitly selected development mode.
@@ -124,7 +130,8 @@ pub async fn run(url: &str) -> Result<()> {
     for actor in [STAFF, VIEWER] {
         for key in [MANAGE, VIEW, APPROVE] {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     actor,
                     key,
@@ -196,7 +203,8 @@ pub async fn run(url: &str) -> Result<()> {
         denied(
             label,
             payroll
-                .intake(db,
+                .intake(
+                    db,
                     &staff,
                     COMPANY,
                     run.id,
@@ -212,7 +220,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unknown employee",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -227,7 +236,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unfrozen item",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -242,7 +252,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "date outside run",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -257,7 +268,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "missing evidence",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -272,7 +284,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unknown direction",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -331,7 +344,8 @@ pub async fn run(url: &str) -> Result<()> {
     let mapping = &run.snapshot["mappings"][0];
     must(
         payroll
-            .intake_mapped(db,
+            .intake_mapped(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -360,7 +374,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "allowance cannot deduct",
         payroll
-            .intake_attendance_allowance(db,
+            .intake_attendance_allowance(
+                db,
                 &staff,
                 COMPANY,
                 run.id,
@@ -401,14 +416,22 @@ pub async fn run(url: &str) -> Result<()> {
         let staff = staff.clone();
         let id = run.id;
         let employer = employer.clone();
-        move |mut unit| async move { payroll.intake(&mut unit, &staff, COMPANY, id, &employer).await }
+        move |mut unit| async move {
+            payroll
+                .intake(&mut unit, &staff, COMPANY, id, &employer)
+                .await
+        }
     };
     let second_request = {
         let payroll = payroll.clone();
         let staff = staff.clone();
         let id = run.id;
         let employer = employer.clone();
-        move |mut unit| async move { payroll.intake(&mut unit, &staff, COMPANY, id, &employer).await }
+        move |mut unit| async move {
+            payroll
+                .intake(&mut unit, &staff, COMPANY, id, &employer)
+                .await
+        }
     };
     let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     check("concurrent intake serializes", must(a)?.id == must(b)?.id)?;
@@ -419,7 +442,8 @@ pub async fn run(url: &str) -> Result<()> {
         .require_current()
         .map_err(|_| Error::Internal)?;
     let inactive = workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -436,7 +460,8 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, Refusal::EmployeeNotFound),
     )?;
     workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             &manager,
             COMPANY,
             employee,
@@ -549,7 +574,9 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     denied(
         "decision cannot be replaced",
-        payroll.reject_run(db, &admin, COMPANY, run.id, "changed").await,
+        payroll
+            .reject_run(db, &admin, COMPANY, run.id, "changed")
+            .await,
         |e| matches!(e, Refusal::NotDecidable),
     )?;
     let events=c.query("SELECT version,payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved'",&[&TENANT]).await?;
@@ -572,7 +599,8 @@ pub async fn run(url: &str) -> Result<()> {
     // A second run separates the locker role, and proves rejection emits nothing.
     must(
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &manager,
                 COMPANY,
                 future.id,
@@ -613,7 +641,8 @@ pub async fn run(url: &str) -> Result<()> {
         ("rejected document refused","INSERT INTO people_payroll_documents (tenant_id,company_id,created_by_actor_id,run_id,artifact_id,kind) SELECT tenant_id,company_id,created_by_actor_id,run_id,gen_random_uuid(),'report' FROM people_payroll_decisions WHERE id=$1",rejected.id),
     ] {sql_denied(&c,label,sql,id).await?;}
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             STAFF,
             MANAGE,
@@ -625,7 +654,8 @@ pub async fn run(url: &str) -> Result<()> {
         payroll.calculate(db, &staff, COMPANY, run.id).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
-    bounds_and_pages(db,
+    bounds_and_pages(
+        db,
         &services,
         &manager,
         &admin,
@@ -644,7 +674,8 @@ pub async fn run(url: &str) -> Result<()> {
 }
 
 /// Exercise the numeric boundary and a real lookup spanning two 1,000-ID pages.
-async fn bounds_and_pages(db: &mut bilibi_database::Db,
+async fn bounds_and_pages(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &bilibi_tenancy::Scope,
     admin: &bilibi_tenancy::Scope,
@@ -668,7 +699,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     let class = must(
         payroll
-            .create_classification(db,
+            .create_classification(
+                db,
                 manager,
                 COMPANY,
                 &NewClassification {
@@ -682,7 +714,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     let high = must(
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -700,7 +733,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     let small = must(
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -718,7 +752,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     let later = from.tomorrow().map_err(|_| Error::Invalid)?;
     let later_item = must(
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 manager,
                 COMPANY,
                 &NewItem {
@@ -735,7 +770,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     let period = must(
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 manager,
                 COMPANY,
                 &NewPeriod {
@@ -769,7 +805,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     denied(
         "frozen item must be effective on the contribution date",
         payroll
-            .intake(db,
+            .intake(
+                db,
                 manager,
                 COMPANY,
                 run.id,
@@ -785,7 +822,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     let precision = must(
         payroll
-            .intake(db,
+            .intake(
+                db,
                 manager,
                 COMPANY,
                 run.id,
@@ -806,7 +844,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     let mut last = None;
     for i in 0..1001 {
         let person = persons
-            .create(db,
+            .create(
+                db,
                 manager,
                 &PersonInput {
                     name: format!("Payroll membership proof {i}"),
@@ -835,7 +874,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
             )
             .await?;
         let employee = workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 manager,
                 COMPANY,
                 &NewEmployment::new(
@@ -853,7 +893,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
             })?;
         must(
             payroll
-                .intake(db,
+                .intake(
+                    db,
                     manager,
                     COMPANY,
                     run.id,
@@ -872,7 +913,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     let last = last.ok_or(Error::Internal)?;
     must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
     let inactive = workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             manager,
             COMPANY,
             last.id,
@@ -889,7 +931,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
         |e| matches!(e, Refusal::EmployeeNotFound),
     )?;
     workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             manager,
             COMPANY,
             last.id,
@@ -909,7 +952,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     )?;
     must(
         payroll
-            .approve_run(db,
+            .approve_run(
+                db,
                 reviewer,
                 COMPANY,
                 run.id,
@@ -924,7 +968,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     for i in 0..101 {
         items.push(must(
             payroll
-                .create_item(db,
+                .create_item(
+                    db,
                     manager,
                     COMPANY,
                     &NewItem {
@@ -942,7 +987,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     }
     let period = must(
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 manager,
                 COMPANY,
                 &NewPeriod {
@@ -962,7 +1008,8 @@ async fn bounds_and_pages(db: &mut bilibi_database::Db,
     for (i, item) in items.into_iter().enumerate() {
         must(
             payroll
-                .intake(db,
+                .intake(
+                    db,
                     manager,
                     COMPANY,
                     run.id,

@@ -1,7 +1,7 @@
 //! PW2 running-system proofs through Workforce, Base Ports and live page events.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_workforce::{
     EmploymentChange, NewEmployment, Workforce, DIRECTORY_PORT, EMPLOYMENT_VIEW, SETTINGS_MANAGE,
@@ -26,13 +26,15 @@ fn saved<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<T
         Error::Internal
     })
 }
-async fn event(db: &mut bilibi_database::Db,
+async fn event(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     payload: Value,
 ) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "PW2 fixture",
             input: LiveInput::Event(&payload),
@@ -54,8 +56,14 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -78,7 +86,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     match action {
         "revoke" | "restore" => {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     1,
                     SETTINGS_MANAGE,
@@ -112,7 +121,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         bilibi_affiliation::contributions::LIST,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -124,7 +134,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     }
     let first = saved(
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(1, 1, "PW2-001", "fixture_type", "active"),
@@ -138,7 +149,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     for n in 2..=3 {
         let person = saved(
             people
-                .create(db,
+                .create(
+                    db,
                     &admin,
                     &bilibi_person::PersonInput {
                         name: format!("PW2 employee {n}"),
@@ -169,7 +181,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     }
     let second = saved(
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment {
@@ -187,7 +200,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &admin,
                 2,
                 &NewEmployment::new(2, 2, "PW2-OTHER", "fixture_type", "active"),
@@ -223,7 +237,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let cursor = page["next_cursor"].clone();
     let third = saved(
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 &admin,
                 1,
                 &NewEmployment::new(
@@ -238,7 +253,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 &admin,
                 1,
                 first.id,
@@ -309,7 +325,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     contact_tx.rollback().await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             bilibi_affiliation::contributions::LIST,
@@ -385,7 +402,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         .get::<bilibi_people_organisation::Organisation>(bilibi_people_organisation::SERVICE)?;
     for code in ["pw2-position-one", "pw2-position-two"] {
         saved(
-            org.create_position(db,
+            org.create_position(
+                db,
                 &admin,
                 1,
                 &bilibi_people_organisation::NewPosition::new(code),
@@ -419,7 +437,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let empty = HashMap::new();
     let mut state = pages
         .0
-        .mount(PageRequest { db,
+        .mount(PageRequest {
+            db,
             operation: "settings",
             scope: Some(&manager),
             path: &empty,
@@ -460,7 +479,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "table events retain success flash",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             SETTINGS_MANAGE,
@@ -481,7 +501,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "revoked settings grant refuses the next live event",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             SETTINGS_MANAGE,
@@ -496,7 +517,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
             .await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             SETTINGS_MANAGE,
@@ -506,7 +528,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -518,7 +541,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     // The viewer can save settings but has no grant for private employment counts.
     let body = pages
         .0
-        .render(PageRequest { db,
+        .render(PageRequest {
+            db,
             operation: "settings",
             scope: Some(&viewer),
             path: &empty,
@@ -584,7 +608,8 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
             let empty = HashMap::new();
             pages
                 .0
-                .render(PageRequest { db: &mut work,
+                .render(PageRequest {
+                    db: &mut work,
                     operation: "settings",
                     scope: Some(&scope),
                     path: &empty,

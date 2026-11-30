@@ -17,7 +17,8 @@ use bilibi_people_reference_data::{
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
 
-pub(crate) async fn run(db: &mut bilibi_database::Db,
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     grants: &Grants,
     client: &tokio_postgres::Client,
@@ -28,7 +29,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let references = services.get::<ReferenceData>(REFERENCES_SERVICE)?;
     println!("-- reference data");
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             REFERENCES_MANAGE,
@@ -45,18 +47,26 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     );
     show(
         "viewer (no grant) lists company 1's calendar exceptions",
-        references.list_calendar_exceptions(db, viewer, COMPANY).await,
+        references
+            .list_calendar_exceptions(db, viewer, COMPANY)
+            .await,
     );
     show(
         "viewer adds an entry",
         references
-            .create_entry(db, viewer, COMPANY, &NewEntry::new("employment_type", "x", "X"))
+            .create_entry(
+                db,
+                viewer,
+                COMPANY,
+                &NewEntry::new("employment_type", "x", "X"),
+            )
             .await,
     );
     let full_time = saved(show(
         "manager adds the employment_type entry full_time",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -66,7 +76,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds the employment_type entry contractor",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "contractor", "Contractor"),
@@ -76,7 +87,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds full_time again",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -86,7 +98,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an entry with a blank code and a 81-character kind",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 COMPANY,
                 &NewEntry::new("k".repeat(81), "  ", "Label"),
@@ -96,7 +109,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let other = saved(show(
         "manager adds full_time at company 2 (tenant-wide reach)",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 OTHER_COMPANY,
                 &NewEntry::new("employment_type", "full_time", "Full time"),
@@ -105,7 +119,9 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     ))?;
     show(
         "viewer reads company 1's employment_type entries",
-        references.list(db, viewer, COMPANY, "employment_type").await,
+        references
+            .list(db, viewer, COMPANY, "employment_type")
+            .await,
     );
     show(
         "viewer reads company 1's entries of an unused kind",
@@ -144,7 +160,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds the calendar exception 2026-12-25 Company day",
         references
-            .create_calendar_exception(db,
+            .create_calendar_exception(
+                db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Company day"),
@@ -154,7 +171,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds the same exception again",
         references
-            .create_calendar_exception(db,
+            .create_calendar_exception(
+                db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Company day"),
@@ -164,7 +182,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a second label on 2026-12-25",
         references
-            .create_calendar_exception(db,
+            .create_calendar_exception(
+                db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 12, 25), "Inventory"),
@@ -174,7 +193,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an exception with a blank label",
         references
-            .create_calendar_exception(db,
+            .create_calendar_exception(
+                db,
                 manager,
                 COMPANY,
                 &NewCalendarException::new(date(2026, 1, 1), " "),
@@ -183,17 +203,22 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     );
     show(
         "viewer reads company 1's calendar exceptions",
-        references.list_calendar_exceptions(db, viewer, COMPANY).await,
+        references
+            .list_calendar_exceptions(db, viewer, COMPANY)
+            .await,
     );
 
     show(
         "manager reads another tenant's company 100",
-        references.list_entries(db, manager, OTHER_TENANT_COMPANY).await,
+        references
+            .list_entries(db, manager, OTHER_TENANT_COMPANY)
+            .await,
     );
     show(
         "manager adds an entry at another tenant's company 100",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 OTHER_TENANT_COMPANY,
                 &NewEntry::new("employment_type", "x", "X"),
@@ -208,7 +233,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an entry after the grant is revoked",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 COMPANY,
                 &NewEntry::new("employment_type", "temp", "Temp"),
@@ -216,7 +242,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
             .await,
     );
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             REFERENCES_MANAGE,
@@ -237,7 +264,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an entry at archived company 2",
         references
-            .create_entry(db,
+            .create_entry(
+                db,
                 manager,
                 OTHER_COMPANY,
                 &NewEntry::new("employment_type", "temp", "Temp"),

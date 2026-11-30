@@ -1,7 +1,7 @@
 //! PG1 running-system proof. All business rows are created through their owners.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_performance as pm;
 use bilibi_people_progression::{self as pg, *};
@@ -61,8 +61,14 @@ pub async fn run(url: &str) -> Result<()> {
     let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -91,7 +97,8 @@ pub async fn run(url: &str) -> Result<()> {
     let performance = services.get::<pm::Performance>(pm::SERVICE)?;
     for cap in pg::CAPABILITIES {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -101,7 +108,8 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?;
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 3,
                 cap,
@@ -113,7 +121,8 @@ pub async fn run(url: &str) -> Result<()> {
     }
     for cap in [sk::ASSESSMENTS_SUBMIT, sk::ASSESSMENTS_MANAGE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 cap,
@@ -125,7 +134,8 @@ pub async fn run(url: &str) -> Result<()> {
     }
     for cap in [sk::ASSESSMENTS_REVIEW, sk::ASSESSMENTS_APPROVE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 4,
                 cap,
@@ -136,7 +146,8 @@ pub async fn run(url: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             sk::SELF_VIEW,
@@ -182,7 +193,8 @@ pub async fn run(url: &str) -> Result<()> {
         "ungranted draft",
     )?;
     refused(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -196,7 +208,8 @@ pub async fn run(url: &str) -> Result<()> {
         "empty criteria",
     )?;
     refused(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -212,7 +225,8 @@ pub async fn run(url: &str) -> Result<()> {
         "wrong pinned profile version",
     )?;
     refused(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -225,7 +239,8 @@ pub async fn run(url: &str) -> Result<()> {
         "invalid policy date",
     )?;
     refused(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -315,7 +330,8 @@ pub async fn run(url: &str) -> Result<()> {
     };
     let expired = saved(
         skills
-            .submit_assessment(db,
+            .submit_assessment(
+                db,
                 &manager,
                 1,
                 &sk::AssessmentInput {
@@ -351,7 +367,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let low = saved(
         skills
-            .submit_assessment(db,
+            .submit_assessment(
+                db,
                 &manager,
                 1,
                 &sk::AssessmentInput {
@@ -381,7 +398,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let wrong = saved(
         skills
-            .submit_assessment(db,
+            .submit_assessment(
+                db,
                 &manager,
                 1,
                 &sk::AssessmentInput {
@@ -402,7 +420,8 @@ pub async fn run(url: &str) -> Result<()> {
         "differently profiled evidence is unknown after profile retirement",
     )?;
     refused(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -428,7 +447,8 @@ pub async fn run(url: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     let target = saved(
         performance
-            .propose_target(db,
+            .propose_target(
+                db,
                 &manager,
                 1,
                 &pm::TargetInput {
@@ -451,7 +471,8 @@ pub async fn run(url: &str) -> Result<()> {
     saved(performance.publish_target(db, &admin, 1, target.id).await)?;
     let later = saved(
         performance
-            .draft_review(db,
+            .draft_review(
+                db,
                 &manager,
                 1,
                 &pm::ReviewInput {
@@ -473,7 +494,8 @@ pub async fn run(url: &str) -> Result<()> {
     for version in 2..=101 {
         let correction = saved(
             performance
-                .correct_review(db,
+                .correct_review(
+                    db,
                     &manager,
                     1,
                     last.id,
@@ -489,7 +511,11 @@ pub async fn run(url: &str) -> Result<()> {
                 )
                 .await,
         )?;
-        last = saved(performance.release_review(db, &admin, 1, correction.id).await)?;
+        last = saved(
+            performance
+                .release_review(db, &admin, 1, correction.id)
+                .await,
+        )?;
     }
     let paged = saved(pg.explain(db, &staff, 1).await)?;
     prove(
@@ -511,7 +537,8 @@ pub async fn run(url: &str) -> Result<()> {
     let first = saved(pg.draft(db, &manager, 1, &performance_only).await)?;
     saved(pg.publish(db, &manager, 1, first.id).await)?;
     let second = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -523,7 +550,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     saved(pg.publish(db, &manager, 1, second.id).await)?;
     let older = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -540,7 +568,8 @@ pub async fn run(url: &str) -> Result<()> {
         "backdated publication",
     )?;
     let lower = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -552,7 +581,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await,
     )?;
     let higher = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -570,7 +600,8 @@ pub async fn run(url: &str) -> Result<()> {
         "lower version publication",
     )?;
     let future = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -600,7 +631,8 @@ pub async fn run(url: &str) -> Result<()> {
         ..perf.clone()
     };
     let absent = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -621,7 +653,8 @@ pub async fn run(url: &str) -> Result<()> {
         "explicit missing-evidence not_met rule",
     )?;
     let rejecting = saved(
-        pg.draft(db,
+        pg.draft(
+            db,
             &manager,
             1,
             &DraftInput {
@@ -646,7 +679,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     for version in 1..=12 {
         saved(
-            pg.draft(db,
+            pg.draft(
+                db,
                 &manager,
                 1,
                 &DraftInput {
@@ -659,7 +693,8 @@ pub async fn run(url: &str) -> Result<()> {
         )?;
     }
     let history = saved(
-        pg.policies(db,
+        pg.policies(
+            db,
             &manager,
             1,
             PageOptions {
@@ -674,7 +709,8 @@ pub async fn run(url: &str) -> Result<()> {
         "bounded history clamps oversized pages",
     )?;
     refused(
-        pg.policies(db,
+        pg.policies(
+            db,
             &manager,
             1,
             PageOptions {
@@ -705,7 +741,8 @@ pub async fn run(url: &str) -> Result<()> {
         "impersonated publication",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -718,7 +755,8 @@ pub async fn run(url: &str) -> Result<()> {
         "revoked grant on existing scope",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -728,7 +766,8 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             sk::SELF_VIEW,
@@ -740,7 +779,8 @@ pub async fn run(url: &str) -> Result<()> {
         "missing Skills evidence permission refuses explanation",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             sk::SELF_VIEW,
@@ -750,7 +790,8 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             pm::SELF_VIEW,
@@ -762,7 +803,8 @@ pub async fn run(url: &str) -> Result<()> {
         "missing Performance evidence permission refuses explanation",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             3,
             pm::SELF_VIEW,
@@ -788,7 +830,8 @@ pub async fn run(url: &str) -> Result<()> {
         .require_current(),
     )?;
     saved(
-        crate::give_staff_desk(db,
+        crate::give_staff_desk(
+            db,
             &users,
             &admin,
             3,
@@ -815,7 +858,8 @@ pub async fn run(url: &str) -> Result<()> {
     .await?;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let company = match companies
-        .create_company(db,
+        .create_company(
+            db,
             &admin,
             &bilibi_company::NewCompany {
                 name: "PG1 archive proof".into(),
@@ -865,8 +909,11 @@ pub async fn run(url: &str) -> Result<()> {
         ..performance_only.clone()
     };
     let mut pending_work = pool.open();
-    let waiting =
-        tokio::spawn(async move { pending_pg.draft(&mut pending_work, &pending_scope, 1, &pending_input).await });
+    let waiting = tokio::spawn(async move {
+        pending_pg
+            .draft(&mut pending_work, &pending_scope, 1, &pending_input)
+            .await
+    });
     let mut reached_lock = false;
     for _ in 0..100 {
         reached_lock=client.query_one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",&[&blocker_pid]).await?.get(0);
@@ -877,7 +924,8 @@ pub async fn run(url: &str) -> Result<()> {
     }
     prove(reached_lock, "second session waits for company lock")?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -891,7 +939,8 @@ pub async fn run(url: &str) -> Result<()> {
         "grant revoked while write waited for company lock",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             POLICY_MANAGE,
@@ -905,7 +954,8 @@ pub async fn run(url: &str) -> Result<()> {
     let mut last_policy_id = 0;
     for index in 0..101 {
         let row = saved(
-            pg.draft(db,
+            pg.draft(
+                db,
                 &manager,
                 1,
                 &DraftInput {

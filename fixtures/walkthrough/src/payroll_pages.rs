@@ -1,7 +1,7 @@
 //! PY4 disposable running-system proof. No test harness or production seed.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -21,13 +21,15 @@ fn prove(label: &str, yes: bool) -> Result<()> {
     println!("proved: {label}");
     Ok(())
 }
-async fn send(db: &mut bilibi_database::Db,
+async fn send(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<String> {
     Ok(page
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "payroll pages proof",
             input: LiveInput::Event(&event),
@@ -47,8 +49,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     services
@@ -76,7 +84,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ALLOWANCES_MANAGE,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 key,
@@ -87,7 +96,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await?;
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             VIEW,
@@ -99,7 +109,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     // This fixture viewer is unlinked, so grant company reach separately
     // from Payroll's read capability. It still has no setup write grant.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             bilibi_company::TENANT_WIDE,
@@ -139,7 +150,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .mount(request!("setup", &manager))
         .await?
         .ok_or(Error::Internal)?;
-    page.update(LiveRequest { db,
+    page.update(LiveRequest {
+        db,
         scope: &manager,
         credential: "proof",
         input: LiveInput::Refresh,
@@ -189,7 +201,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     prove("period form", html.contains("page_period"))?;
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
-        .create_type(db,
+        .create_type(
+            db,
             &manager,
             1,
             &NewLeaveType::new("page_leave", "Page leave", "day"),
@@ -198,7 +211,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let category = claims
-        .create_category(db,
+        .create_category(
+            db,
             &manager,
             1,
             &NewCategory {
@@ -209,7 +223,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
-        .create_claim_type(db,
+        .create_claim_type(
+            db,
             &manager,
             1,
             &NewClaimType {
@@ -234,7 +249,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
     attendance
-        .create_allowance_rule(db,
+        .create_allowance_rule(
+            db,
             &manager,
             1,
             &NewAllowanceRule {
@@ -255,7 +271,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .await?
         .ok_or(Error::Internal)?;
     let html = ap
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "proof",
             input: LiveInput::Refresh,
@@ -348,7 +365,13 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )
     .await?;
     grants
-        .set_direct(db, &admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     let html = send(db, &mut *page, &manager, json!({"type":"lock_run"})).await?;
     prove(
@@ -365,7 +388,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 .is_none(),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             MANAGE,
@@ -452,7 +476,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .mount(request!("setup", &viewer))
         .await?
         .ok_or(Error::Internal)?;
-    vp.update(LiveRequest { db,
+    vp.update(LiveRequest {
+        db,
         scope: &viewer,
         credential: "proof",
         input: LiveInput::Refresh,
@@ -483,7 +508,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         html.contains("id=\"payroll-mappings-section\" tabindex=\"-1\" autofocus"),
     )?;
     attendance
-        .create_allowance_rule(db,
+        .create_allowance_rule(
+            db,
             &manager,
             1,
             &NewAllowanceRule {

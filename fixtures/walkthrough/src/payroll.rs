@@ -2,7 +2,7 @@
 use super::{ADMIN, COMPANY, MANAGER, OTHER_TENANT_COMPANY, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
@@ -75,8 +75,14 @@ pub async fn run(url: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -108,7 +114,8 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_people_claims::SUBMIT,
     ]) {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 key,
@@ -118,7 +125,10 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?;
     }
-    let initial = must("read empty setup", payroll.setup(db, &manager, COMPANY).await)?;
+    let initial = must(
+        "read empty setup",
+        payroll.setup(db, &manager, COMPANY).await,
+    )?;
     check(
         "settings default empty",
         initial.country.is_empty() && initial.currencies.is_empty(),
@@ -160,7 +170,8 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "configure company",
         payroll
-            .put_settings(db,
+            .put_settings(
+                db,
                 &manager,
                 COMPANY,
                 "proof-jurisdiction",
@@ -232,7 +243,8 @@ pub async fn run(url: &str) -> Result<()> {
         denied(
             "invalid exact amount",
             payroll
-                .create_item(db,
+                .create_item(
+                    db,
                     &manager,
                     COMPANY,
                     &NewItem {
@@ -248,7 +260,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "item outside classification",
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -263,7 +276,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unconfigured currency",
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -278,7 +292,8 @@ pub async fn run(url: &str) -> Result<()> {
     let other_item = must(
         "second currency item",
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -303,7 +318,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "overlapping period",
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -317,7 +333,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "early payment date",
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -332,7 +349,8 @@ pub async fn run(url: &str) -> Result<()> {
     let next_period = must(
         "adjacent period",
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -345,7 +363,8 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     )?;
     let mapped_type = leave
-        .create_type(db,
+        .create_type(
+            db,
             &manager,
             COMPANY,
             &NewLeaveType::new("py1_mapped", "Mapped leave proof", "day"),
@@ -370,7 +389,8 @@ pub async fn run(url: &str) -> Result<()> {
         request_date = request_date.yesterday().map_err(|_| Error::Invalid)?;
     }
     leave
-        .submit_request(db,
+        .submit_request(
+            db,
             &manager,
             COMPANY,
             &bilibi_people_leave::NewRequest::new(requested_type.id, request_date, "py1-request"),
@@ -385,7 +405,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let category = claims
-        .create_category(db,
+        .create_category(
+            db,
             &manager,
             COMPANY,
             &NewCategory {
@@ -396,7 +417,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     let claim_type = claims
-        .create_claim_type(db,
+        .create_claim_type(
+            db,
             &manager,
             COMPANY,
             &NewClaimType {
@@ -414,7 +436,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .create_policy(db,
+        .create_policy(
+            db,
             &manager,
             COMPANY,
             &bilibi_people_claims::NewPolicy {
@@ -431,7 +454,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .submit_request(db,
+        .submit_request(
+            db,
             &manager,
             COMPANY,
             &bilibi_people_claims::NewRequest {
@@ -462,17 +486,22 @@ pub async fn run(url: &str) -> Result<()> {
     };
     must(
         "Leave mapping",
-        payroll.create_mapping(db, &manager, COMPANY, &mapping).await,
+        payroll
+            .create_mapping(db, &manager, COMPANY, &mapping)
+            .await,
     )?;
     denied(
         "same currency mapping overlap",
-        payroll.create_mapping(db, &manager, COMPANY, &mapping).await,
+        payroll
+            .create_mapping(db, &manager, COMPANY, &mapping)
+            .await,
         |e| matches!(e, Refusal::OverlappingVersion),
     )?;
     must(
         "same source in second currency",
         payroll
-            .create_mapping(db,
+            .create_mapping(
+                db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -485,7 +514,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "unknown source",
         payroll
-            .create_mapping(db,
+            .create_mapping(
+                db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -497,7 +527,8 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, Refusal::InvalidMapping),
     )?;
     let mapped_claim = claims
-        .create_claim_type(db,
+        .create_claim_type(
+            db,
             &manager,
             COMPANY,
             &NewClaimType {
@@ -513,7 +544,8 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "Claims mapping",
         payroll
-            .create_mapping(db,
+            .create_mapping(
+                db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -527,7 +559,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "mapping outside item interval",
         payroll
-            .create_mapping(db,
+            .create_mapping(
+                db,
                 &manager,
                 COMPANY,
                 &NewMapping {
@@ -573,7 +606,8 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "Attendance currency mismatch",
         payroll
-            .create_attendance_allowance_mapping(db,
+            .create_attendance_allowance_mapping(
+                db,
                 &manager,
                 COMPANY,
                 &NewAttendanceAllowanceMapping {
@@ -684,7 +718,8 @@ pub async fn run(url: &str) -> Result<()> {
         ("locked run cannot delete","DELETE FROM people_payroll_setup_snapshots WHERE id=$1",run.id),
     ] {sql_denied(&c,label,sql,id).await?;}
     attendance
-        .create_allowance_rule(db,
+        .create_allowance_rule(
+            db,
             &manager,
             COMPANY,
             &NewAllowanceRule {
@@ -723,14 +758,21 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "settings change after freeze",
         payroll
-            .put_settings(db, &manager, COMPANY, "changed-jurisdiction", &["XBB".into()])
+            .put_settings(
+                db,
+                &manager,
+                COMPANY,
+                "changed-jurisdiction",
+                &["XBB".into()],
+            )
             .await,
     )?;
     let successor_start = future_end.tomorrow().map_err(|_| Error::Invalid)?;
     let successor_class = must(
         "adjacent classification version",
         payroll
-            .create_classification(db,
+            .create_classification(
+                db,
                 &manager,
                 COMPANY,
                 &NewClassification {
@@ -744,7 +786,8 @@ pub async fn run(url: &str) -> Result<()> {
     must(
         "adjacent pay item version",
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -771,7 +814,8 @@ pub async fn run(url: &str) -> Result<()> {
         same.snapshot == run.snapshot && same.country == "proof-jurisdiction",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -784,7 +828,8 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -795,7 +840,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     let archived = match companies
-        .create_company(db,
+        .create_company(
+            db,
             &admin,
             &bilibi_company::NewCompany {
                 name: "Payroll archived company proof".into(),
@@ -831,13 +877,21 @@ pub async fn run(url: &str) -> Result<()> {
         let payroll = payroll.clone();
         let manager = manager.clone();
         let race = race.clone();
-        move |mut unit| async move { payroll.create_classification(&mut unit, &manager, COMPANY, &race).await }
+        move |mut unit| async move {
+            payroll
+                .create_classification(&mut unit, &manager, COMPANY, &race)
+                .await
+        }
     };
     let second_request = {
         let payroll = payroll.clone();
         let manager = manager.clone();
         let race = race.clone();
-        move |mut unit| async move { payroll.create_classification(&mut unit, &manager, COMPANY, &race).await }
+        move |mut unit| async move {
+            payroll
+                .create_classification(&mut unit, &manager, COMPANY, &race)
+                .await
+        }
     };
     let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     check(

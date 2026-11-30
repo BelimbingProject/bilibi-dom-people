@@ -24,14 +24,16 @@ fn saved<T>(result: bilibi_people_training::Result<T>) -> Result<T> {
         Error::Internal
     })
 }
-async fn mount(db: &mut bilibi_database::Db,
+async fn mount(
+    db: &mut bilibi_database::Db,
     page: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
     query: &HashMap<String, String>,
 ) -> Result<Mounted> {
     page.0
-        .mount(PageRequest { db,
+        .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &HashMap::new(),
@@ -42,18 +44,29 @@ async fn mount(db: &mut bilibi_database::Db,
         .await?
         .ok_or(Error::Internal)
 }
-async fn event(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope, value: Value) -> Result<LiveBody> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+    value: Value,
+) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&value),
         })
         .await
 }
-async fn refresh(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn refresh(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Refresh,
@@ -83,8 +96,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         bilibi_walkthrough_fixture::install(db).await?;
     }
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -113,7 +132,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .await?;
     if action == "deny-answer" || action == "allow-answer" {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 EFFECTIVENESS_ANSWER,
@@ -128,7 +148,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     }
     if action == "deny-policy" || action == "allow-policy" {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 EVALUATION_POLICY_MANAGE,
@@ -151,7 +172,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         EFFECTIVENESS_SUMMARY_VIEW,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 MANAGER,
                 cap,
@@ -169,7 +191,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         LEARNING_VIEW,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 cap,
@@ -186,7 +209,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         EVALUATION_REMINDERS_MANAGE,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 cap,
@@ -196,7 +220,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     }
     for cap in [LEARNING_VIEW, REQUESTS_SUBMIT, EVALUATION_SUBMIT] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 STAFF,
                 cap,
@@ -331,7 +356,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let course = saved(
         training
-            .create_course(db,
+            .create_course(
+                db,
                 &manager,
                 COMPANY,
                 &NewCourse {
@@ -344,7 +370,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let delivery = saved(
         training
-            .create_event(db,
+            .create_event(
+                db,
                 &manager,
                 COMPANY,
                 &NewEvent {
@@ -357,7 +384,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let session = saved(
         training
-            .create_session(db,
+            .create_session(
+                db,
                 &manager,
                 COMPANY,
                 &NewSession {
@@ -373,7 +401,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         training
-            .record(db,
+            .record(
+                db,
                 &manager,
                 COMPANY,
                 &NewAttendance {
@@ -444,7 +473,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "HOD answer waits for irreversible confirmation",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
@@ -457,7 +487,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "mounted review refuses a revoked grant without clearing the page",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             EFFECTIVENESS_ANSWER,
@@ -516,7 +547,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     // Leave another completed session unanswered for the real browser interaction.
     let browser_session = saved(
         training
-            .create_session(db,
+            .create_session(
+                db,
                 &manager,
                 COMPANY,
                 &NewSession {
@@ -532,7 +564,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         training
-            .record(db,
+            .record(
+                db,
                 &manager,
                 COMPANY,
                 &NewAttendance {
@@ -547,7 +580,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     saved(
         training
-            .prepare_evaluation_reviews(db,
+            .prepare_evaluation_reviews(
+                db,
                 &manager,
                 COMPANY,
                 browser_session.id,
@@ -564,7 +598,13 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             body.html.contains(id),
             "maintenance waits for its own confirmation",
         )?;
-        event(db, &mut state, &manager, json!({"type":"confirm_maintenance"})).await?;
+        event(
+            db,
+            &mut state,
+            &manager,
+            json!({"type":"confirm_maintenance"}),
+        )
+        .await?;
     }
     let mut report = mount(db, &insights, &viewer, "insights", &query).await?;
     let body = refresh(db, &mut report, &viewer).await?;
@@ -598,7 +638,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "authorized insights drills through bounded attendance in the display timezone",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             RECORDS_VIEW,
@@ -611,7 +652,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         "revoked record access removes drill rows on refresh",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             RECORDS_VIEW,
@@ -629,7 +671,12 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
 
 // Keep this page proof independent of the date-sensitive Skills walkthrough.
 // Only the Platform fixture is installed; every People row goes through its owner.
-async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope, manager: &Scope) -> Result<()> {
+async fn setup(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    manager: &Scope,
+) -> Result<()> {
     use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates};
     use bilibi_party_ids::OrganisationId;
     use bilibi_people_reference_data::{NewEntry, ReferenceData};
@@ -643,7 +690,8 @@ async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope,
     grants.assign_role(db, admin, MANAGER, role, true).await?;
     for cap in CAPABILITIES {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 MANAGER,
                 cap,
@@ -665,7 +713,8 @@ async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope,
         .map_err(|_| Error::Internal)?;
     let people = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let manager_employee = people
-        .create_employment(db,
+        .create_employment(
+            db,
             admin,
             COMPANY,
             &NewEmployment::new(1, 1, "PT9-001", "pt9_type", "active"),
@@ -717,7 +766,8 @@ async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope,
     .await
     .map_err(|_| Error::Internal)?;
     people
-        .create_employment(db,
+        .create_employment(
+            db,
             admin,
             COMPANY,
             &NewEmployment {
@@ -736,7 +786,8 @@ async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope,
     let training = services.get::<Training>(SERVICE)?;
     saved(
         training
-            .put_evaluation_settings(db,
+            .put_evaluation_settings(
+                db,
                 manager,
                 COMPANY,
                 &EvaluationSettings {
@@ -766,7 +817,8 @@ async fn setup(db: &mut bilibi_database::Db, services: &Services, admin: &Scope,
     ];
     saved(
         training
-            .publish_evaluation_policy(db,
+            .publish_evaluation_policy(
+                db,
                 manager,
                 COMPANY,
                 &NewEvaluationPolicy {

@@ -26,7 +26,8 @@ fn leave_error(error: LeaveError) -> Error {
     eprintln!("PL2 unexpected refusal: {error:?}");
     Error::Internal
 }
-async fn opening(db: &mut bilibi_database::Db,
+async fn opening(
+    db: &mut bilibi_database::Db,
     leave: &Leave,
     scope: &Scope,
     company: i64,
@@ -37,7 +38,8 @@ async fn opening(db: &mut bilibi_database::Db,
     quantity: i64,
 ) -> Result<()> {
     leave
-        .record_entry(db,
+        .record_entry(
+            db,
             scope,
             company,
             employee,
@@ -70,7 +72,8 @@ pub(crate) async fn run(
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 manager.user(),
                 key,
@@ -80,11 +83,18 @@ pub(crate) async fn run(
             )
             .await?;
     }
-    let today = leave.today(db, manager, company).await.map_err(leave_error)?;
-    let rules = leave.rules(db, manager, company).await.map_err(leave_error)?;
+    let today = leave
+        .today(db, manager, company)
+        .await
+        .map_err(leave_error)?;
+    let rules = leave
+        .rules(db, manager, company)
+        .await
+        .map_err(leave_error)?;
     let current_year = rules.leave_year(today);
     leave
-        .put_request_rules(db,
+        .put_request_rules(
+            db,
             manager,
             company,
             &RequestRules {
@@ -100,8 +110,8 @@ pub(crate) async fn run(
         .create_type(db, manager, company, &new_type)
         .await
         .map_err(leave_error)?;
-    opening(db,
-        &leave, manager, company, employee, day.id, future, "current", 10,
+    opening(
+        db, &leave, manager, company, employee, day.id, future, "current", 10,
     )
     .await?;
     let mut am = NewRequest::new(day.id, future, "pl2-am");
@@ -148,7 +158,9 @@ pub(crate) async fn run(
     conflicting.reason = Some("different".into());
     require(
         matches!(
-            leave.submit_request(db, manager, company, &conflicting).await,
+            leave
+                .submit_request(db, manager, company, &conflicting)
+                .await,
             Err(LeaveError::RequestKeyConflict)
         ),
         "changed replay is refused",
@@ -188,7 +200,8 @@ pub(crate) async fn run(
         "requester cannot approve their own request",
     )?;
     leave
-        .decide_request(db,
+        .decide_request(
+            db,
             admin,
             company,
             saved.id,
@@ -216,7 +229,8 @@ pub(crate) async fn run(
         "rejection requires a note",
     )?;
     leave
-        .decide_request(db,
+        .decide_request(
+            db,
             admin,
             company,
             afternoon.id,
@@ -268,7 +282,8 @@ pub(crate) async fn run(
     let references = services.get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?;
     let closed_date = future.checked_add(1.day()).map_err(|_| Error::Internal)?;
     references
-        .create_calendar_exception(db,
+        .create_calendar_exception(
+            db,
             admin,
             company,
             &NewCalendarException::new(closed_date, "Walkthrough closure"),
@@ -298,7 +313,8 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     leave
-        .put_request_rules(db,
+        .put_request_rules(
+            db,
             manager,
             company,
             &RequestRules {
@@ -315,7 +331,8 @@ pub(crate) async fn run(
     require(
         matches!(
             leave
-                .submit_request(db,
+                .submit_request(
+                    db,
                     manager,
                     company,
                     &NewRequest::new(day.id, weekend, "pl2-weekend")
@@ -326,7 +343,8 @@ pub(crate) async fn run(
         "configured non-working weekdays are excluded",
     )?;
     leave
-        .put_request_rules(db,
+        .put_request_rules(
+            db,
             manager,
             company,
             &RequestRules {
@@ -381,7 +399,8 @@ pub(crate) async fn run(
     require(
         matches!(
             leave
-                .submit_request(db,
+                .submit_request(
+                    db,
                     manager,
                     company,
                     &NewRequest::new(day.id, hour_date, "pl2-cross-unit")
@@ -407,7 +426,9 @@ pub(crate) async fn run(
     hour_request.request_key = "pl2-too-many-hours".into();
     require(
         matches!(
-            leave.submit_request(db, manager, company, &hour_request).await,
+            leave
+                .submit_request(db, manager, company, &hour_request)
+                .await,
             Err(LeaveError::InvalidRequest)
         ),
         "more than 24 hours is refused",
@@ -429,15 +450,24 @@ pub(crate) async fn run(
         let leave = leave.clone();
         let manager = manager.clone();
         let input = a.clone();
-        move |mut unit| async move { leave.submit_request(&mut unit, &manager, company, &input).await }
+        move |mut unit| async move {
+            leave
+                .submit_request(&mut unit, &manager, company, &input)
+                .await
+        }
     };
     let second_request = {
         let leave = leave.clone();
         let manager = manager.clone();
         let input = b.clone();
-        move |mut unit| async move { leave.submit_request(&mut unit, &manager, company, &input).await }
+        move |mut unit| async move {
+            leave
+                .submit_request(&mut unit, &manager, company, &input)
+                .await
+        }
     };
-    let (left, right) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
+    let (left, right) =
+        bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     require(
         matches!(
             (&left, &right),
@@ -452,7 +482,8 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     let today_request = leave
-        .submit_request(db,
+        .submit_request(
+            db,
             manager,
             company,
             &NewRequest::new(day.id, today, "pl2-started"),
@@ -460,7 +491,14 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     leave
-        .decide_request(db, admin, company, today_request.id, Decision::Approve, None)
+        .decide_request(
+            db,
+            admin,
+            company,
+            today_request.id,
+            Decision::Approve,
+            None,
+        )
         .await
         .map_err(leave_error)?;
     require(
@@ -497,7 +535,8 @@ pub(crate) async fn run(
     )?;
 
     let carry = leave
-        .create_type(db,
+        .create_type(
+            db,
             manager,
             company,
             &NewLeaveType::new("pl2-carry", "Carry walkthrough", "day"),
@@ -507,7 +546,8 @@ pub(crate) async fn run(
     let (earlier, _) = rules.year_range(current_year - 2).map_err(leave_error)?;
     let (_, last_ended) = rules.year_range(current_year - 1).map_err(leave_error)?;
     leave
-        .add_policy(db,
+        .add_policy(
+            db,
             manager,
             company,
             carry.id,
@@ -519,17 +559,19 @@ pub(crate) async fn run(
         )
         .await
         .map_err(leave_error)?;
-    opening(db,
-        &leave, manager, company, employee, carry.id, earlier, "earlier", 8,
+    opening(
+        db, &leave, manager, company, employee, carry.id, earlier, "earlier", 8,
     )
     .await?;
-    opening(db,
-        &leave, manager, company, employee, carry.id, last_ended, "ended", 5,
+    opening(
+        db, &leave, manager, company, employee, carry.id, last_ended, "ended", 5,
     )
     .await?;
     require(
         matches!(
-            leave.carry_forward(db, manager, company, current_year).await,
+            leave
+                .carry_forward(db, manager, company, current_year)
+                .await,
             Err(LeaveError::YearNotEnded)
         ),
         "carry-forward refuses a year that has not ended",
@@ -575,7 +617,8 @@ pub(crate) async fn run(
         "closing carries the cap and expires only the excess",
     )?;
     let pending = leave
-        .submit_request(db,
+        .submit_request(
+            db,
             manager,
             company,
             &NewRequest::new(carry.id, last_ended, "pl2-ended-pending"),
@@ -618,7 +661,8 @@ pub(crate) async fn run(
     require(
         matches!(
             leave
-                .submit_request(db,
+                .submit_request(
+                    db,
                     manager,
                     company,
                     &NewRequest::new(carry.id, last_ended, "pl2-closed-year")
@@ -638,7 +682,8 @@ pub(crate) async fn run(
     )?;
 
     let negative = leave
-        .create_type(db,
+        .create_type(
+            db,
             manager,
             company,
             &NewLeaveType::new("pl2-negative", "Deficit walkthrough", "day"),
@@ -647,7 +692,8 @@ pub(crate) async fn run(
         .map_err(leave_error)?;
     let (ended_start, _) = rules.year_range(current_year - 1).map_err(leave_error)?;
     leave
-        .add_policy(db,
+        .add_policy(
+            db,
             manager,
             company,
             negative.id,
@@ -659,7 +705,8 @@ pub(crate) async fn run(
         )
         .await
         .map_err(leave_error)?;
-    opening(db,
+    opening(
+        db,
         &leave,
         manager,
         company,
@@ -697,7 +744,8 @@ pub(crate) async fn run(
     )?;
 
     let worker_type = leave
-        .create_type(db,
+        .create_type(
+            db,
             manager,
             company,
             &NewLeaveType::new("pl2-worker", "Worker walkthrough", "day"),
@@ -705,7 +753,8 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     leave
-        .add_policy(db,
+        .add_policy(
+            db,
             manager,
             company,
             worker_type.id,
@@ -717,7 +766,8 @@ pub(crate) async fn run(
         )
         .await
         .map_err(leave_error)?;
-    opening(db,
+    opening(
+        db,
         &leave,
         manager,
         company,
@@ -753,7 +803,8 @@ pub(crate) async fn run(
         "Queue captures the operator and five-attempt budget",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             manager.user(),
             SELF_VIEW,
@@ -763,7 +814,8 @@ pub(crate) async fn run(
     require(
         matches!(
             leave
-                .submit_request(db,
+                .submit_request(
+                    db,
                     manager,
                     company,
                     &NewRequest::new(day.id, hour_date, "pl2-revoked")
@@ -774,7 +826,8 @@ pub(crate) async fn run(
         "revoked self-service grant refuses the next write",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             manager.user(),
             SELF_VIEW,
@@ -789,7 +842,8 @@ pub(crate) async fn run(
         .authenticate(&**client, manager.tenant(), crate::STAFF, String::new())
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             crate::STAFF,
             POLICIES_MANAGE,
@@ -803,7 +857,8 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             crate::STAFF,
             POLICIES_MANAGE,
@@ -825,7 +880,8 @@ pub(crate) async fn run(
 
 // PW1 unlinks the staff account after `run`; keep its pre-unlink sealed
 // scope to model an already-open page sending its next event.
-pub(crate) async fn after_unlink(db: &mut bilibi_database::Db,
+pub(crate) async fn after_unlink(
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     stale: &Scope,
@@ -833,7 +889,8 @@ pub(crate) async fn after_unlink(db: &mut bilibi_database::Db,
 ) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             stale.user(),
             SELF_VIEW,
@@ -854,7 +911,8 @@ pub(crate) async fn after_unlink(db: &mut bilibi_database::Db,
     require(
         matches!(
             leave
-                .submit_request(db,
+                .submit_request(
+                    db,
                     stale,
                     company,
                     &NewRequest::new(kind.id, today, "pl2-unlinked")

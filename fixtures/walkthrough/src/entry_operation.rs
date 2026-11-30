@@ -38,7 +38,12 @@ fn backend(error: bilibi_agent_api::Error) -> Error {
     eprintln!("unexpected operation failure: {error}");
     Error::Invalid
 }
-async fn preview(db: &mut bilibi_database::Db, plans: &Plans, browser: &Browser<'_>, ops: &[PlannedOperation]) -> Result<Value> {
+async fn preview(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    browser: &Browser<'_>,
+    ops: &[PlannedOperation],
+) -> Result<Value> {
     let plan = plans.preview(db, browser, ops).await.map_err(backend)?;
     println!(
         "entry review: valid={} facts={}",
@@ -75,7 +80,11 @@ pub(super) async fn run(
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let login = users
-        .login(db, "manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Unauthorized)?;
     let browser = Browser {
@@ -85,7 +94,8 @@ pub(super) async fn run(
     let client = bilibi_walkthrough_fixture::checking().await?;
     let scope = users.sessions.check(&**client, &login.token).await?;
     let leave_type = leave
-        .create_type(db,
+        .create_type(
+            db,
             &scope,
             company,
             &NewLeaveType::new("entry_proof", "Entry proof", "hour"),
@@ -109,7 +119,7 @@ pub(super) async fn run(
     let input = json!({"company_id":company,"employee_id":employee,"leave_type_id":leave_type.id,"entry_type":"opening","quantity":"5.25","occurred_on":"2026-07-01","source":"pl5-proof","entry_key":"opening","note":"  Opening proof  "});
     println!(
         "direct write: {:?}",
-        registry.read(db,  &scope, KEY, &input).await
+        registry.read(db, &scope, KEY, &input).await
     );
     let ops = [op(input.clone())];
     let _review = preview(db, &plans, &browser, &ops).await?;
@@ -207,7 +217,11 @@ pub(super) async fn run(
     let rival_ops = [op(race)];
     let _first_review = preview(db, &plans, &browser, &race_ops).await?;
     let second_login = users
-        .login(db, "manager@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Unauthorized)?;
     let second_browser = Browser {
@@ -221,7 +235,19 @@ pub(super) async fn run(
         let users = users.clone();
         let token = login.token.clone();
         let ops = race_ops.clone();
-        move |mut unit| async move { plans.commit(&mut unit, &scope, &Browser { users: &users, token: &token }, &ops).await }
+        move |mut unit| async move {
+            plans
+                .commit(
+                    &mut unit,
+                    &scope,
+                    &Browser {
+                        users: &users,
+                        token: &token,
+                    },
+                    &ops,
+                )
+                .await
+        }
     };
     let second_request = {
         let plans = plans.clone();
@@ -229,9 +255,22 @@ pub(super) async fn run(
         let users = users.clone();
         let token = second_login.token.clone();
         let ops = rival_ops;
-        move |mut unit| async move { plans.commit(&mut unit, &scope, &Browser { users: &users, token: &token }, &ops).await }
+        move |mut unit| async move {
+            plans
+                .commit(
+                    &mut unit,
+                    &scope,
+                    &Browser {
+                        users: &users,
+                        token: &token,
+                    },
+                    &ops,
+                )
+                .await
+        }
     };
-    let (a_result, b_result) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
+    let (a_result, b_result) =
+        bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     println!(
         "competing plans: first={} second={}",
         a_result.is_ok(),
@@ -250,7 +289,8 @@ pub(super) async fn run(
     let fresh_ops = [op(fresh)];
     let _review = preview(db, &plans, &browser, &fresh_ops).await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             scope.user(),
             POLICIES_MANAGE,
@@ -262,7 +302,8 @@ pub(super) async fn run(
         plans.commit(db, &scope, &browser, &fresh_ops).await
     );
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             scope.user(),
             POLICIES_MANAGE,

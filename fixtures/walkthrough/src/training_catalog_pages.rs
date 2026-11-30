@@ -13,13 +13,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-async fn send(db: &mut bilibi_database::Db,
+async fn send(
+    db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     event: Value,
 ) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&event),
@@ -34,7 +36,8 @@ fn prove(condition: bool, description: &str) -> Result<()> {
     println!("PT6 proved: {description}");
     Ok(())
 }
-pub(crate) async fn run(db: &mut bilibi_database::Db,
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -49,7 +52,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         "admin.company.tenant-wide.manage",
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 VIEWER,
                 cap,
@@ -162,7 +166,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     )
     .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -189,7 +194,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         "revoked grant refuses the next event and keeps the live page",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -200,7 +206,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         .await?;
     for n in 0..28 {
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -212,22 +219,26 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
             .await
             .map_err(|_| Error::Internal)?;
     }
-    let second = send(db, &mut *courses, manager, json!({"type":"page","page":"2"})).await?;
+    let second = send(
+        db,
+        &mut *courses,
+        manager,
+        json!({"type":"page","page":"2"}),
+    )
+    .await?;
     prove(
         second.query.get("page").map(String::as_str) == Some("2"),
         "course pagination round-trips in the URL",
     )?;
-    let readonly = pages
-        .0
-        .render(request!("courses", viewer, &query))
-        .await?;
+    let readonly = pages.0.render(request!("courses", viewer, &query)).await?;
     prove(
         readonly.html.contains("Read-only.")
             && !readonly.html.contains("data-event=\"open_course\""),
         "reader sees catalog with withheld controls",
     )?;
     let event = training
-        .create_event(db,
+        .create_event(
+            db,
             manager,
             COMPANY,
             &NewEvent {
@@ -247,7 +258,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         .date()
         .first_of_month();
     training
-        .create_session(db,
+        .create_session(
+            db,
             manager,
             COMPANY,
             &NewSession {
@@ -277,7 +289,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         .await?
         .ok_or(Error::Internal)?;
     let calendar = sessions
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope: manager,
             credential: "walkthrough",
             input: LiveInput::Refresh,
@@ -321,8 +334,14 @@ async fn standalone(url: &str) -> Result<()> {
     bilibi_database::migrate(db, &modules).await?;
     bilibi_walkthrough_fixture::install(db).await?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -354,8 +373,14 @@ walkthrough_step!(
     after = ["training_evaluation"],
     |ctx| async move {
         // PT6: catalog page events and browser records, after other slices' grant proofs.
-        crate::training_catalog_pages::run(&mut ctx.db, &ctx.services, &ctx.admin, &ctx.manager, &ctx.viewer)
-            .await?;
+        crate::training_catalog_pages::run(
+            &mut ctx.db,
+            &ctx.services,
+            &ctx.admin,
+            &ctx.manager,
+            &ctx.viewer,
+        )
+        .await?;
         Ok(())
     }
 );

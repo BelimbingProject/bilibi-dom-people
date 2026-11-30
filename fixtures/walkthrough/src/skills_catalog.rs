@@ -74,7 +74,8 @@ fn level(level: i32, name: &str, anchor: &str, authority: &str) -> Level {
     }
 }
 
-async fn skills_catalog(db: &mut bilibi_database::Db,
+async fn skills_catalog(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -87,7 +88,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     println!("--- Skills catalog ---");
     for key in [CATALOG_VIEW, CATALOG_MANAGE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -108,7 +110,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager sets the backup minimum",
         skills
-            .put_policy(db,
+            .put_policy(
+                db,
                 manager,
                 COMPANY,
                 &PolicyChanges {
@@ -121,7 +124,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "admin sets the backup minimum to 3 and the critical multiplier to 4",
         skills
-            .put_policy(db,
+            .put_policy(
+                db,
                 admin,
                 COMPANY,
                 &PolicyChanges {
@@ -135,7 +139,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "admin sets the backup minimum to 0",
         skills
-            .put_policy(db,
+            .put_policy(
+                db,
                 admin,
                 COMPANY,
                 &PolicyChanges {
@@ -156,7 +161,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "viewer adds the category 'technical'",
         skills
-            .create_category(db,
+            .create_category(
+                db,
                 viewer,
                 COMPANY,
                 &NewCategory {
@@ -170,7 +176,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let technical = saved(show_skills(
         "manager adds the category 'technical'",
         skills
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -184,7 +191,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds the category 'technical' again",
         skills
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -198,7 +206,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds a category with the code 'Bad Code!' and no name",
         skills
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -212,7 +221,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let soft = saved(show_skills(
         "manager adds the category 'soft'",
         skills
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -226,7 +236,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager renames 'soft' to 'Behavioural skills'",
         skills
-            .update_category(db,
+            .update_category(
+                db,
                 manager,
                 COMPANY,
                 soft.id,
@@ -242,7 +253,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let welding = saved(show_skills(
         "manager adds the skill 'welding' under 'technical'",
         skills
-            .create_skill(db,
+            .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -260,7 +272,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let forklift = saved(show_skills(
         "manager adds the skill 'forklift' under 'technical'",
         skills
-            .create_skill(db,
+            .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -278,7 +291,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds a skill under a category that does not exist",
         skills
-            .create_skill(db,
+            .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -296,7 +310,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds a skill reassessed every 0 months with the code 'welding'",
         skills
-            .create_skill(db,
+            .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -314,7 +329,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager revises 'welding' (name, interval 18 months)",
         skills
-            .update_skill(db,
+            .update_skill(
+                db,
                 manager,
                 COMPANY,
                 welding.id,
@@ -344,7 +360,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds a skill under the inactive 'soft'",
         skills
-            .create_skill(db,
+            .create_skill(
+                db,
                 manager,
                 COMPANY,
                 &NewSkill {
@@ -376,7 +393,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let scale = saved(show_skills(
         "manager starts the scale 'proficiency'",
         skills
-            .create_scale(db,
+            .create_scale(
+                db,
                 manager,
                 COMPANY,
                 &NewScale {
@@ -389,7 +407,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager starts the scale 'proficiency' again",
         skills
-            .create_scale(db,
+            .create_scale(
+                db,
                 manager,
                 COMPANY,
                 &NewScale {
@@ -406,7 +425,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager puts level 0 'Novice'",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -417,7 +437,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager puts level 2 'Expert' (skipping 1)",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -432,7 +453,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager puts level 1 named 'novice' (a duplicate name)",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -447,7 +469,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager replaces level 1 as 'Competent'",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -463,7 +486,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager puts level 21",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale.id,
@@ -484,7 +508,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager puts a level on the published scale",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale_v1.id,
@@ -519,7 +544,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager adds level 3 'Master' to the draft",
         skills
-            .put_scale_level(db,
+            .put_scale_level(
+                db,
                 manager,
                 COMPANY,
                 scale_v2.id,
@@ -532,7 +558,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager starts the profile 'operator' on the draft scale",
         skills
-            .create_profile(db,
+            .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -546,7 +573,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let operator = saved(show_skills(
         "manager starts the profile 'operator' on the published scale",
         skills
-            .create_profile(db,
+            .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -560,7 +588,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires welding at level 5",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -571,7 +600,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires welding with a weight of 33.333",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -582,7 +612,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires welding at level 2, critical, 60%, mandatory",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -593,7 +624,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires forklift at level 1, essential, 40%",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -604,7 +636,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires a skill that does not exist",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -654,13 +687,27 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager moves the forklift requirement up",
         skills
-            .move_item(db, manager, COMPANY, operator.id, forklift_item, Direction::Up)
+            .move_item(
+                db,
+                manager,
+                COMPANY,
+                operator.id,
+                forklift_item,
+                Direction::Up,
+            )
             .await,
     );
     show_skills(
         "manager moves the forklift requirement up again (already first)",
         skills
-            .move_item(db, manager, COMPANY, operator.id, forklift_item, Direction::Up)
+            .move_item(
+                db,
+                manager,
+                COMPANY,
+                operator.id,
+                forklift_item,
+                Direction::Up,
+            )
             .await,
     );
     show_skills(
@@ -672,7 +719,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager moves the draft to the draft scale",
         skills
-            .update_profile(db,
+            .update_profile(
+                db,
                 manager,
                 COMPANY,
                 operator.id,
@@ -698,7 +746,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires a third skill on the published version",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator_v1.id,
@@ -708,7 +757,9 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     );
     show_skills(
         &format!("manager reads the profile #{}", operator_v1.id),
-        skills.get_profile(db, manager, COMPANY, operator_v1.id).await,
+        skills
+            .get_profile(db, manager, COMPANY, operator_v1.id)
+            .await,
     );
     show_skills(
         "manager resolves the requirements in force on 2026-06-01",
@@ -735,7 +786,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     let supervisor = saved(show_skills(
         "manager starts the profile 'supervisor'",
         skills
-            .create_profile(db,
+            .create_profile(
+                db,
                 manager,
                 COMPANY,
                 &NewProfile {
@@ -755,7 +807,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires welding at level 2, critical, 50%",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 supervisor.id,
@@ -778,7 +831,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager requires welding at level 2, critical, 100%",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 supervisor.id,
@@ -810,7 +864,9 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     );
     show_skills(
         "manager discards the retired scale",
-        skills.discard_scale(db, manager, COMPANY, scale_v1.id).await,
+        skills
+            .discard_scale(db, manager, COMPANY, scale_v1.id)
+            .await,
     );
     let operator_v2 = saved(show_skills(
         "manager drafts 'operator' version 2 (adopts scale version 2)",
@@ -836,7 +892,8 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     show_skills(
         "manager raises welding to level 3 on the draft",
         skills
-            .put_item(db,
+            .put_item(
+                db,
                 manager,
                 COMPANY,
                 operator_v2.id,
@@ -924,7 +981,9 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     );
     show_skills(
         "manager reads a profile of a company that does not exist",
-        skills.get_profile(db, manager, i64::MAX, operator_v1.id).await,
+        skills
+            .get_profile(db, manager, i64::MAX, operator_v1.id)
+            .await,
     );
     show_skills(
         &format!("manager reads tenant 2's company {OTHER_TENANT_COMPANY}'s scales"),
@@ -932,20 +991,23 @@ async fn skills_catalog(db: &mut bilibi_database::Db,
     );
     if let Some(list) = show_skills(
         "manager lists the scales",
-        skills.list_scales(db, manager, COMPANY).await.map(|scales| {
-            scales
-                .iter()
-                .map(|scale| {
-                    format!(
-                        "{} v{} {} ({} levels)",
-                        scale.code,
-                        scale.version,
-                        scale.status,
-                        scale.levels.len()
-                    )
-                })
-                .collect::<Vec<_>>()
-        }),
+        skills
+            .list_scales(db, manager, COMPANY)
+            .await
+            .map(|scales| {
+                scales
+                    .iter()
+                    .map(|scale| {
+                        format!(
+                            "{} v{} {} ({} levels)",
+                            scale.code,
+                            scale.version,
+                            scale.status,
+                            scale.levels.len()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }),
     ) {
         println!("  {}", list.join("; "));
     }

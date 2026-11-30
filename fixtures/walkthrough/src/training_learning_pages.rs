@@ -11,7 +11,8 @@ use bilibi_people_workforce::Workforce;
 use bilibi_tenancy::Scope;
 use bilibi_user::UserService;
 
-pub async fn run(db: &mut bilibi_database::Db,
+pub async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
     manager: &Scope,
@@ -20,7 +21,8 @@ pub async fn run(db: &mut bilibi_database::Db,
     let grants = services.get::<Grants>("base/authz.grants")?;
     for user in [MANAGER, STAFF, VIEWER] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 user,
                 LEARNING_VIEW,
@@ -37,7 +39,8 @@ pub async fn run(db: &mut bilibi_database::Db,
         BUDGETS_VIEW,
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 VIEWER,
                 cap,
@@ -57,14 +60,16 @@ pub async fn run(db: &mut bilibi_database::Db,
         .map_err(|_| Error::Internal)?;
     let users = services.get::<UserService>("core/user.accounts")?;
     users
-        .link_person(db,
+        .link_person(
+            db,
             admin,
             STAFF,
             bilibi_party_ids::PersonId::new(employment.person_id).map_err(|_| Error::Invalid)?,
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -97,8 +102,14 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
     let db = &mut unit;
     let modules = bilibi_module_registry::discover()?;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide(
         "bootstrap.composition",
         std::sync::Arc::new(bilibi_web::composition()),
@@ -118,7 +129,8 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
     match action {
         "deny-submit" | "allow-submit" => {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     STAFF,
                     bilibi_people_training::REQUESTS_SUBMIT,
@@ -132,7 +144,8 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
         }
         "deny-budget-manage" | "allow-budget-manage" => {
             grants
-                .set_direct(db,
+                .set_direct(
+                    db,
                     &admin,
                     MANAGER,
                     bilibi_people_training::BUDGETS_MANAGE,
@@ -176,7 +189,8 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
                 .map_err(|_| Error::Internal)?;
             let users = services.get::<UserService>("core/user.accounts")?;
             users
-                .link_person(db,
+                .link_person(
+                    db,
                     &admin,
                     STAFF,
                     bilibi_party_ids::PersonId::new(employment.person_id)
@@ -184,7 +198,8 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
                 )
                 .await
                 .map_err(|_| Error::Internal)?;
-            crate::give_staff_desk(db,
+            crate::give_staff_desk(
+                db,
                 &users,
                 &admin,
                 STAFF,
@@ -199,7 +214,12 @@ pub async fn control(url: &str, action: &str) -> Result<()> {
         "archive-company-three" => {
             services
                 .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
-                .archive_company(db, &admin, 3, Some("PT8 mounted-page archive refusal proof"))
+                .archive_company(
+                    db,
+                    &admin,
+                    3,
+                    Some("PT8 mounted-page archive refusal proof"),
+                )
                 .await
                 .map_err(|_| Error::Internal)?;
         }

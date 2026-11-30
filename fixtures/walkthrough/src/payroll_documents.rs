@@ -2,7 +2,7 @@
 use super::{ADMIN, COMPANY, MANAGER, OTHER_COMPANY, OTHER_TENANT_COMPANY, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_payroll::{
     NewClassification, NewContribution, NewItem, NewPeriod, Payroll, PayrollError as Refusal,
@@ -51,7 +51,13 @@ fn denied<T>(
         }
     }
 }
-async fn setting(db: &mut bilibi_database::Db, services: &Services, admin: &Scope, key: &str, value: Value) -> Result<()> {
+async fn setting(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    key: &str,
+    value: Value,
+) -> Result<()> {
     let c = db.get_mut().await?;
     let boundary = services.get::<MutationBoundary>("base/database.mutations")?;
     let mut tx = boundary
@@ -89,8 +95,14 @@ pub async fn run(url: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     if std::env::var("BILIBI_ENV").as_deref() == Ok("development") {
@@ -115,7 +127,8 @@ pub async fn run(url: &str) -> Result<()> {
     // operator. Establish both document denials this proof is checking.
     for key in [MANAGE, VIEW] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 VIEWER,
                 key,
@@ -144,7 +157,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let class = must(
         payroll
-            .create_classification(db,
+            .create_classification(
+                db,
                 &manager,
                 COMPANY,
                 &NewClassification {
@@ -158,7 +172,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let item = must(
         payroll
-            .create_item(db,
+            .create_item(
+                db,
                 &manager,
                 COMPANY,
                 &NewItem {
@@ -175,7 +190,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let period = must(
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -202,7 +218,8 @@ pub async fn run(url: &str) -> Result<()> {
     for i in 0..70 {
         must(
             payroll
-                .intake(db,
+                .intake(
+                    db,
                     &manager,
                     COMPANY,
                     run.id,
@@ -243,7 +260,8 @@ pub async fn run(url: &str) -> Result<()> {
     let next = from.tomorrow().map_err(|_| Error::Invalid)?;
     let rejected_period = must(
         payroll
-            .create_period(db,
+            .create_period(
+                db,
                 &manager,
                 COMPANY,
                 &NewPeriod {
@@ -262,7 +280,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         payroll
-            .intake(db,
+            .intake(
+                db,
                 &manager,
                 COMPANY,
                 rejected.id,
@@ -325,7 +344,14 @@ pub async fn run(url: &str) -> Result<()> {
         },
     )?;
     setting(db, &services, &admin, "artifacts.storage_root", json!(root)).await?;
-    setting(db, &services, &admin, "artifacts.retention_days", Value::Null).await?;
+    setting(
+        db,
+        &services,
+        &admin,
+        "artifacts.retention_days",
+        Value::Null,
+    )
+    .await?;
     denied(
         "missing retention policy",
         payroll
@@ -343,7 +369,8 @@ pub async fn run(url: &str) -> Result<()> {
     // Live company settings must never alter an approved document.
     must(
         payroll
-            .put_settings(db,
+            .put_settings(
+                db,
                 &manager,
                 COMPANY,
                 "changed-after-approval",
@@ -407,7 +434,9 @@ pub async fn run(url: &str) -> Result<()> {
     }
     denied(
         "unknown artifact",
-        payroll.read_document(db, &manager, COMPANY, "invalid").await,
+        payroll
+            .read_document(db, &manager, COMPANY, "invalid")
+            .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
     denied(
@@ -432,7 +461,8 @@ pub async fn run(url: &str) -> Result<()> {
     let query = HashMap::from([("company_id".into(), COMPANY.to_string())]);
     let response = download
         .0
-        .serve(DownloadRequest { db,
+        .serve(DownloadRequest {
+            db,
             operation: "document",
             scope: &manager,
             path: &path,
@@ -455,7 +485,8 @@ pub async fn run(url: &str) -> Result<()> {
         "download needs explicit company",
         download
             .0
-            .serve(DownloadRequest { db,
+            .serve(DownloadRequest {
+                db,
                 operation: "document",
                 scope: &manager,
                 path: &path,
@@ -465,7 +496,8 @@ pub async fn run(url: &str) -> Result<()> {
             .is_err(),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             VIEW,
@@ -483,7 +515,8 @@ pub async fn run(url: &str) -> Result<()> {
         "revoked view refuses same download link",
         download
             .0
-            .serve(DownloadRequest { db,
+            .serve(DownloadRequest {
+                db,
                 operation: "document",
                 scope: &manager,
                 path: &path,
@@ -493,7 +526,8 @@ pub async fn run(url: &str) -> Result<()> {
             .is_err(),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             VIEW,
@@ -503,7 +537,8 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -523,7 +558,8 @@ pub async fn run(url: &str) -> Result<()> {
         |e| matches!(e, Refusal::Unauthorized),
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             MANAGE,
@@ -541,7 +577,14 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
-    setting(db, &services, &admin, "artifacts.purge_max_attempts", json!(1)).await?;
+    setting(
+        db,
+        &services,
+        &admin,
+        "artifacts.purge_max_attempts",
+        json!(1),
+    )
+    .await?;
     let moved = out.join("temporarily-unavailable");
     std::fs::rename(&root, &moved).map_err(|_| Error::Internal)?;
     let failed = payroll.purge(db, &manager, COMPANY).await;

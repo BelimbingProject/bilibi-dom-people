@@ -33,7 +33,8 @@ async fn queued(holder: i32) -> Result<()> {
     .map_err(|_| Error::Internal)?
 }
 
-pub(super) async fn run(pool: &bilibi_database_pool::Pool,
+pub(super) async fn run(
+    pool: &bilibi_database_pool::Pool,
     db: &mut Db,
     services: &Services,
     admin: &Scope,
@@ -77,7 +78,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
         let mut work = pool.open();
         tokio::spawn(async move {
             attendance
-                .record_clock(&mut work,
+                .record_clock(
+                    &mut work,
                     &manager,
                     COMPANY,
                     employee,
@@ -103,7 +105,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
         }
     }
     attendance
-        .put_rules(db,
+        .put_rules(
+            db,
             manager,
             COMPANY,
             &RuleChanges {
@@ -139,7 +142,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
         let mut work = pool.open();
         tokio::spawn(async move {
             attendance
-                .create_shift_template(&mut work,
+                .create_shift_template(
+                    &mut work,
                     &manager,
                     COMPANY,
                     &NewShiftTemplate {
@@ -165,7 +169,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
         }
     }
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             RULES_MANAGE,
@@ -202,7 +207,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
         .link_person(db, admin, STAFF, person)
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -222,7 +228,8 @@ pub(super) async fn run(pool: &bilibi_database_pool::Pool,
     pool.resize(1);
     tokio::time::timeout(
         Duration::from_secs(10),
-        attendance.record_clock(db,
+        attendance.record_clock(
+            db,
             manager,
             COMPANY,
             employee,

@@ -14,7 +14,8 @@ use super::*;
 // mounted.
 // ---------------------------------------------------------------------------
 
-async fn pw1(db: &mut bilibi_database::Db,
+async fn pw1(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -83,7 +84,8 @@ async fn pw1(db: &mut bilibi_database::Db,
 
     // A department of Company 001, through Core Company, for the change below.
     let department = match companies
-        .create_department_type(db,
+        .create_department_type(
+            db,
             admin,
             &bilibi_company::NewType {
                 code: "PEOPLE-WALK".into(),
@@ -157,7 +159,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             staff_employment.id, staff_employment.version
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 staff_employment.id,
@@ -174,7 +177,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             manager_employment.id, changed.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 manager_employment.id,
@@ -191,7 +195,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             changed.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -209,7 +214,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             changed.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -223,7 +229,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     show(
         &format!("viewer changes employee #{}", changed.id),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 viewer,
                 COMPANY,
                 changed.id,
@@ -240,7 +247,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             contractor_employment.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 contractor_employment.id,
@@ -254,7 +262,8 @@ async fn pw1(db: &mut bilibi_database::Db,
 
     // A pending (not working) employee cannot supervise.
     let pending_person = persons
-        .create(db,
+        .create(
+            db,
             manager,
             &PersonInput {
                 name: "Pat Pending".into(),
@@ -285,7 +294,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     let pending_employment = saved(show(
         "manager employs Pat Pending as pending, starting next year",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 manager,
                 COMPANY,
                 &NewEmployment {
@@ -309,7 +319,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             changed.id, pending_employment.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 COMPANY,
                 changed.id,
@@ -446,7 +457,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     show(
         "viewer runs a self-service write",
         workforce
-            .with_self_employee_lock(db,
+            .with_self_employee_lock(
+                db,
                 viewer,
                 COMPANY,
                 EMPLOYMENT_VIEW,
@@ -465,7 +477,8 @@ async fn pw1(db: &mut bilibi_database::Db,
             contractor_employment.id
         ),
         workforce
-            .update_employment(db,
+            .update_employment(
+                db,
                 manager,
                 OTHER_COMPANY,
                 contractor_employment.id,
@@ -521,7 +534,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     println!("\n== PW1: reach over companies");
     for key in [EMPLOYMENT_MANAGE, bilibi_affiliation::contributions::PROVE] {
         match grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 CONTRACTOR,
                 key,
@@ -538,7 +552,8 @@ async fn pw1(db: &mut bilibi_database::Db,
         }
     }
     let lead_person = persons
-        .create(db,
+        .create(
+            db,
             manager,
             &PersonInput {
                 name: "Lee Lead".into(),
@@ -569,7 +584,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     show(
         "contractor employs Lee Lead at Company 001 (a sibling company without reach)",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 contractor,
                 COMPANY,
                 &NewEmployment::new(
@@ -585,7 +601,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     show(
         "contractor employs Lee Lead at Company 002 with the contractor's own number",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 contractor,
                 OTHER_COMPANY,
                 &NewEmployment::new(
@@ -601,7 +618,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     if let Some(lead) = show(
         "contractor employs Lee Lead at Company 002",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 contractor,
                 OTHER_COMPANY,
                 &NewEmployment {
@@ -622,7 +640,8 @@ async fn pw1(db: &mut bilibi_database::Db,
     show(
         "manager employs Lee Lead's Company 002 affiliation at Company 001",
         workforce
-            .create_employment(db,
+            .create_employment(
+                db,
                 manager,
                 COMPANY,
                 &NewEmployment::new(

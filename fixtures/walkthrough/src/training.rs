@@ -79,7 +79,8 @@ fn new_session(event_id: i64, name: &str, zone: &str, starts: &str, ends: &str) 
 
 /// Runs the block; `admin` holds every capability, `manager` is the Tenant
 /// Owner affiliated with Company 001, `viewer` holds nothing.
-pub(crate) async fn run(db: &mut bilibi_database::Db,
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -95,7 +96,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     // Bilimbi grants no Training key to a system role: an administrator does.
     for key in CAPABILITIES {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -108,7 +110,9 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     println!("admin grants manager@example.test {CAPABILITIES:?}");
     println!(
         "manager may manage sessions in company {COMPANY}: {}; viewer: {}",
-        training.allowed(db, manager, COMPANY, SESSIONS_MANAGE).await,
+        training
+            .allowed(db, manager, COMPANY, SESSIONS_MANAGE)
+            .await,
         training.allowed(db, viewer, COMPANY, SESSIONS_MANAGE).await
     );
 
@@ -116,7 +120,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     // fixture so the catalog proof stays independent of their final state.
     let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
     let other_company = match companies
-        .create_company(db,
+        .create_company(
+            db,
             admin,
             &NewCompany {
                 name: "Training scope proof".into(),
@@ -137,7 +142,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let safety = show(
         "manager adds course safety-101",
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -152,7 +158,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let first_aid = show(
         "manager adds course first-aid without a description",
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -167,7 +174,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds safety-101 again",
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -181,7 +189,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a course with the code 'Bad Code!' and a blank name",
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 COMPANY,
                 &NewCourse {
@@ -195,7 +204,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer adds a course",
         training
-            .create_course(db,
+            .create_course(
+                db,
                 viewer,
                 COMPANY,
                 &NewCourse {
@@ -209,7 +219,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         &format!("manager adds a course in company {OTHER_TENANT_COMPANY} (another tenant's)"),
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 OTHER_TENANT_COMPANY,
                 &NewCourse {
@@ -223,7 +234,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let onboarding = show(
         &format!("manager adds course onboarding in company {other_company} (tenant-wide reach)"),
         training
-            .create_course(db,
+            .create_course(
+                db,
                 manager,
                 other_company,
                 &NewCourse {
@@ -238,7 +250,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager renames safety-101 and sets its description",
         training
-            .update_course(db,
+            .update_course(
+                db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -253,7 +266,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager clears safety-101's description with an empty text",
         training
-            .update_course(db,
+            .update_course(
+                db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -267,7 +281,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager renames safety-101 to a 161-character name",
         training
-            .update_course(db,
+            .update_course(
+                db,
                 manager,
                 COMPANY,
                 safety.id,
@@ -330,7 +345,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let event = show(
         "manager adds event 'Safety cohort A' for safety-101, capacity 12",
         training
-            .create_event(db,
+            .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -345,7 +361,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an event for the inactive first-aid course",
         training
-            .create_event(db,
+            .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -361,7 +378,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
             "manager adds an event in company {COMPANY} for the company {other_company} course"
         ),
         training
-            .create_event(db,
+            .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -375,7 +393,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an event with capacity 0",
         training
-            .create_event(db,
+            .create_event(
+                db,
                 manager,
                 COMPANY,
                 &NewEvent {
@@ -420,7 +439,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let morning = show(
         "manager adds session 'Morning run' 2026-11-03 09:00 to 12:00 Asia/Kuala_Lumpur",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -469,7 +489,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session with capacity 20 on an event of 12",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &NewSession {
@@ -488,7 +509,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session ending before it starts",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -504,7 +526,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session starting 2026-03-29 01:30 Europe/London (inside the spring gap)",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -536,7 +559,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session in the zone 'Mars/Olympus'",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -552,7 +576,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session with the clock '2026-11-04 nine'",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(
@@ -568,7 +593,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a session for event #999",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 manager,
                 COMPANY,
                 &new_session(999, "Nowhere", ZONE, "2026-11-04T09:00", "2026-11-04T12:00"),
@@ -578,7 +604,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer adds a session",
         training
-            .create_session(db,
+            .create_session(
+                db,
                 viewer,
                 COMPANY,
                 &new_session(
@@ -617,7 +644,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         show(
             "manager reads a calendar of 367 days",
             training
-                .calendar(db,
+                .calendar(
+                    db,
                     manager,
                     COMPANY,
                     from,
@@ -629,7 +657,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         if let Some(sessions) = show(
             "manager reads a calendar of exactly 366 days",
             training
-                .calendar(db,
+                .calendar(
+                    db,
                     manager,
                     COMPANY,
                     from,
@@ -677,7 +706,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         .await
         .map_err(|_| Error::Internal)?;
     let at_end = training
-        .calendar(db,
+        .calendar(
+            db,
             manager,
             COMPANY,
             morning.ends_at,
@@ -712,7 +742,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
 
     // The same sealed scope loses authority as soon as its grant is revoked.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,
@@ -723,7 +754,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         .set_course_active(db, manager, COMPANY, safety.id, false)
         .await;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             COURSES_MANAGE,

@@ -2,7 +2,8 @@ use super::*;
 
 // Employee Workspace (PE1): owns its proof records and leaves a linked Person
 // without employment for the Add employment dialog's browser interaction.
-async fn employee_workspace_proof(db: &mut bilibi_database::Db,
+async fn employee_workspace_proof(
+    db: &mut bilibi_database::Db,
     services: &Services,
     grants: &Grants,
     client: &tokio_postgres::Client,
@@ -39,7 +40,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
         "admin.affiliation.list",
     ] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 MANAGER,
                 key,
@@ -108,7 +110,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     prove(
         matches!(
             workspace
-                .put_work_profile(db,
+                .put_work_profile(
+                    db,
                     manager,
                     COMPANY,
                     manager_employee,
@@ -133,7 +136,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     )?;
     success(
         workspace
-            .put_access(db,
+            .put_access(
+                db,
                 manager,
                 COMPANY,
                 staff_employee,
@@ -151,7 +155,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     )?;
     let request = success(
         workspace
-            .request_change(db,
+            .request_change(
+                db,
                 manager,
                 COMPANY,
                 staff_employee,
@@ -198,7 +203,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     prove(
         matches!(
             workspace
-                .request_change(db,
+                .request_change(
+                    db,
                     manager,
                     COMPANY,
                     staff_employee,
@@ -241,7 +247,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     )?;
     let disposable = success(
         workspace
-            .save_view(db,
+            .save_view(
+                db,
                 manager,
                 COMPANY,
                 &NewSavedView {
@@ -251,7 +258,11 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
             )
             .await,
     )?;
-    success(workspace.delete_view(db, manager, COMPANY, disposable.id).await)?;
+    success(
+        workspace
+            .delete_view(db, manager, COMPANY, disposable.id)
+            .await,
+    )?;
     prove(
         !success(workspace.saved_views(db, manager, COMPANY).await)?
             .iter()
@@ -259,7 +270,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
         "own view removed",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             VIEW,
@@ -269,7 +281,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     prove(
         matches!(
             workspace
-                .save_view(db,
+                .save_view(
+                    db,
                     manager,
                     COMPANY,
                     &NewSavedView {
@@ -283,7 +296,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
         "grant revoked with old scope refuses next write",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             MANAGER,
             VIEW,
@@ -315,7 +329,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
         .await?;
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let person = persons
-        .create(db,
+        .create(
+            db,
             admin,
             &PersonInput {
                 name: "PE1 New Employee".into(),
@@ -343,9 +358,13 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
         .await?;
     // The request is a proposal: the employee name is still the Core-owned name.
     prove(
-        success(workspace.employee(db, manager, COMPANY, staff_employee).await)?
-            .employee
-            .display_name
+        success(
+            workspace
+                .employee(db, manager, COMPANY, staff_employee)
+                .await,
+        )?
+        .employee
+        .display_name
             != "Proposed person name",
         "review leaves Core identity unchanged",
     )?;
@@ -354,7 +373,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     // Leave a reader-only account for the running app after proving the
     // ungranted reader refusal above; personal views still need only VIEW.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             VIEWER,
             VIEW,
@@ -366,7 +386,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     // The fixture viewer has no affiliation (hence no own-company axis).
     // Give explicit company reach while keeping every People write denied.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             VIEWER,
             "admin.company.tenant-wide.manage",
@@ -390,7 +411,8 @@ async fn employee_workspace_proof(db: &mut bilibi_database::Db,
     )?;
     let reader_view = success(
         workspace
-            .save_view(db,
+            .save_view(
+                db,
                 viewer,
                 COMPANY,
                 &NewSavedView {

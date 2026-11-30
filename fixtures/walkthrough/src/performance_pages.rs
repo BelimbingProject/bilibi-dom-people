@@ -23,7 +23,8 @@ fn saved<T>(value: pm::Result<T>) -> Result<T> {
         Error::Internal
     })
 }
-async fn mount(db: &mut bilibi_database::Db,
+async fn mount(
+    db: &mut bilibi_database::Db,
     page: &PageService<Scope, Error>,
     scope: &Scope,
     operation: &'static str,
@@ -31,7 +32,8 @@ async fn mount(db: &mut bilibi_database::Db,
 ) -> Result<Mounted> {
     let empty = HashMap::new();
     page.0
-        .mount(PageRequest { db,
+        .mount(PageRequest {
+            db,
             operation,
             scope: Some(scope),
             path: &empty,
@@ -42,25 +44,40 @@ async fn mount(db: &mut bilibi_database::Db,
         .await?
         .ok_or(Error::Internal)
 }
-async fn event(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope, payload: Value) -> Result<LiveBody> {
+async fn event(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+    payload: Value,
+) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Event(&payload),
         })
         .await
 }
-async fn refresh(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn refresh(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+) -> Result<LiveBody> {
     state
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope,
             credential: "walkthrough",
             input: LiveInput::Refresh,
         })
         .await
 }
-async fn confirm(db: &mut bilibi_database::Db, state: &mut Mounted, scope: &Scope) -> Result<LiveBody> {
+async fn confirm(
+    db: &mut bilibi_database::Db,
+    state: &mut Mounted,
+    scope: &Scope,
+) -> Result<LiveBody> {
     // Forged record/company values must never replace the server's selection.
     event(db, state, scope, json!({"type":"confirm_publication","value":"99999999","company_id":"100","record[target]":"tampered"})).await
 }
@@ -167,7 +184,13 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
                 .any(|r| r.code == "pm2_ui_measure"),
         "draft waits for confirmation",
     )?;
-    event(db, &mut state, &manager, json!({"type":"cancel_publication"})).await?;
+    event(
+        db,
+        &mut state,
+        &manager,
+        json!({"type":"cancel_publication"}),
+    )
+    .await?;
     confirm(db, &mut state, &manager).await?;
     require(
         !saved(performance.planning_records(db, &manager, 1).await)?
@@ -178,7 +201,8 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
     )?;
     event(db, &mut state, &manager, definition.clone()).await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             pm::KPIS_SUBMIT,
@@ -191,7 +215,8 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
         "grant revoked after confirmation refuses the next event",
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             pm::KPIS_SUBMIT,
@@ -595,24 +620,35 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let staff_person = staff.actor().person().ok_or(Error::Internal)?;
     refresh(db, &mut own, &staff).await?;
-    users.unlink(db, &admin, 3).await.map_err(|_| Error::Internal)?;
+    users
+        .unlink(db, &admin, 3)
+        .await
+        .map_err(|_| Error::Internal)?;
     let mut unlinked_response = form(
         "save_response",
         &[("response", "Former link must refuse".into())],
     );
     unlinked_response["record_id"] = json!(corrected_review.id.to_string());
     event(db, &mut own, &staff, unlinked_response).await?;
-    users.unlink(db, &admin, 3).await.map_err(|_| Error::Internal)?;
+    users
+        .unlink(db, &admin, 3)
+        .await
+        .map_err(|_| Error::Internal)?;
     let body = confirm(db, &mut own, &staff).await?;
     require(
         body.html
             .contains("Your performance records are unavailable")
-            && saved(performance.review(db, &manager, 1, corrected_review.id).await)?
-                .responses
-                .is_empty(),
+            && saved(
+                performance
+                    .review(db, &manager, 1, corrected_review.id)
+                    .await,
+            )?
+            .responses
+            .is_empty(),
         "an unlinked account's mounted response form refuses the old employee",
     )?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         &admin,
         3,
@@ -626,7 +662,8 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
     // or write grants. An unlinked account deliberately sees the unavailable state.
     let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
     let person = persons
-        .create(db,
+        .create(
+            db,
             &admin,
             &bilibi_person::PersonInput {
                 name: "PM2 Viewer".into(),
@@ -668,7 +705,8 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
 
     // Keep a view-only account available for the browser proof as well.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             2,
             pm::VIEW,

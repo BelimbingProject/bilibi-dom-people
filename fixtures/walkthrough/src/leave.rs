@@ -116,7 +116,8 @@ fn dec(text: &str) -> Decimal {
 /// The Leave walkthrough for Company 001 (`company`), where the manager and
 /// Sam Staff are working employees, and Company 002 (`other_company`),
 /// where the contractor is.
-pub(crate) async fn run(db: &mut bilibi_database::Db,
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     admin: &Scope,
@@ -143,7 +144,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         leave.put_rules(db, manager, company, 4).await,
     );
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             manager_user,
             POLICIES_MANAGE,
@@ -172,7 +174,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager saves request rules: weekdays 6, 1, 2, 3, 4, 5, 6 and 45 days of backdating",
         leave
-            .put_request_rules(db,
+            .put_request_rules(
+                db,
                 manager,
                 company,
                 &RequestRules {
@@ -185,7 +188,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager saves request rules with no weekday",
         leave
-            .put_request_rules(db,
+            .put_request_rules(
+                db,
                 manager,
                 company,
                 &RequestRules {
@@ -198,7 +202,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager saves request rules with weekday 8 and 400 days of backdating",
         leave
-            .put_request_rules(db,
+            .put_request_rules(
+                db,
                 manager,
                 company,
                 &RequestRules {
@@ -213,7 +218,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let annual = saved(show(
         "manager adds the type annual (day, paid, balance required)",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 company,
                 &NewLeaveType::new("annual", "Annual leave", "day"),
@@ -223,7 +229,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let unpaid = saved(show(
         "manager adds the type unpaid (day, unpaid, no balance required)",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 company,
                 &NewLeaveType {
@@ -237,7 +244,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let overtime = saved(show(
         "manager adds the type overtime_hours (hour)",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 company,
                 &NewLeaveType::new("overtime_hours", "Time off in lieu", "hour"),
@@ -247,7 +255,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a type with the code 'Annual Leave', a blank name and the unit 'week'",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 company,
                 &NewLeaveType::new("Annual Leave", "  ", "week"),
@@ -257,7 +266,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds the type annual again",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 company,
                 &NewLeaveType::new("annual", "Annual leave again", "day"),
@@ -267,7 +277,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer adds a type",
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 viewer,
                 company,
                 &NewLeaveType::new("viewer", "Viewer's type", "day"),
@@ -277,7 +288,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         &format!("manager adds a type at company {other_company} with tenant-wide reach"),
         leave
-            .create_type(db,
+            .create_type(
+                db,
                 manager,
                 other_company,
                 &NewLeaveType::new("annual", "Annual leave", "day"),
@@ -327,7 +339,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds annual v1 from 2025-04-01: 14.00 days, carry-forward cap 5.00",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -342,7 +355,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds annual v2 from 2025-04-01 (not after the latest)",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -357,7 +371,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an annual version with an entitlement of 10000",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -372,7 +387,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an annual version with a cap of 1.234",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -387,7 +403,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a version to the archived unpaid type",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 unpaid.id,
@@ -402,7 +419,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds overtime_hours v1 from 2025-04-01: 40.00 hours, no cap",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 overtime.id,
@@ -417,7 +435,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer adds an annual version",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 viewer,
                 company,
                 annual.id,
@@ -462,7 +481,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds annual v2 from 2026-01-01, after the latest but before the 2026 grants",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -477,7 +497,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds annual v2 from 2026-04-02: 16.00 days, cap 8.00 (closes v1 on 2026-04-01)",
         leave
-            .add_policy(db,
+            .add_policy(
+                db,
                 manager,
                 company,
                 annual.id,
@@ -536,7 +557,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records the same key with 4.00 days",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -556,7 +578,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an entry from the source 'policy'",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -567,7 +590,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an entry of 0",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -578,7 +602,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an entry of 1.234",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -596,7 +621,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an entry of type 'taken'",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -607,7 +633,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an adjustment of -1.50 annual days for Sam Staff with a note",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -628,7 +655,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager records an opening balance on the archived unpaid type",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 manager,
                 company,
                 staff_employment,
@@ -652,7 +680,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer records an opening balance",
         leave
-            .record_entry(db,
+            .record_entry(
+                db,
                 viewer,
                 company,
                 staff_employment,

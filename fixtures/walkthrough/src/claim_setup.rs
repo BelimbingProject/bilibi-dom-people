@@ -25,12 +25,14 @@ fn saved<T>(value: std::result::Result<T, ClaimsError>) -> Result<T> {
         Error::Invalid
     })
 }
-async fn event(db: &mut bilibi_database::Db,
+async fn event(
+    db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
     scope: &Scope,
     payload: Value,
 ) -> Result<LiveBody> {
-    page.update(LiveRequest { db,
+    page.update(LiveRequest {
+        db,
         scope,
         credential: "pc4-proof",
         input: LiveInput::Event(&payload),
@@ -46,8 +48,14 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     services
@@ -64,7 +72,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     if matches!(action, "revoke" | "restore") {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 &admin,
                 1,
                 MANAGE,
@@ -98,7 +107,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         };
         let before = count().await?;
         let result = claims
-            .create_category(db,
+            .create_category(
+                db,
                 &manager,
                 2,
                 &NewCategory {
@@ -134,7 +144,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let stamp = jiff::Timestamp::now().as_second();
     let category = saved(
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 &manager,
                 company,
                 &NewCategory {
@@ -149,7 +160,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         types.push(
             saved(
                 claims
-                    .create_claim_type(db,
+                    .create_claim_type(
+                        db,
                         &manager,
                         company,
                         &NewClaimType {
@@ -172,7 +184,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let assignment = saved(
         claims
-            .create_assignment(db,
+            .create_assignment(
+                db,
                 &manager,
                 company,
                 &NewAssignment {
@@ -195,7 +208,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     }
     let policy = saved(
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 &manager,
                 company,
                 &NewPolicy {
@@ -215,7 +229,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let query = HashMap::from([("company_id".into(), company.to_string())]);
     let mut page = pages
         .0
-        .mount(PageRequest { db,
+        .mount(PageRequest {
+            db,
             operation: "setup",
             scope: Some(&manager),
             path: &HashMap::new(),
@@ -226,7 +241,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         .await?
         .ok_or(Error::Internal)?;
     let first = page
-        .update(LiveRequest { db,
+        .update(LiveRequest {
+            db,
             scope: &manager,
             credential: "pc4-proof",
             input: LiveInput::Refresh,
@@ -300,11 +316,18 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     event(db, page.as_mut(), &manager, end.clone()).await?;
     grants
-        .set_direct(db, &admin, 1, MANAGE, Some(bilibi_authz::grants::Direct::Deny))
+        .set_direct(
+            db,
+            &admin,
+            1,
+            MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
         .await?;
     let refused = event(db, page.as_mut(), &manager, json!({"type":"confirm_end"})).await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             1,
             MANAGE,

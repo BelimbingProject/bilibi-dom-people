@@ -84,7 +84,8 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -96,7 +97,8 @@ pub(crate) async fn run(
     .map_err(|_| Error::Internal)?;
     for capability in [SUBMIT, APPROVE, REIMBURSE] {
         grants
-            .set_direct(db,
+            .set_direct(
+                db,
                 admin,
                 STAFF,
                 capability,
@@ -118,7 +120,8 @@ pub(crate) async fn run(
     let category = saved(
         "create workflow category",
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 COMPANY,
                 &NewCategory {
@@ -138,7 +141,8 @@ pub(crate) async fn run(
         let kind = saved(
             "create workflow claim type",
             claims
-                .create_claim_type(db,
+                .create_claim_type(
+                    db,
                     manager,
                     COMPANY,
                     &NewClaimType {
@@ -154,7 +158,8 @@ pub(crate) async fn run(
         saved(
             "create workflow policy",
             claims
-                .create_policy(db,
+                .create_policy(
+                    db,
                     manager,
                     COMPANY,
                     &NewPolicy {
@@ -198,7 +203,8 @@ pub(crate) async fn run(
     refuses(
         "future expense",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -212,7 +218,8 @@ pub(crate) async fn run(
     refuses(
         "no policy on expense date",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -226,7 +233,8 @@ pub(crate) async fn run(
     refuses(
         "currency differs from policy",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -240,7 +248,8 @@ pub(crate) async fn run(
     refuses(
         "required receipt missing",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -254,7 +263,8 @@ pub(crate) async fn run(
     refuses(
         "per claim limit",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -268,7 +278,8 @@ pub(crate) async fn run(
     refuses(
         "fractional third decimal",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -282,7 +293,8 @@ pub(crate) async fn run(
     refuses(
         "assignment required on expense date",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -313,7 +325,8 @@ pub(crate) async fn run(
     let assignment = saved(
         "assignment covering expense date only",
         claims
-            .create_assignment(db,
+            .create_assignment(
+                db,
                 manager,
                 COMPANY,
                 &bilibi_people_claims::NewAssignment {
@@ -328,13 +341,21 @@ pub(crate) async fn run(
     saved(
         "assign claim type and employee",
         claims
-            .set_assignment_members(db, manager, COMPANY, assignment.id, &[types[2]], &[employees.1])
+            .set_assignment_members(
+                db,
+                manager,
+                COMPANY,
+                assignment.id,
+                &[types[2]],
+                &[employees.1],
+            )
             .await,
     )?;
     let assigned = saved(
         "assignment uses expense date rather than today",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -347,7 +368,9 @@ pub(crate) async fn run(
     )?;
     saved(
         "withdraw assignment proof",
-        claims.withdraw_request(db, &staff, COMPANY, assigned.id).await,
+        claims
+            .withdraw_request(db, &staff, COMPANY, assigned.id)
+            .await,
     )?;
     let first = saved(
         "submit staff claim",
@@ -360,7 +383,8 @@ pub(crate) async fn run(
     refuses(
         "normalised duplicate receipt",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -375,7 +399,8 @@ pub(crate) async fn run(
     refuses(
         "monthly limit",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -397,7 +422,8 @@ pub(crate) async fn run(
     refuses(
         "approval exceeds claim",
         claims
-            .approve_request(db,
+            .approve_request(
+                db,
                 manager,
                 COMPANY,
                 first.id,
@@ -412,7 +438,8 @@ pub(crate) async fn run(
     refuses(
         "partial approval needs reason",
         claims
-            .approve_request(db,
+            .approve_request(
+                db,
                 manager,
                 COMPANY,
                 first.id,
@@ -427,7 +454,8 @@ pub(crate) async fn run(
     refuses(
         "own rejection",
         claims
-            .reject_request(db,
+            .reject_request(
+                db,
                 &staff,
                 COMPANY,
                 first.id,
@@ -441,7 +469,8 @@ pub(crate) async fn run(
     saved(
         "approve staff claim for 80 with reason",
         claims
-            .approve_request(db,
+            .approve_request(
+                db,
                 manager,
                 COMPANY,
                 first.id,
@@ -467,7 +496,8 @@ pub(crate) async fn run(
     let second = saved(
         "approved amount frees monthly capacity",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -494,7 +524,8 @@ pub(crate) async fn run(
     saved(
         "create next policy version",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 COMPANY,
                 &NewPolicy {
@@ -513,7 +544,8 @@ pub(crate) async fn run(
     refuses(
         "yearly limit across months and policy versions",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -528,13 +560,16 @@ pub(crate) async fn run(
     )?;
     refuses(
         "another employee cannot withdraw",
-        claims.withdraw_request(db, manager, COMPANY, second.id).await,
+        claims
+            .withdraw_request(db, manager, COMPANY, second.id)
+            .await,
         ClaimsError::NotFound,
     )?;
     refuses(
         "reject needs reason",
         claims
-            .reject_request(db,
+            .reject_request(
+                db,
                 manager,
                 COMPANY,
                 second.id,
@@ -548,7 +583,8 @@ pub(crate) async fn run(
     saved(
         "reject staff claim",
         claims
-            .reject_request(db,
+            .reject_request(
+                db,
                 manager,
                 COMPANY,
                 second.id,
@@ -561,7 +597,8 @@ pub(crate) async fn run(
     saved(
         "rejected claim releases receipt and limit",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -586,7 +623,8 @@ pub(crate) async fn run(
     refuses(
         "threshold above needs receipt",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -605,7 +643,8 @@ pub(crate) async fn run(
     let confirmed = saved(
         "confirmed possible duplicate",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -618,17 +657,22 @@ pub(crate) async fn run(
     ensure("confirmation recorded", confirmed.duplicate_confirmed)?;
     saved(
         "withdraw confirmed duplicate",
-        claims.withdraw_request(db, &staff, COMPANY, confirmed.id).await,
+        claims
+            .withdraw_request(db, &staff, COMPANY, confirmed.id)
+            .await,
     )?;
     refuses(
         "withdraw twice",
-        claims.withdraw_request(db, &staff, COMPANY, confirmed.id).await,
+        claims
+            .withdraw_request(db, &staff, COMPANY, confirmed.id)
+            .await,
         ClaimsError::NotWithdrawable,
     )?;
     let euro = saved(
         "separate currency submission",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 &staff,
                 COMPANY,
                 &NewRequest {
@@ -650,7 +694,8 @@ pub(crate) async fn run(
     let manager_claim = saved(
         "manager submits own expense",
         claims
-            .submit_request(db,
+            .submit_request(
+                db,
                 manager,
                 COMPANY,
                 &NewRequest {
@@ -669,7 +714,9 @@ pub(crate) async fn run(
     )?;
     let batch = saved(
         "create USD hand off",
-        claims.create_handoff_batch(db, manager, COMPANY, " usd ").await,
+        claims
+            .create_handoff_batch(db, manager, COMPANY, " usd ")
+            .await,
     )?;
     ensure(
         "one currency batch totals",
@@ -677,12 +724,16 @@ pub(crate) async fn run(
     )?;
     refuses(
         "no approved USD left",
-        claims.create_handoff_batch(db, manager, COMPANY, "USD").await,
+        claims
+            .create_handoff_batch(db, manager, COMPANY, "USD")
+            .await,
         ClaimsError::NothingToHandOff,
     )?;
     let euro_batch = saved(
         "create EUR hand off",
-        claims.create_handoff_batch(db, manager, COMPANY, "EUR").await,
+        claims
+            .create_handoff_batch(db, manager, COMPANY, "EUR")
+            .await,
     )?;
     ensure(
         "currencies remain separate",
@@ -721,7 +772,8 @@ pub(crate) async fn run(
     saved(
         "independent admin pays USD batch",
         claims
-            .reimburse_batch(db,
+            .reimburse_batch(
+                db,
                 admin,
                 COMPANY,
                 batch.id,
@@ -835,13 +887,21 @@ pub(crate) async fn run(
         let claims = claims.clone();
         let staff = staff.clone();
         let racing = racing.clone();
-        move |mut unit| async move { claims.submit_request(&mut unit, &staff, COMPANY, &racing).await }
+        move |mut unit| async move {
+            claims
+                .submit_request(&mut unit, &staff, COMPANY, &racing)
+                .await
+        }
     };
     let second_request = {
         let claims = claims.clone();
         let staff = staff.clone();
         let racing = racing.clone();
-        move |mut unit| async move { claims.submit_request(&mut unit, &staff, COMPANY, &racing).await }
+        move |mut unit| async move {
+            claims
+                .submit_request(&mut unit, &staff, COMPANY, &racing)
+                .await
+        }
     };
     let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     let race_claim = match (one, two) {
@@ -862,12 +922,20 @@ pub(crate) async fn run(
     let first_request = {
         let claims = claims.clone();
         let manager = manager.clone();
-        move |mut unit| async move { claims.create_handoff_batch(&mut unit, &manager, COMPANY, "USD").await }
+        move |mut unit| async move {
+            claims
+                .create_handoff_batch(&mut unit, &manager, COMPANY, "USD")
+                .await
+        }
     };
     let second_request = {
         let claims = claims.clone();
         let manager = manager.clone();
-        move |mut unit| async move { claims.create_handoff_batch(&mut unit, &manager, COMPANY, "USD").await }
+        move |mut unit| async move {
+            claims
+                .create_handoff_batch(&mut unit, &manager, COMPANY, "USD")
+                .await
+        }
     };
     let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
     ensure(
@@ -881,7 +949,8 @@ pub(crate) async fn run(
 
     // An old scope must not keep acting after grants or the account link change.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             STAFF,
             SUBMIT,
@@ -894,7 +963,8 @@ pub(crate) async fn run(
         ClaimsError::Unauthorized,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             admin,
             STAFF,
             SUBMIT,
@@ -918,8 +988,12 @@ pub(crate) async fn run(
         ClaimsError::NotLinked,
     )?;
     // Relink a different account to prove the employee check independent of submitter.
-    users.unlink(db, admin, 1).await.map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    users
+        .unlink(db, admin, 1)
+        .await
+        .map_err(|_| Error::Internal)?;
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         1,
@@ -931,7 +1005,9 @@ pub(crate) async fn run(
     .map_err(|_| Error::Internal)?;
     let pending = saved(
         "old employee pending claims",
-        claims.employee_requests(db, admin, COMPANY, employees.1).await,
+        claims
+            .employee_requests(db, admin, COMPANY, employees.1)
+            .await,
     )?
     .into_iter()
     .find(|r| r.status == "submitted")
@@ -943,7 +1019,8 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             admin,
             COMPANY,
             current.id,
@@ -961,8 +1038,12 @@ pub(crate) async fn run(
             .await,
         ClaimsError::OwnClaim,
     )?;
-    users.unlink(db, admin, 1).await.map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    users
+        .unlink(db, admin, 1)
+        .await
+        .map_err(|_| Error::Internal)?;
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         1,
@@ -978,7 +1059,8 @@ pub(crate) async fn run(
         .require_current()
         .map_err(|_| Error::Internal)?;
     workforce
-        .update_employment(db,
+        .update_employment(
+            db,
             admin,
             COMPANY,
             current.id,
@@ -989,7 +1071,8 @@ pub(crate) async fn run(
         )
         .await
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         admin,
         STAFF,
@@ -1013,7 +1096,12 @@ pub(crate) async fn run(
     }
     let companies = services.get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?;
     companies
-        .archive_company(db, admin, 2, Some("PC2 disposable archived-company refusal"))
+        .archive_company(
+            db,
+            admin,
+            2,
+            Some("PC2 disposable archived-company refusal"),
+        )
         .await
         .map_err(|_| Error::Internal)?;
     refuses(

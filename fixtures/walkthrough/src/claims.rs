@@ -104,7 +104,8 @@ async fn refused(client: &tokio_postgres::Client, step: &str, sql: &str, id: i64
 }
 
 /// Runs the block against the Workforce block's records.
-pub(crate) async fn run(db: &mut bilibi_database::Db,
+pub(crate) async fn run(
+    db: &mut bilibi_database::Db,
     services: &Services,
     client: &tokio_postgres::Client,
     context: Context<'_>,
@@ -142,7 +143,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager sets the claim currencies to 'usd', 'MYR' and 'myr' again",
         claims
-            .put_currencies(db,
+            .put_currencies(
+                db,
                 manager,
                 company,
                 &["usd".into(), "MYR".into(), " myr ".into()],
@@ -166,7 +168,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let travel = saved(show(
         "manager adds the category Travel",
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -179,7 +182,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds the category code 'travel' again",
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -192,7 +196,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a category with a blank code and a 121-character name",
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 manager,
                 company,
                 &NewCategory {
@@ -205,7 +210,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "viewer adds a category",
         claims
-            .create_category(db,
+            .create_category(
+                db,
                 viewer,
                 company,
                 &NewCategory {
@@ -218,7 +224,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let mileage = saved(show(
         "manager adds the claim type Mileage (receipts always, all employees)",
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -234,7 +241,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let meals = saved(show(
         "manager adds the claim type Meals (receipts above a threshold)",
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -250,7 +258,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let phone = saved(show(
         "manager adds the claim type Phone (no receipts, assigned only)",
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -266,7 +275,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a claim type in a category that does not exist",
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -282,7 +292,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a claim type with the receipt rule 'maybe' and the eligibility 'friends'",
         claims
-            .create_claim_type(db,
+            .create_claim_type(
+                db,
                 manager,
                 company,
                 &NewClaimType {
@@ -326,7 +337,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let mileage_2026 = saved(show(
         "manager adds a Mileage policy for 2026 in USD with a 100.00 per-claim limit",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -340,7 +352,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a Mileage policy from June 2026 (overlapping)",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &policy(mileage.id, date(2026, 6, 1), None, "USD"),
@@ -350,7 +363,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a Meals policy in EUR (not a company currency)",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &policy(meals.id, date(2026, 1, 1), None, "EUR"),
@@ -360,7 +374,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a Meals policy without a receipt threshold",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &policy(meals.id, date(2026, 1, 1), None, "MYR"),
@@ -385,7 +400,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a policy for a claim type that does not exist",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &policy(i64::MAX, date(2026, 1, 1), None, "MYR"),
@@ -395,7 +411,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     let meals_policy = saved(show(
         "manager adds an open-ended Meals policy in MYR with a 25.00 receipt threshold",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -409,7 +426,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a Mileage policy with a 1,000,000,000,000.00 limit",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -422,7 +440,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     saved(show(
         "manager adds an open-ended Phone policy in MYR with a threshold (dropped: no receipts)",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &NewPolicy {
@@ -459,7 +478,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds a Mileage policy from 2027 (no overlap now)",
         claims
-            .create_policy(db,
+            .create_policy(
+                db,
                 manager,
                 company,
                 &policy(mileage.id, date(2027, 1, 1), None, "USD"),
@@ -476,7 +496,9 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         "open claim types today, every eligibility",
         show(
             "manager reads the claim types open today",
-            claims.open_claim_types(db, manager, company, None, None).await,
+            claims
+                .open_claim_types(db, manager, company, None, None)
+                .await,
         ),
     );
     print_open(
@@ -506,14 +528,17 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     );
     show(
         &format!("manager reads the claim types open to themselves at company {other_company}"),
-        claims.self_open_claim_types(db, manager, other_company).await,
+        claims
+            .self_open_claim_types(db, manager, other_company)
+            .await,
     );
 
     // Assignments open the assigned-only type to Sam Staff.
     let field = saved(show(
         "manager adds the assignment Field staff from 2026-01-01",
         claims
-            .create_assignment(db,
+            .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -528,7 +553,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager adds an assignment ending before it starts",
         claims
-            .create_assignment(db,
+            .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -547,13 +573,27 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager sets Field staff's members to Phone and Sam Staff",
         claims
-            .set_assignment_members(db, manager, company, field.id, &[phone.id], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[phone.id],
+                &[staff_employment],
+            )
             .await,
     );
     show(
         "manager sets the same members again (no change)",
         claims
-            .set_assignment_members(db, manager, company, field.id, &[phone.id], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[phone.id],
+                &[staff_employment],
+            )
             .await,
     );
     show(
@@ -565,7 +605,14 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
     show(
         "manager sets a member claim type that does not exist",
         claims
-            .set_assignment_members(db, manager, company, field.id, &[i64::MAX], &[staff_employment])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                field.id,
+                &[i64::MAX],
+                &[staff_employment],
+            )
             .await,
     );
     show(
@@ -619,7 +666,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         show(
             "manager reads the claim types open to Sam Staff on 2027-01-15",
             claims
-                .open_claim_types(db,
+                .open_claim_types(
+                    db,
                     manager,
                     company,
                     Some(date(2027, 1, 15)),
@@ -640,7 +688,9 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
         "open while Travel is inactive",
         show(
             "manager reads the claim types open today",
-            claims.open_claim_types(db, manager, company, None, None).await,
+            claims
+                .open_claim_types(db, manager, company, None, None)
+                .await,
         ),
     );
     show(
@@ -714,7 +764,8 @@ pub(crate) async fn run(db: &mut bilibi_database::Db,
 
 /// After PW1 creates a pending employment, prove that it is assignable even
 /// though it is absent from Workforce's working-staff directory.
-pub(crate) async fn all_status_members(db: &mut bilibi_database::Db,
+pub(crate) async fn all_status_members(
+    db: &mut bilibi_database::Db,
     services: &Services,
     manager: &Scope,
     company: i64,
@@ -731,7 +782,8 @@ pub(crate) async fn all_status_members(db: &mut bilibi_database::Db,
     let assignment = saved(show(
         "manager creates an assignment for pending staff",
         claims
-            .create_assignment(db,
+            .create_assignment(
+                db,
                 manager,
                 company,
                 &NewAssignment {
@@ -754,7 +806,14 @@ pub(crate) async fn all_status_members(db: &mut bilibi_database::Db,
     saved(show(
         "manager assigns a pending employee to Phone",
         claims
-            .set_assignment_members(db, manager, company, assignment.id, &[phone.id], &[pending.id])
+            .set_assignment_members(
+                db,
+                manager,
+                company,
+                assignment.id,
+                &[phone.id],
+                &[pending.id],
+            )
             .await,
     ))?;
     Ok(())
@@ -791,7 +850,8 @@ walkthrough_step!(
     after = ["leave_after_unlink"],
     |ctx| async move {
         // Claims assignment pickers include the pending employment PW1 created.
-        crate::claims::all_status_members(&mut ctx.db, &ctx.services, &ctx.manager, crate::COMPANY).await?;
+        crate::claims::all_status_members(&mut ctx.db, &ctx.services, &ctx.manager, crate::COMPANY)
+            .await?;
 
         Ok(())
     }

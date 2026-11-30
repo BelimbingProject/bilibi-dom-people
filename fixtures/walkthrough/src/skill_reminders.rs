@@ -2,7 +2,7 @@
 use super::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
-use bilibi_database_pool::{pool};
+use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_skills::{
     ActionInput, ActionPlan, ActionSource, AssessmentInput, NewActionType, PolicyChanges,
@@ -42,8 +42,14 @@ pub async fn run(url: &str) -> Result<()> {
     let mut unit = pool.open();
     let db = &mut unit;
     let mut services = Services::default();
-    services.provide("bootstrap.independent", std::sync::Arc::new(pool.independent()))?;
-    services.provide("bootstrap.background", std::sync::Arc::new(pool.background()))?;
+    services.provide(
+        "bootstrap.independent",
+        std::sync::Arc::new(pool.independent()),
+    )?;
+    services.provide(
+        "bootstrap.background",
+        std::sync::Arc::new(pool.background()),
+    )?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&bilibi_module_registry::discover()?)?;
     let services = Arc::new(services);
@@ -74,7 +80,8 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?
         .require_current()
         .map_err(|_| Error::Internal)?;
-    crate::give_staff_desk(db,
+    crate::give_staff_desk(
+        db,
         &users,
         &admin,
         STAFF,
@@ -88,7 +95,8 @@ pub async fn run(url: &str) -> Result<()> {
         .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -98,7 +106,8 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             ASSESSMENTS_MANAGE,
@@ -109,7 +118,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     // This sender must not need the employment-page permission.
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             EMPLOYMENT_VIEW,
@@ -118,7 +128,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     must(
         skills
-            .put_policy(db,
+            .put_policy(
+                db,
                 &admin,
                 COMPANY,
                 &PolicyChanges {
@@ -135,12 +146,13 @@ pub async fn run(url: &str) -> Result<()> {
     let tomorrow = today
         .checked_add(jiff::Span::new().days(1))
         .map_err(|_| Error::Invalid)?;
-    let profile =
-        must(skills.requirements(db, &admin, COMPANY, None, today).await)?.ok_or(Error::Internal)?;
+    let profile = must(skills.requirements(db, &admin, COMPANY, None, today).await)?
+        .ok_or(Error::Internal)?;
     let requirement = profile.items.first().ok_or(Error::Internal)?;
     let assessment = must(
         skills
-            .submit_assessment(db,
+            .submit_assessment(
+                db,
                 &manager,
                 COMPANY,
                 &AssessmentInput {
@@ -158,7 +170,14 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(
         skills
-            .review_assessment(db, &admin, COMPANY, assessment.id, ReviewDecision::Verify, None)
+            .review_assessment(
+                db,
+                &admin,
+                COMPANY,
+                assessment.id,
+                ReviewDecision::Verify,
+                None,
+            )
             .await,
     )?;
     must(
@@ -168,7 +187,8 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let action_type = must(
         skills
-            .create_action_type(db,
+            .create_action_type(
+                db,
                 &admin,
                 COMPANY,
                 &NewActionType {
@@ -186,7 +206,8 @@ pub async fn run(url: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     let action = must(
         skills
-            .propose_action(db,
+            .propose_action(
+                db,
                 &manager,
                 COMPANY,
                 &ActionInput {
@@ -353,12 +374,20 @@ pub async fn run(url: &str) -> Result<()> {
     let first_request = {
         let skills = skills.clone();
         let manager = manager.clone();
-        move |mut unit| async move { skills.issue_reminders(&mut unit, &manager, COMPANY, Some(next_week)).await }
+        move |mut unit| async move {
+            skills
+                .issue_reminders(&mut unit, &manager, COMPANY, Some(next_week))
+                .await
+        }
     };
     let second_request = {
         let skills = skills.clone();
         let manager = manager.clone();
-        move |mut unit| async move { skills.issue_reminders(&mut unit, &manager, COMPANY, Some(next_week)).await }
+        move |mut unit| async move {
+            skills
+                .issue_reminders(&mut unit, &manager, COMPANY, Some(next_week))
+                .await
+        }
     };
     let (a, b) = bilibi_walkthrough_fixture::race(&pool, first_request, second_request).await?;
     let (a, b) = (must(a)?, must(b)?);
@@ -431,7 +460,9 @@ pub async fn run(url: &str) -> Result<()> {
         )
         .await?
         .get(0);
-    let recipient_account = users.company_account(db, &admin, COMPANY, recipient).await?;
+    let recipient_account = users
+        .company_account(db, &admin, COMPANY, recipient)
+        .await?;
     users
         .unlink(db, &admin, recipient)
         .await
@@ -469,7 +500,8 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             ASSESSMENTS_MANAGE,
@@ -530,7 +562,8 @@ pub async fn run(url: &str) -> Result<()> {
 
     let job = must(skills.enqueue_reminders(db, &manager, COMPANY).await)?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -545,7 +578,8 @@ pub async fn run(url: &str) -> Result<()> {
         ),
     )?;
     let executor = Executor::from_services(
-        &services, &pool,
+        &services,
+        &pool,
         Config {
             poll_interval: Duration::from_millis(20),
             ..Default::default()
@@ -574,7 +608,8 @@ pub async fn run(url: &str) -> Result<()> {
         cancelled,
     )?;
     grants
-        .set_direct(db,
+        .set_direct(
+            db,
             &admin,
             MANAGER,
             REMINDERS_SEND,
@@ -585,7 +620,8 @@ pub async fn run(url: &str) -> Result<()> {
         .await?;
     let job = must(skills.enqueue_reminders(db, &manager, COMPANY).await)?;
     let executor = Executor::from_services(
-        &services, &pool,
+        &services,
+        &pool,
         Config {
             poll_interval: Duration::from_millis(20),
             ..Default::default()
