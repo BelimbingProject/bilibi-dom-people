@@ -991,7 +991,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         &training,
         &users,
         (&admin, &staff),
-        staff_id,
+        (staff_id, &first_document.id),
     )
     .await?;
     relink(db).await?;
@@ -1155,9 +1155,8 @@ async fn session_for(
     .await
 }
 
-// Hold a real artifact reservation at a disposable SQL fault gate. Unlink must
-// wait for Training's company lock; after publication it proceeds and the old
-// scope is refused. No timing-dependent sleep inside the business operation.
+// Pause the reservation until unlink commits. Publication must recheck the
+// account before making any bytes available.
 async fn publication_unlink_race(
     pool: &bilibi_database_pool::Pool,
     db: &mut bilibi_database::Db,
@@ -1165,9 +1164,15 @@ async fn publication_unlink_race(
     training: &Arc<Training>,
     users: &Arc<UserService>,
     scopes: (&Scope, &Scope),
-    employee: i64,
+    passport: (i64, &str),
 ) -> Result<()> {
     let (admin, staff) = scopes;
+    let (employee, existing_document) = passport;
+    let ready_sql = "SELECT count(*) FROM base_artifacts WHERE tenant_id=$1 AND company_id=$2 AND owner_id='people/training' AND kind='passport' AND ready_at IS NOT NULL";
+    let ready_before: i64 = observer
+        .query_one(ready_sql, &[&staff.tenant(), &COMPANY])
+        .await?
+        .get(0);
     let gate = bilibi_walkthrough_fixture::checking().await?;
     gate.query_one("SELECT pg_advisory_lock(679205)", &[])
         .await?;
@@ -1194,43 +1199,40 @@ async fn publication_unlink_race(
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }).await;
-    let users_job = users.clone();
-    let admin_scope = admin.clone();
-    let unlink_pool = pool.clone();
-    let mut unlink = tokio::spawn(async move {
-        let mut unit = unlink_pool.open();
-        users_job.unlink(&mut unit, &admin_scope, STAFF).await
-    });
-    let early_unlink =
-        tokio::time::timeout(std::time::Duration::from_millis(100), &mut unlink).await;
-    let unlink_waited = early_unlink.is_err();
+    let unlinked = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        users.unlink(db, admin, STAFF),
+    )
+    .await;
     gate.query_one("SELECT pg_advisory_unlock(679205)", &[])
         .await?;
     let generated = tokio::time::timeout(std::time::Duration::from_secs(15), generation)
         .await
         .map_err(|_| Error::Internal)?
         .map_err(|_| Error::Internal)?;
-    let unlinked = match early_unlink {
-        Ok(result) => result,
-        Err(_) => tokio::time::timeout(std::time::Duration::from_secs(15), unlink)
-            .await
-            .map_err(|_| Error::Internal)?,
-    }
-    .map_err(|_| Error::Internal)?;
     observer.batch_execute("DROP TRIGGER pt5_pause_passport ON base_artifacts; DROP FUNCTION pt5_pause_passport();").await?;
     proof(
         "publication reached its reservation while holding company authority",
         matches!(waiting, Ok(Ok(()))),
     )?;
     proof(
-        "account unlink waits for passport publication",
-        unlink_waited && unlinked.is_ok(),
+        "account unlink succeeds while reservation is paused",
+        matches!(unlinked, Ok(Ok(_))),
     )?;
-    let artifact = saved(generated)?;
     refused(
-        "published document refuses the now-unlinked old scope",
+        "publication refuses the unlinked account",
+        generated,
+        TrainingError::DocumentForbidden,
+    )?;
+    let ready_after: i64 = observer
+        .query_one(ready_sql, &[&staff.tenant(), &COMPANY])
+        .await?
+        .get(0);
+    proof("no new passport became ready", ready_after == ready_before)?;
+    refused(
+        "existing passport refuses the now-unlinked old scope",
         training
-            .read_passport(db, staff, COMPANY, &artifact.id)
+            .read_passport(db, staff, COMPANY, existing_document)
             .await,
         TrainingError::Unauthorized,
     )?;
