@@ -263,8 +263,10 @@ impl Payroll {
         company: i64,
         artifact_id: &str,
     ) -> Result<artifacts::Document> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**c, scope, company, VIEW).await?;
+        {
+            let c = db.get().await.map_err(Error::from)?;
+            self.authorize(&**c, scope, company, VIEW).await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -272,7 +274,7 @@ impl Payroll {
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
                 &DocumentOwner {},
             )
-            .read(c, artifact_id)
+            .read(db, artifact_id)
             .await?)
     }
     pub async fn purge(
@@ -281,8 +283,10 @@ impl Payroll {
         scope: &Scope,
         company: i64,
     ) -> Result<artifacts::Recovery> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**c, scope, company, MANAGE).await?;
+        {
+            let c = db.get().await.map_err(Error::from)?;
+            self.authorize(&**c, scope, company, MANAGE).await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -290,7 +294,7 @@ impl Payroll {
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
                 &DocumentOwner {},
             )
-            .purge_expired(c)
+            .purge_expired(db)
             .await?)
     }
     pub async fn purge_holds(
@@ -318,8 +322,10 @@ impl Payroll {
         company: i64,
         artifact_id: &str,
     ) -> Result<()> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**c, scope, company, MANAGE).await?;
+        {
+            let c = db.get().await.map_err(Error::from)?;
+            self.authorize(&**c, scope, company, MANAGE).await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -327,7 +333,7 @@ impl Payroll {
                 OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?,
                 &DocumentOwner {},
             )
-            .retry_purge(c, artifact_id)
+            .retry_purge(db, artifact_id)
             .await?)
     }
 }
