@@ -266,10 +266,12 @@ impl Training {
         fact_id: i64,
         bytes: &[u8],
     ) -> Result<Evidence> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**client, scope, company_id, EVIDENCE_MANAGE)
-            .await?;
-        require_fact(&**client, scope, company_id, fact_id).await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            self.authorize(&**client, scope, company_id, EVIDENCE_MANAGE)
+                .await?;
+            require_fact(&**client, scope, company_id, fact_id).await?;
+        }
         if !bytes.starts_with(b"%PDF-") {
             return Err(TrainingError::InvalidPdf);
         }
@@ -278,7 +280,7 @@ impl Training {
             .artifacts
             .for_owner(scope, company, &self.document_owner())
             .put(
-                client,
+                db,
                 Reference {
                     subject: fact_id.to_string(),
                     kind: "evidence".into(),
@@ -287,6 +289,7 @@ impl Training {
                 "application/pdf",
             )
             .await?;
+        let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
             .begin(client, scope.mutation_context("people.training.attach"))
@@ -332,9 +335,11 @@ impl Training {
         company_id: i64,
         artifact_id: &str,
     ) -> Result<artifacts::Document> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**client, scope, company_id, RECORDS_VIEW)
-            .await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            self.authorize(&**client, scope, company_id, RECORDS_VIEW)
+                .await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -342,7 +347,7 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .read(client, artifact_id)
+            .read(db, artifact_id)
             .await?)
     }
     pub async fn purge(
@@ -351,9 +356,11 @@ impl Training {
         scope: &Scope,
         company_id: i64,
     ) -> Result<artifacts::Recovery> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
-            .await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
+                .await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -361,7 +368,7 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .purge_expired(client)
+            .purge_expired(db)
             .await?)
     }
     pub async fn purge_holds(
@@ -390,9 +397,11 @@ impl Training {
         company_id: i64,
         artifact_id: &str,
     ) -> Result<()> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
-            .await?;
+        {
+            let client = db.get().await.map_err(Error::from)?;
+            self.authorize(&**client, scope, company_id, RETENTION_MANAGE)
+                .await?;
+        }
         Ok(self
             .artifacts
             .for_owner(
@@ -400,7 +409,7 @@ impl Training {
                 OrganisationId::new(company_id)?,
                 &self.document_owner(),
             )
-            .retry_purge(client, artifact_id)
+            .retry_purge(db, artifact_id)
             .await?)
     }
 }

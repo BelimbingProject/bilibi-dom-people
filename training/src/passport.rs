@@ -243,19 +243,22 @@ impl Training {
         company: i64,
         artifact: &str,
     ) -> Result<bilibi_artifacts::Document> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let capability = self
-            .passport_read_capability(&**client, scope, company)
-            .await;
-        let guard = self
-            .passport_document_guard(client, scope, company, Some(capability))
-            .await?;
-        guard.rollback().await?;
+        let capability = {
+            let client = db.get_mut().await.map_err(Error::from)?;
+            let capability = self
+                .passport_read_capability(&**client, scope, company)
+                .await;
+            let guard = self
+                .passport_document_guard(client, scope, company, Some(capability))
+                .await?;
+            guard.rollback().await?;
+            capability
+        };
         let owner = self.passport_document_owner(Some(capability));
         let document = self
             .artifacts
             .for_owner(scope, OrganisationId::new(company)?, &owner)
-            .read(client, artifact)
+            .read(db, artifact)
             .await?;
         if document.metadata.reference.kind != "passport" {
             return Err(TrainingError::NotFound);
@@ -271,24 +274,28 @@ impl Training {
         company: i64,
         artifact: &str,
     ) -> Result<bilibi_artifacts::Document> {
-        let client = db.get_mut().await.map_err(Error::from)?;
-        let capability = if authorization::allowed(&**client, scope, company, RECORDS_VIEW).await {
-            None
-        } else {
-            Some(
-                self.passport_read_capability(&**client, scope, company)
-                    .await,
-            )
+        let capability = {
+            let client = db.get_mut().await.map_err(Error::from)?;
+            let capability =
+                if authorization::allowed(&**client, scope, company, RECORDS_VIEW).await {
+                    None
+                } else {
+                    Some(
+                        self.passport_read_capability(&**client, scope, company)
+                            .await,
+                    )
+                };
+            let guard = self
+                .passport_document_guard(client, scope, company, capability)
+                .await?;
+            guard.rollback().await?;
+            capability
         };
-        let guard = self
-            .passport_document_guard(client, scope, company, capability)
-            .await?;
-        guard.rollback().await?;
         let owner = self.passport_document_owner(capability);
         let document = self
             .artifacts
             .for_owner(scope, OrganisationId::new(company)?, &owner)
-            .read(client, artifact)
+            .read(db, artifact)
             .await?;
         if document.metadata.reference.kind != "evidence" {
             return Err(TrainingError::NotFound);
