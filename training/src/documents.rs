@@ -41,11 +41,13 @@ impl Owner for DocumentOwner {
     fn owner_id(&self) -> &'static str {
         "people/training"
     }
-    fn lock_access<'a>(
+    fn lock_for<'a>(
         &'a self,
         tx: &'a bilibi_database::MutationTransaction<'_>,
         scope: &'a Scope,
         company: OrganisationId,
+        _operation: Operation,
+        _references: &'a [Reference],
     ) -> ProofFuture<'a, ()> {
         Box::pin(async move {
             let Some(lock) = &self.passport_lock else {
