@@ -180,6 +180,9 @@ impl Payroll {
         }
         if tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND created_by_actor_id=$4)",&[&scope.tenant(),&company,&run_id,&actor]).await?.get::<_,bool>(0) {return Err(PayrollError::NotDecidable);}
         let payload = if outcome == "approved" {
+            self.step_up
+                .require(scope, STEP_UP_APPROVE, &format!("run:{run_id}"))
+                .await?;
             Some(approved_payload(company, &run, &calculation)?)
         } else {
             None

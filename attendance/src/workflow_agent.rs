@@ -10,7 +10,7 @@ use bilibi_agent_api::{
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_people_workforce::{authorization, FieldError};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -144,24 +144,17 @@ struct DecideBody {
 }
 
 fn roster_value(input: &PlanInput) -> bilibi_agent_api::Result<RosterValue> {
-    match input.kind.as_str() {
-        "none" => Ok(RosterValue::None),
-        "rest" => Ok(RosterValue::Rest),
-        "shift" => input
-            .shift_template_id
-            .filter(|id| *id > 0)
-            .map(RosterValue::Shift)
-            .ok_or_else(|| {
-                refusal(AttendanceError::Invalid(vec![FieldError::new(
-                    "shift_template_id",
-                    "is invalid",
-                )]))
-            }),
-        _ => Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
-            "kind",
-            "is invalid",
-        )]))),
-    }
+    let field = match (input.kind.as_str(), input.shift_template_id) {
+        ("none", None) => return Ok(RosterValue::None),
+        ("rest", None) => return Ok(RosterValue::Rest),
+        ("shift", Some(id)) if id > 0 => return Ok(RosterValue::Shift(id)),
+        ("none" | "rest" | "shift", _) => "shift_template_id",
+        _ => "kind",
+    };
+    Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+        field,
+        "is invalid",
+    )])))
 }
 
 fn span(from: Date, to: Date) -> bilibi_agent_api::Result<()> {
@@ -365,7 +358,7 @@ fn object(required: &[&str], properties: Value) -> Value {
 }
 
 macro_rules! workflow_op {
-    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident) => {
+    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident, $channels:expr) => {
         Operation {
             key: $key,
             title: $title,
@@ -378,7 +371,7 @@ macro_rules! workflow_op {
                 action: $action,
                 capability: $capability,
             }),
-            channels: Channels::Every,
+            channels: $channels,
             step_up: &[],
         }
     };
@@ -392,7 +385,7 @@ fn plan_schema() -> Value {
             "employee_id": {"type": "integer", "minimum": 1},
             "on_date": {"type": "string", "format": "date"},
             "kind": {"type": "string", "enum": ["none", "rest", "shift"]},
-            "shift_template_id": {"type": "integer", "minimum": 1}
+            "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift. Omit for rest or none."}
         }),
     )
 }
@@ -460,12 +453,15 @@ fn decide_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/attendance.workflow_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
-            workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema),
-            workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema),
-            workflow_op!("people.attendance.self.clock", "Record a self clock event", "clock", SELF_VIEW, clock_schema),
-            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema),
-            workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema),
-            workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema),
+            workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
+            workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
+            workflow_op!("people.attendance.self.clock", "Record a self clock event", "clock", SELF_VIEW, clock_schema, Channels::Only {
+                channels: &[Channel::Web, Channel::Api, Channel::Mcp],
+                reason: "Self clocking requires an interactive request.",
+            }),
+            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema, Channels::Every),
+            workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema, Channels::Every),
+            workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema, Channels::Every),
         ],
         guides: &[],
     })

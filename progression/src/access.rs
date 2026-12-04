@@ -26,15 +26,23 @@ impl Progression {
             .require_current()?;
         Ok(())
     }
+    pub(crate) async fn authorize_policy_write(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<()> {
+        authorization::authorize(client, scope, company, crate::POLICY_VIEW).await?;
+        self.authorize(client, scope, company, crate::POLICY_MANAGE).await
+    }
     pub(crate) async fn begin<'a>(
         &self,
         client: &'a mut Client,
         scope: &Scope,
         company: i64,
-        capability: &str,
         action: &str,
     ) -> Result<bilibi_database::MutationTransaction<'a>> {
-        self.authorize(&*client, scope, company, capability).await?;
+        self.authorize_policy_write(&*client, scope, company).await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
@@ -45,7 +53,7 @@ impl Progression {
                 scope.mutation_context(format!("people.progression.{action}")),
             )
             .await?;
-        self.guard(&mut tx, scope, company, capability).await?;
+        self.guard(&mut tx, scope, company).await?;
         Ok(tx)
     }
     /// The company lock and a fresh capability check on the caller's transaction.
@@ -54,13 +62,12 @@ impl Progression {
         tx: &mut bilibi_database::MutationTransaction<'_>,
         scope: &Scope,
         company: i64,
-        capability: &str,
     ) -> Result<()> {
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        self.authorize(tx.sql(), scope, company, capability).await?;
+        self.authorize_policy_write(tx.sql(), scope, company).await?;
         Ok(())
     }
 }

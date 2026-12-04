@@ -77,11 +77,6 @@ struct EntryInput {
     kind: String,
     code: String,
     label: String,
-    #[serde(default = "yes")]
-    active: bool,
-}
-fn yes() -> bool {
-    true
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +131,7 @@ impl WriteHandler for Write {
                 Action::Entry => {
                     let input: EntryInput =
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
-                    json!({"kind": input.kind, "code": input.code, "label": input.label, "active": input.active})
+                    json!({"kind": input.kind, "code": input.code, "label": input.label})
                 }
                 Action::Alias => {
                     let input: AliasInput =
@@ -165,8 +160,7 @@ impl WriteHandler for Write {
                 Action::Entry => {
                     let input: EntryInput =
                         serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
-                    let mut new = NewEntry::new(input.kind, input.code, input.label);
-                    new.active = input.active;
+                    let new = NewEntry::new(input.kind, input.code, input.label);
                     let entry = references
                         .create_entry_in(tx, scope, input.company_id, &new)
                         .await
@@ -204,7 +198,7 @@ impl WriteHandler for Write {
 }
 
 fn entry_schema() -> Value {
-    json!({"type":"object","required":["company_id","kind","code","label"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","maxLength":80},"code":{"type":"string","maxLength":100},"label":{"type":"string","maxLength":200},"active":{"type":"boolean"}}})
+    json!({"type":"object","required":["company_id","kind","code","label"],"properties":{"company_id":{"type":"integer","minimum":1},"kind":{"type":"string","maxLength":80},"code":{"type":"string","maxLength":100},"label":{"type":"string","maxLength":200}}})
 }
 fn alias_schema() -> Value {
     json!({"type":"object","required":["company_id","entry_id","label"],"properties":{"company_id":{"type":"integer","minimum":1},"entry_id":{"type":"integer","minimum":1},"label":{"type":"string","maxLength":200}}})

@@ -28,6 +28,18 @@ impl Performance {
             .require_current()?;
         Ok(())
     }
+    pub(crate) async fn authorize_write(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        capability: &str,
+    ) -> Result<()> {
+        if capability != crate::SELF_VIEW {
+            authorization::authorize(client, scope, company, crate::VIEW).await?;
+        }
+        self.authorize(client, scope, company, capability).await
+    }
     pub(crate) async fn begin<'a>(
         &self,
         client: &'a mut Client,
@@ -36,7 +48,7 @@ impl Performance {
         capability: &str,
         action: &str,
     ) -> Result<bilibi_database::MutationTransaction<'a>> {
-        self.authorize(&*client, scope, company, capability).await?;
+        self.authorize_write(&*client, scope, company, capability).await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
@@ -62,7 +74,7 @@ impl Performance {
             return Err(E::ImpersonationRefused);
         }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        self.authorize(tx.sql(), scope, company, capability).await?;
+        self.authorize_write(tx.sql(), scope, company, capability).await?;
         Ok(())
     }
     /// A proposal/evidence author acts as their current linked employee;

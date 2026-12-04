@@ -6,6 +6,15 @@ use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use serde_json::{json, Value};
 use std::sync::Arc;
+bilibi_step_up::declare!(
+    "people/payroll",
+    bilibi_step_up::Operation::new(crate::STEP_UP_LOCK, "Lock a payroll run")
+);
+bilibi_step_up::declare!(
+    "people/payroll",
+    bilibi_step_up::Operation::new(crate::STEP_UP_APPROVE, "Approve a payroll run")
+);
+
 pub const VIEW: &str = "people.payroll.view";
 pub const MANAGE: &str = "people.payroll.manage";
 pub const APPROVE: &str = "people.payroll.approve";
@@ -24,12 +33,13 @@ macro_rules! provenance {
 }
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/tenancy", "core/company", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
     migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
             mutations: s.get::<MutationBoundary>("base/database.mutations")?,
             settings: s.get("base/settings.store")?,
+            step_up: s.get(bilibi_step_up::SERVICE)?,
             workforce: s.get(bilibi_people_workforce::SERVICE)?,
             leave: s.get(bilibi_people_leave::SERVICE)?,
             claims: s.get(bilibi_people_claims::SERVICE)?,

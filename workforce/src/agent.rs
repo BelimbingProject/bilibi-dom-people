@@ -311,6 +311,11 @@ impl WriteHandler for CreateEmployment {
             crate::authorization::authorize(connection, scope, body.company_id, EMPLOYMENT_MANAGE)
                 .await
                 .map_err(refusal)?;
+            crate::authorization::authorize_workspace_employment(
+                connection, scope, body.company_id, false, false,
+            )
+                .await
+                .map_err(refusal)?;
             Ok(json!({"company_id": body.company_id}).into())
         })
     }
@@ -324,7 +329,7 @@ impl WriteHandler for CreateEmployment {
             let body = parse::<CreateBody>(value)?;
             let new = body.employment().map_err(refusal)?;
             let row = facade()?
-                .create_employment_in(tx, scope, body.company_id, &new)
+                .create_employment_in(tx, scope, body.company_id, &new, true)
                 .await
                 .map_err(refusal)?;
             Ok(visible(tx, scope, body.company_id, &row).await.into())
@@ -355,6 +360,11 @@ impl WriteHandler for UpdateEmployment {
             crate::authorization::authorize(connection, scope, body.company_id, EMPLOYMENT_MANAGE)
                 .await
                 .map_err(refusal)?;
+            crate::authorization::authorize_workspace_employment(
+                connection, scope, body.company_id, true, body.field == "department_id",
+            )
+                .await
+                .map_err(refusal)?;
             Ok(json!({"company_id": body.company_id}).into())
         })
     }
@@ -369,7 +379,9 @@ impl WriteHandler for UpdateEmployment {
             let change = crate::employments::field_change(&body.field, &body.value, body.version)
                 .map_err(refusal)?;
             let row = facade()?
-                .update_employment_in(tx, scope, body.company_id, body.employee_id, &change)
+                .update_employment_in(
+                    tx, scope, body.company_id, body.employee_id, &change, true,
+                )
                 .await
                 .map_err(refusal)?;
             Ok(visible(tx, scope, body.company_id, &row).await.into())

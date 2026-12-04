@@ -159,9 +159,8 @@ async fn company_only(
     capability: &str,
 ) -> bilibi_agent_api::Result<Value> {
     let connection = client.sql_client().await?;
-    bilibi_people_workforce::authorization::authorize(connection, scope, company, capability)
+    crate::authorize_write(connection, scope, company, capability)
         .await
-        .map_err(WorkspaceError::from)
         .map_err(refusal)?;
     Ok(json!({"company_id": company}))
 }

@@ -883,6 +883,15 @@ async fn lock_company(
         })?;
     // A grant can be revoked while this transaction waits for the company.
     // Every write rechecks with its own transaction after acquiring the lock.
+    authorize_write(client, scope, company_id).await
+}
+
+async fn authorize_write(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+) -> Result<()> {
+    authorization::authorize(client, scope, company_id, VIEW).await?;
     authorization::authorize(client, scope, company_id, MANAGE).await?;
     Ok(())
 }

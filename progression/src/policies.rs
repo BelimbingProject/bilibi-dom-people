@@ -49,7 +49,7 @@ impl Progression {
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(client, scope, company, POLICY_MANAGE, "draft")
+            .begin(client, scope, company, "draft")
             .await?;
         let row = self.draft_in(&mut tx, scope, company, input).await?;
         tx.commit().await?;
@@ -62,7 +62,7 @@ impl Progression {
         company: i64,
         input: &DraftInput,
     ) -> Result<Policy> {
-        self.guard(tx, scope, company, POLICY_MANAGE).await?;
+        self.guard(tx, scope, company).await?;
         let mut write = crate::access::write(tx, scope, company);
         validate::draft(input)?;
         let competence = if let Some(pin) = &input.profile {
@@ -118,7 +118,7 @@ impl Progression {
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(client, scope, company, POLICY_MANAGE, "publish")
+            .begin(client, scope, company, "publish")
             .await?;
         let row = self.publish_in(&mut tx, scope, company, id).await?;
         tx.commit().await?;
@@ -131,7 +131,7 @@ impl Progression {
         company: i64,
         id: i64,
     ) -> Result<Policy> {
-        self.guard(tx, scope, company, POLICY_MANAGE).await?;
+        self.guard(tx, scope, company).await?;
         let mut write = crate::access::write(tx, scope, company);
         let row = store::rows(
             write.tx.sql(),

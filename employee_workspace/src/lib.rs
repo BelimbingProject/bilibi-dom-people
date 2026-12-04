@@ -4,7 +4,7 @@ mod contributions;
 
 pub const MODULE: &str = "people/employee_workspace";
 pub const SERVICE: &str = "people/employee_workspace.employee_workspace";
-pub const VIEW: &str = "people.employees.view";
+pub use bilibi_people_workforce::EMPLOYEE_WORKSPACE_VIEW as VIEW;
 pub const MANAGE: &str = "people.employees.manage";
 pub const REVIEW: &str = "people.employees.review";
 pub const CAPABILITIES: [&str; 3] = [VIEW, MANAGE, REVIEW];
@@ -101,6 +101,19 @@ pub struct EmployeeWorkspace {
     mutations: Arc<MutationBoundary>,
     workforce: Arc<Workforce>,
 }
+async fn authorize_write(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    capability: &str,
+) -> Result<()> {
+    authorization::authorize(client, scope, company_id, VIEW).await?;
+    if capability != VIEW {
+        authorization::authorize(client, scope, company_id, capability).await?;
+    }
+    Ok(())
+}
+
 impl EmployeeWorkspace {
     pub(crate) fn new(mutations: Arc<MutationBoundary>, workforce: Arc<Workforce>) -> Self {
         Self {
@@ -245,11 +258,11 @@ impl EmployeeWorkspace {
         field: &str,
         value: &str,
     ) -> Result<WorkProfile> {
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         self.workforce
             .lock_employee(tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let current = store::profile_record(tx.sql(), scope, company_id, employee_id).await?;
         if current.version != version {
             return Err(WorkspaceError::Stale);
@@ -311,11 +324,11 @@ impl EmployeeWorkspace {
         field: &str,
         value: &str,
     ) -> Result<Access> {
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         self.workforce
             .lock_employee(tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let current = store::access_record(tx.sql(), scope, company_id, employee_id).await?;
         if current.version != version {
             return Err(WorkspaceError::Stale);
@@ -352,12 +365,12 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.put_work_profile"),
             )
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let profile = store::validate_profile(profile)?;
         self.workforce
             .lock_employee(&tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let result = store::put_profile(&mut tx, scope, company_id, employee_id, profile).await?;
         tx.commit().await?;
         Ok(result)
@@ -378,12 +391,12 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.put_access"),
             )
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let access = store::validate_access(access)?;
         self.workforce
             .lock_employee(&tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let result = store::put_access(&mut tx, scope, company_id, employee_id, access).await?;
         tx.commit().await?;
         Ok(result)
@@ -419,12 +432,12 @@ impl EmployeeWorkspace {
         employee_id: i64,
         request: &NewChangeRequest,
     ) -> Result<ChangeRequest> {
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         let request = store::validate_request(request)?;
         self.workforce
             .lock_employee(tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
+        authorize_write(tx.sql(), scope, company_id, MANAGE).await?;
         store::insert_request(tx, scope, company_id, employee_id, request).await
     }
     /// Reviews a pending request once, recording the reviewer from the scope.
@@ -467,11 +480,11 @@ impl EmployeeWorkspace {
         if request_id <= 0 || !["approved", "rejected"].contains(&status) {
             return Err(WorkspaceError::InvalidReview);
         }
-        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
+        authorize_write(tx.sql(), scope, company_id, REVIEW).await?;
         self.workforce
             .lock_employee(tx, scope, company_id, employee_id)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
+        authorize_write(tx.sql(), scope, company_id, REVIEW).await?;
         store::review_request(tx, scope, company_id, employee_id, request_id, status).await
     }
     pub async fn saved_views(

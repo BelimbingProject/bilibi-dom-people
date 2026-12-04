@@ -29,6 +29,9 @@ pub use error::PayrollError;
 pub use models::*;
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
+const STEP_UP_LOCK: &str = "people.payroll.run.lock";
+const STEP_UP_APPROVE: &str = "people.payroll.run.decide";
+
 pub const MODULE: &str = "people/payroll";
 pub const SERVICE: &str = "people/payroll.payroll";
 pub type Result<T> = std::result::Result<T, PayrollError>;
@@ -40,6 +43,7 @@ pub(crate) enum Applied<T> {
 pub struct Payroll {
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
+    step_up: Arc<bilibi_step_up::StepUp>,
     workforce: Arc<Workforce>,
     leave: Arc<bilibi_people_leave::Leave>,
     claims: Arc<bilibi_people_claims::Claims>,

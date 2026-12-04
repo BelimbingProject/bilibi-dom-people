@@ -250,22 +250,7 @@ impl Rosters {
                         r.employees.iter().any(|e| e.id == employee)
                             && r.dates.contains(&day.to_string())
                     });
-                    let unchanged = self.roster.as_ref().is_some_and(|roster| {
-                        let entry = roster
-                            .entries
-                            .iter()
-                            .find(|e| e.employee_id == employee && e.on_date == day.to_string());
-                        match (value, entry) {
-                            (RosterValue::None, None) => true,
-                            (RosterValue::None, Some(entry)) => entry.kind == "none",
-                            (RosterValue::Rest, Some(entry)) => entry.kind == "rest",
-                            (RosterValue::Shift(id), Some(entry)) => {
-                                entry.kind == "shift" && entry.shift_template_id == Some(id)
-                            }
-                            _ => false,
-                        }
-                    });
-                    if visible && !unchanged {
+                    if visible {
                         let mut input = json!({
                             "company_id": company,
                             "employee_id": employee,

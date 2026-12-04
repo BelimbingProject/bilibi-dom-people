@@ -1,7 +1,7 @@
 //! Reviewed agent operations for Bilimbi Organisation's three facade-only
 //! position writes. They call Organisation again for every commit.
 use crate::{
-    authorization, positions, NewAssignment, NewPosition, NewVersion, Organisation,
+    positions, NewAssignment, NewPosition, NewVersion, Organisation,
     OrganisationError, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
@@ -123,9 +123,8 @@ async fn review_create(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    authorization::authorize(connection, scope, input.company_id, MANAGE)
+    crate::authorize_write(connection, scope, input.company_id)
         .await
-        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -158,9 +157,8 @@ async fn review_parent(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    authorization::authorize(connection, scope, input.company_id, MANAGE)
+    crate::authorize_write(connection, scope, input.company_id)
         .await
-        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -192,9 +190,8 @@ async fn review_version(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    authorization::authorize(connection, scope, input.company_id, MANAGE)
+    crate::authorize_write(connection, scope, input.company_id)
         .await
-        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -478,7 +475,7 @@ async fn review_manage(
     scope: &Scope,
     company_id: i64,
 ) -> bilibi_agent_api::Result<()> {
-    authorization::authorize(client.sql_client().await?, scope, company_id, MANAGE)
+    crate::authorize_write(client.sql_client().await?, scope, company_id)
         .await
         .map_err(OrganisationError::from)
         .map_err(refusal)?;

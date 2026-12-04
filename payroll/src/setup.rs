@@ -497,6 +497,9 @@ impl Payroll {
         run: i64,
     ) -> Result<Run> {
         self.guard(tx, scope, company, MANAGE).await?;
+        self.step_up
+            .require(scope, crate::STEP_UP_LOCK, &format!("run:{run}"))
+            .await?;
         store::lock_run(tx, scope, company, run).await
     }
 }

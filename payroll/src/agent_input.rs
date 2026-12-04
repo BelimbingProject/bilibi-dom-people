@@ -102,7 +102,6 @@ pub(crate) struct MappedInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
     pub(crate) employee_id: i64,
-    pub(crate) item_id: i64,
     pub(crate) source_kind: String,
     pub(crate) mapping_source: String,
     pub(crate) source_key: String,
@@ -117,7 +116,6 @@ pub(crate) struct AllowanceInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
     pub(crate) employee_id: i64,
-    pub(crate) item_id: i64,
     pub(crate) mapping_source: String,
     pub(crate) source_key: String,
     pub(crate) evidence: String,
@@ -217,11 +215,10 @@ pub(crate) fn intake_schema() -> Value {
     }})
 }
 pub(crate) fn mapped_schema() -> Value {
-    json!({"type":"object","required":["company_id","run_id","employee_id","item_id","source_kind","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
+    json!({"type":"object","required":["company_id","run_id","employee_id","source_kind","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "run_id":{"type":"integer","minimum":1},
         "employee_id":{"type":"integer","minimum":1},
-        "item_id":{"type":"integer","minimum":0},
         "source_kind":{"type":"string","maxLength":20},
         "mapping_source":{"type":"string","maxLength":100},
         "source_key":{"type":"string","maxLength":120},
@@ -232,11 +229,10 @@ pub(crate) fn mapped_schema() -> Value {
     }})
 }
 pub(crate) fn allowance_intake_schema() -> Value {
-    json!({"type":"object","required":["company_id","run_id","employee_id","item_id","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
+    json!({"type":"object","required":["company_id","run_id","employee_id","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "run_id":{"type":"integer","minimum":1},
         "employee_id":{"type":"integer","minimum":1},
-        "item_id":{"type":"integer","minimum":0},
         "mapping_source":{"type":"string","maxLength":40},
         "source_key":{"type":"string","maxLength":120},
         "evidence":{"type":"string","maxLength":500},

@@ -199,7 +199,7 @@ impl MyAttendance {
             days,
             shifts,
             requests,
-            can_clock: scope.impersonator().is_none() && scope.agent().is_none(),
+            can_clock: scope.impersonator().is_none(),
         })
     }
     async fn load(

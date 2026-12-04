@@ -930,17 +930,6 @@ impl Detail {
             self.error(WRITE_REFUSAL);
             return;
         }
-        if key == "employment_type" && !self.types.iter().any(|choice| choice.value == value) {
-            self.commits.put(
-                key,
-                CommitStatus::refusal(
-                    "Employment type",
-                    value,
-                    &["is not an active company choice"],
-                ),
-            );
-            return;
-        }
         let Some(company) = self.company else {
             return;
         };

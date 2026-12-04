@@ -222,17 +222,6 @@ impl Attendance {
             RosterValue::Rest => ("rest", None),
             RosterValue::None => ("none", None),
         };
-        if let Some(id) = template {
-            if tx
-                .sql()
-                .query_opt(ACTIVE_SHIFT, &[&scope.tenant(), &company_id, &id])
-                .await
-                .map_err(Error::from)?
-                .is_none()
-            {
-                return Err(Refusal::ShiftUnavailable);
-            }
-        }
         let old: Option<Value> = tx
             .sql()
             .query_opt(
@@ -249,6 +238,22 @@ impl Attendance {
             .map(|r| r.get(0));
         if old.is_none() && kind == "none" {
             return Ok(Applied::Unchanged(None));
+        }
+        if let Some(existing) = old.as_ref().filter(|entry| {
+            entry["kind"] == kind && entry["shift_template_id"].as_i64() == template
+        }) {
+            return Ok(Applied::Unchanged(Some(decode(existing.clone())?)));
+        }
+        if let Some(id) = template {
+            if tx
+                .sql()
+                .query_opt(ACTIVE_SHIFT, &[&scope.tenant(), &company_id, &id])
+                .await
+                .map_err(Error::from)?
+                .is_none()
+            {
+                return Err(Refusal::ShiftUnavailable);
+            }
         }
         let delete = kind == "none" && old.as_ref().is_some_and(|v| v["published_kind"].is_null());
         let tenant = scope.tenant();

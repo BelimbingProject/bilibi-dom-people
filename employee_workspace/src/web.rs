@@ -498,7 +498,6 @@ impl Employees {
         credential: &str,
         payload: &Value,
     ) -> Result<()> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
         if !self.add || !self.can_add {
             self.error("You cannot add an employment for this company.");
             return Ok(());
@@ -524,29 +523,6 @@ impl Employees {
             self.error("Choose a person and their affiliation with this company.");
             return Ok(());
         };
-        // Re-read the company's choices for this write; the form cannot
-        // submit a type that was never offered or has since been retired.
-        let types = match self
-            .core
-            .workforce
-            .employment_types(&**client, scope, company)
-            .await
-        {
-            Ok(types) => types,
-            Err(e) => {
-                self.refused(e.into(), "Employment types are unavailable.")?;
-                return Ok(());
-            }
-        };
-        if !types
-            .iter()
-            .any(|t| t.code == self.value("employment_type"))
-        {
-            self.errors
-                .push(FieldError::new("employment_type", "is invalid"));
-            self.error("Please check the employment details.");
-            return Ok(());
-        }
         let mut new = NewEmployment::new(
             person,
             affiliation,
@@ -612,6 +588,7 @@ impl Employees {
                 self.person = None;
                 self.success("Employment created successfully.");
             }
+            Err(WorkforceError::Unavailable) => self.error("Employment types are unavailable."),
             Err(WorkforceError::DuplicateAffiliation) => {
                 self.errors.push(FieldError::new(
                     "affiliation_id",

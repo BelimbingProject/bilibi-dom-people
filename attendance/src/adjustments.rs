@@ -6,7 +6,7 @@ use crate::{
     ADJUSTMENTS_APPROVE, SELF_VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use jiff::{civil::DateTime, Timestamp};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -129,7 +129,7 @@ impl Attendance {
         if !matches!(event_type, EventType::In | EventType::Out) {
             return Err(Refusal::InvalidEvent);
         }
-        if scope.impersonator().is_some() || scope.agent().is_some() {
+        if scope.impersonator().is_some() || scope.channel() == Channel::Job {
             return Err(Refusal::SelfClockUnavailable);
         }
         let c = db.get_mut().await.map_err(Error::from)?;
@@ -158,7 +158,7 @@ impl Attendance {
         if !matches!(event_type, EventType::In | EventType::Out) {
             return Err(Refusal::InvalidEvent);
         }
-        if scope.impersonator().is_some() || scope.agent().is_some() {
+        if scope.impersonator().is_some() || scope.channel() == Channel::Job {
             return Err(Refusal::SelfClockUnavailable);
         }
         let me = self
@@ -178,8 +178,8 @@ impl Attendance {
             event_type,
             source: "web".into(),
             occurred_at: Timestamp::now(),
-            latitude,
-            longitude,
+            latitude: latitude.filter(|_| rules.location_required),
+            longitude: longitude.filter(|_| rules.location_required),
         };
         let event = clock::normalize(&input, &rules.timezone)?;
         let location = locations::place(

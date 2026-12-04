@@ -81,6 +81,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 
+pub const EMPLOYEE_WORKSPACE_VIEW: &str = "people.employees.view";
+
 /// The module ID, Bilimbi's, kept because IDs are persisted data.
 pub const MODULE: &str = "people/workforce";
 /// The registry service ID of the [`Workforce`] facade.
@@ -797,7 +799,7 @@ impl Workforce {
             )
             .await?;
         let employment = self
-            .create_employment_in(&mut tx, scope, company_id, new)
+            .create_employment_in(&mut tx, scope, company_id, new, false)
             .await?;
         tx.commit().await?;
         Ok(employment)
@@ -811,6 +813,7 @@ impl Workforce {
         scope: &Scope,
         company_id: i64,
         new: &NewEmployment,
+        workspace: bool,
     ) -> Result<Employment> {
         let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
         // Classify an archived company before the proof locks anything: the
@@ -843,6 +846,11 @@ impl Workforce {
         // the explicit company lock every People write holds.
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
+        if workspace {
+            authorization::authorize_workspace_employment(tx.sql(), scope, company_id, false, false).await?;
+            self.check_employment_type(tx, scope, company_id, &valid.employment_type)
+                .await?;
+        }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)
             .await?;
@@ -897,7 +905,7 @@ impl Workforce {
             )
             .await?;
         let employment = self
-            .update_employment_in(&mut tx, scope, company_id, employee_id, change)
+            .update_employment_in(&mut tx, scope, company_id, employee_id, change, false)
             .await?;
         tx.commit().await?;
         Ok(employment)
@@ -912,12 +920,19 @@ impl Workforce {
         company_id: i64,
         employee_id: i64,
         change: &EmploymentChange,
+        workspace: bool,
     ) -> Result<Employment> {
         if employee_id <= 0 {
             return Err(WorkforceError::NotFound);
         }
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
+        if workspace {
+            authorization::authorize_workspace_employment(
+                tx.sql(), scope, company_id, true, change.department_id.is_some(),
+            )
+            .await?;
+        }
         let tenant = scope.tenant();
         let current = employments::lock(tx.sql(), tenant, company_id, employee_id)
             .await?
@@ -927,6 +942,10 @@ impl Workforce {
         }
         let valid =
             employments::validate_change(&current, change).map_err(WorkforceError::Invalid)?;
+        if workspace && change.employment_type.is_some() {
+            self.check_employment_type(tx, scope, company_id, &valid.employment_type)
+                .await?;
+        }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)
             .await?;

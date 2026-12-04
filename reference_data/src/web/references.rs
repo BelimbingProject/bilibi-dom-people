@@ -303,7 +303,6 @@ impl References {
                             "kind": value("kind"),
                             "code": value("code"),
                             "label": value("label"),
-                            "active": true,
                         }),
                     )
                     .await;

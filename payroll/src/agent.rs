@@ -4,7 +4,7 @@ use crate::agent_input::*;
 use crate::{
     Applied, NewAttendanceAllowanceMapping, NewClassification, NewContribution, NewItem,
     NewMapping, NewPeriod, Payroll, PayrollError, APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE,
-    MODULE,
+    MODULE, VIEW,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
@@ -227,9 +227,23 @@ fn contribution(
     })
 }
 
-fn saved(applied: Applied<impl serde::Serialize>) -> Value {
+fn saved<T>(applied: Applied<T>) -> T {
     match applied {
-        Applied::Wrote(row) | Applied::Unchanged(row) => json!(row),
+        Applied::Wrote(row) | Applied::Unchanged(row) => row,
+    }
+}
+
+async fn visible(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    row: impl serde::Serialize,
+    receipt: Value,
+) -> Result<Value, bilibi_agent_api::Error> {
+    if facade()?.authorize(tx.sql(), scope, company, VIEW).await.is_ok() {
+        Ok(json!(row))
+    } else {
+        Ok(receipt)
     }
 }
 
@@ -354,7 +368,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "item" => {
                     let input = parse::<ItemInput>(value)?;
@@ -375,7 +392,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "period" => {
                     let input = parse::<PeriodInput>(value)?;
@@ -393,7 +413,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "mapping" => {
                     let input = parse::<MappingInput>(value)?;
@@ -412,7 +435,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "attendance" => {
                     let input = parse::<AttendanceInput>(value)?;
@@ -444,7 +470,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "lock" => {
                     let input = parse::<RunInput>(value)?;
@@ -452,7 +481,10 @@ impl WriteHandler for PayrollWrite {
                         .lock_run_in(tx, scope, input.company_id, input.run_id)
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "calculate" => {
                     let input = parse::<RunInput>(value)?;
@@ -460,7 +492,11 @@ impl WriteHandler for PayrollWrite {
                         .calculate_in(tx, scope, input.company_id, input.run_id)
                         .await
                         .map_err(refusal)?;
-                    Ok(saved(row).into())
+                    let row = saved(row);
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "decide" => {
                     let input = parse::<DecideInput>(value)?;
@@ -475,7 +511,10 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let receipt = json!({"id": row.id, "outcome": row.outcome});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
@@ -492,13 +531,17 @@ impl WriteHandler for PayrollWrite {
                         .intake_in(tx, scope, input.company_id, input.run_id, &row)
                         .await
                         .map_err(refusal)?;
-                    Ok(saved(applied).into())
+                    let row = saved(applied);
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "intake_mapped" => {
                     let input = parse::<MappedInput>(value)?;
                     let row = contribution(
                         input.employee_id,
-                        input.item_id,
+                        0,
                         input.source_key,
                         input.evidence,
                         &input.on_date,
@@ -517,13 +560,17 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(saved(applied).into())
+                    let row = saved(applied);
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 "intake_attendance" => {
                     let input = parse::<AllowanceInput>(value)?;
                     let row = contribution(
                         input.employee_id,
-                        input.item_id,
+                        0,
                         input.source_key,
                         input.evidence,
                         &input.on_date,
@@ -541,7 +588,11 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(saved(applied).into())
+                    let row = saved(applied);
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
                 }
                 _ => Err(Error::Invalid.into()),
             }
@@ -550,7 +601,7 @@ impl WriteHandler for PayrollWrite {
 }
 
 macro_rules! payroll_op {
-    ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident) => {
+    ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr) => {
         Operation {
             key: $key,
             title: $title,
@@ -564,7 +615,7 @@ macro_rules! payroll_op {
                 capability: $cap,
             }),
             channels: Channels::Every,
-            step_up: &[],
+            step_up: $step_up,
         }
     };
 }
@@ -572,19 +623,19 @@ macro_rules! payroll_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/payroll.operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
-            payroll_op!("people.payroll.settings.replace", "Replace payroll settings", "settings", MANAGE, settings_schema),
-            payroll_op!("people.payroll.classification.create", "Add a pay classification", "classification", MANAGE, version_schema),
-            payroll_op!("people.payroll.item.create", "Add a pay item", "item", MANAGE, item_schema),
-            payroll_op!("people.payroll.period.create", "Add a pay period", "period", MANAGE, period_schema),
-            payroll_op!("people.payroll.mapping.create", "Add a pay-item mapping", "mapping", MANAGE, mapping_schema),
-            payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema),
-            payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema),
-            payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema),
-            payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema),
-            payroll_op!("people.payroll.run.decide", "Decide a payroll run", "decide", APPROVE, decide_schema),
-            payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema),
-            payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema),
-            payroll_op!("people.payroll.run.intake_attendance", "Record an attendance allowance contribution", "intake_attendance", MANAGE, allowance_intake_schema),
+            payroll_op!("people.payroll.settings.replace", "Replace payroll settings", "settings", MANAGE, settings_schema, &[]),
+            payroll_op!("people.payroll.classification.create", "Add a pay classification", "classification", MANAGE, version_schema, &[]),
+            payroll_op!("people.payroll.item.create", "Add a pay item", "item", MANAGE, item_schema, &[]),
+            payroll_op!("people.payroll.period.create", "Add a pay period", "period", MANAGE, period_schema, &[]),
+            payroll_op!("people.payroll.mapping.create", "Add a pay-item mapping", "mapping", MANAGE, mapping_schema, &[]),
+            payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema, &[]),
+            payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
+            payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),
+            payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
+            payroll_op!("people.payroll.run.decide", "Decide a payroll run", "decide", APPROVE, decide_schema, &[crate::STEP_UP_APPROVE]),
+            payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema, &[]),
+            payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema, &[]),
+            payroll_op!("people.payroll.run.intake_attendance", "Record an attendance allowance contribution", "intake_attendance", MANAGE, allowance_intake_schema, &[]),
         ],
         guides: &[],
     })

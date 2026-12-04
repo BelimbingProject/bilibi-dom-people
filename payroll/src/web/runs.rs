@@ -384,6 +384,9 @@ impl RunState {
                     }
                     _ => Err(PayrollError::RunUnavailable),
                 };
+                if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) = result {
+                    return Err(error);
+                }
                 self.outcome(if approve { "decide" } else { &event }, result);
             }
             "intake" | "intake_mapped" | "intake_attendance" => {
@@ -454,7 +457,6 @@ impl RunState {
                 "company_id": company,
                 "run_id": run,
                 "employee_id": employee_id,
-                "item_id": draft.id("item_id").unwrap_or_default(),
                 "source_key": draft.get("source_key"),
                 "evidence": draft.get("evidence"),
                 "on_date": on_date.to_string(),
@@ -471,7 +473,10 @@ impl RunState {
                     value["mapping_source"] = serde_json::json!(draft.get("mapping_source"));
                     "people.payroll.run.intake_attendance"
                 }
-                _ => "people.payroll.run.intake",
+                _ => {
+                    value["item_id"] = serde_json::json!(draft.id("item_id").unwrap_or_default());
+                    "people.payroll.run.intake"
+                }
             };
             (contract, value)
         };

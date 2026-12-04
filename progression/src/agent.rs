@@ -175,7 +175,7 @@ impl WriteHandler for Write {
             }
             let connection = client.sql_client().await?;
             facade()?
-                .authorize(&*connection, scope, company_id, POLICY_MANAGE)
+                .authorize_policy_write(&*connection, scope, company_id)
                 .await
                 .map_err(refusal)?;
             Ok(json!({"company_id": company_id}).into())
