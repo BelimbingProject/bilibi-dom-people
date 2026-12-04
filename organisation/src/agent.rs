@@ -1,7 +1,7 @@
 //! Reviewed agent operations for Bilimbi Organisation's three facade-only
 //! position writes. They call Organisation again for every commit.
 use crate::{
-    positions, NewAssignment, NewPosition, NewVersion, Organisation,
+    authorization, positions, NewAssignment, NewPosition, NewVersion, Organisation,
     OrganisationError, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
@@ -123,8 +123,9 @@ async fn review_create(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    crate::authorize_write(connection, scope, input.company_id)
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
+        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -157,8 +158,9 @@ async fn review_parent(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    crate::authorize_write(connection, scope, input.company_id)
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
+        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -190,8 +192,9 @@ async fn review_version(
 ) -> bilibi_agent_api::Result<Value> {
     let facade = facade()?;
     let connection = client.sql_client().await?;
-    crate::authorize_write(connection, scope, input.company_id)
+    authorization::authorize(connection, scope, input.company_id, MANAGE)
         .await
+        .map_err(OrganisationError::from)
         .map_err(refusal)?;
     facade
         .live_company(connection, scope, input.company_id)
@@ -366,7 +369,7 @@ impl WriteHandler for Assign {
         Box::pin(async move {
             let input: AssignmentInput = parse(input)?;
             let new = assignment_new(&input)?;
-            review_manage(client, scope, input.company_id).await?;
+            review_assignment(client, scope, input.company_id).await?;
             positions::validate_assignment(&new)
                 .map_err(|errors| refusal(OrganisationError::Invalid(errors)))?;
             Ok(json!({"effect":"assign","company_id":input.company_id,"position_id":input.position_id,"employee_id":new.employee_id,"kind":new.kind,"effective_from":new.effective_from.to_string(),"effective_to":new.effective_to.map(|day| day.to_string())}).into())
@@ -410,7 +413,7 @@ impl WriteHandler for EndAssignment {
         Box::pin(async move {
             let input: EndInput = parse(input)?;
             let day = parse_date(&input.effective_to, "effective_to")?;
-            review_manage(client, scope, input.company_id).await?;
+            review_assignment(client, scope, input.company_id).await?;
             Ok(json!({"effect":"end","company_id":input.company_id,"assignment_id":input.assignment_id,"effective_to":day.to_string()}).into())
         })
     }
@@ -470,17 +473,20 @@ fn assignment_new(input: &AssignmentInput) -> bilibi_agent_api::Result<NewAssign
     })
 }
 
-async fn review_manage(
+async fn review_assignment(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
 ) -> bilibi_agent_api::Result<()> {
-    crate::authorize_write(client.sql_client().await?, scope, company_id)
-        .await
-        .map_err(OrganisationError::from)
-        .map_err(refusal)?;
+    let connection = client.sql_client().await?;
+    for capability in [crate::VIEW, MANAGE] {
+        authorization::authorize(connection, scope, company_id, capability)
+            .await
+            .map_err(OrganisationError::from)
+            .map_err(refusal)?;
+    }
     facade()?
-        .live_company(client.sql_client().await?, scope, company_id)
+        .live_company(connection, scope, company_id)
         .await
         .map_err(refusal)?;
     Ok(())

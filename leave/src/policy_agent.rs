@@ -246,10 +246,11 @@ impl WriteHandler for PolicyWrite {
                         .put_rules_in(tx, scope, input.company_id, input.year_start_month)
                         .await
                         .map_err(refusal)?;
-                    let rules = match applied {
-                        Applied::Wrote(rules) | Applied::Unchanged(rules) => rules,
+                    let (rules, changed) = match applied {
+                        Applied::Wrote(rules) => (rules, true),
+                        Applied::Unchanged(rules) => (rules, false),
                     };
-                    Ok(json!({"year_start_month": rules.year_start_month}).into())
+                    Ok(json!({"year_start_month": rules.year_start_month, "changed": changed}).into())
                 }
                 "rules" => {
                     let input: RulesInput = parse(value)?;
@@ -314,13 +315,15 @@ impl WriteHandler for PolicyWrite {
                         .grant_entitlements_in(tx, scope, input.company_id, input.leave_year)
                         .await
                         .map_err(refusal)?;
-                    let counts = match applied {
-                        Applied::Wrote(counts) | Applied::Unchanged(counts) => counts,
+                    let (counts, changed) = match applied {
+                        Applied::Wrote(counts) => (counts, true),
+                        Applied::Unchanged(counts) => (counts, false),
                     };
                     Ok(json!({
                         "granted": counts.granted,
                         "existing": counts.existing,
-                        "closed": counts.closed
+                        "closed": counts.closed,
+                        "changed": changed
                     })
                     .into())
                 }

@@ -305,7 +305,7 @@ impl Attendance {
             .record_clock_locked(&mut tx, scope, company_id, employee_id, input)
             .await?;
         tx.commit().await?;
-        Ok(recorded)
+        Ok(recorded.event)
     }
 
     /// Agent API's reviewed-write adapter: rechecks its capability after the
@@ -317,7 +317,7 @@ impl Attendance {
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
-    ) -> Result<ClockEvent> {
+    ) -> Result<clock::RecordedClock> {
         access::lock_company(tx, scope, company_id).await?;
         bilibi_people_workforce::authorization::authorize(
             tx.sql(),
@@ -337,7 +337,7 @@ impl Attendance {
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
-    ) -> Result<ClockEvent> {
+    ) -> Result<clock::RecordedClock> {
         access::require_employee(&self.workforce, tx.sql(), scope, company_id, employee_id).await?;
         let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
         // Resolve policy and active locations after taking the company lock:

@@ -140,12 +140,23 @@ async fn visible(
     company: i64,
     row: &Employment,
 ) -> Value {
-    let detail = json!(row);
-    if crate::authorization::allowed(tx.sql(), scope, company, EMPLOYMENT_VIEW).await {
-        detail
-    } else {
-        json!({"id": row.id})
+    if !crate::authorization::allowed(tx.sql(), scope, company, EMPLOYMENT_VIEW).await {
+        return json!({"id": row.id});
     }
+    let mut detail = json!({
+        "id": row.id,
+        "employee_number": row.employee_number,
+        "employment_type": row.employment_type,
+        "status": row.status,
+        "employment_start": row.employment_start.map(|date| date.to_string()),
+        "employment_end": row.employment_end.map(|date| date.to_string()),
+        "supervisor_employment_id": row.supervisor_employment_id,
+        "version": row.version,
+    });
+    if crate::authorization::allowed(tx.sql(), scope, company, "admin.company.view").await {
+        detail["department_id"] = json!(row.department_id);
+    }
+    detail
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> bilibi_agent_api::Result<T> {

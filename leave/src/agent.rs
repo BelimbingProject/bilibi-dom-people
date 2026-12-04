@@ -257,11 +257,16 @@ impl WriteHandler for RequestWrite {
             let input: RequestInput =
                 serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
             let leave = facade()?;
-            let request = match self.0 {
-                "submit" => leave
+            if self.0 == "submit" {
+                let submitted = leave
                     .submit_request_in(tx, scope, input.company_id, &input.new_request()?)
                     .await
-                    .map(|request| request.request),
+                    .map_err(refusal)?;
+                let mut result = json!(submitted.request);
+                result["changed"] = json!(submitted.created);
+                return Ok(result.into());
+            }
+            let request = match self.0 {
                 "cancel" => {
                     leave
                         .cancel_request_in(

@@ -17,6 +17,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn applied_result<T: serde::Serialize>(applied: Applied<T>) -> Value {
+    let (row, changed) = match applied {
+        Applied::Wrote(row) => (row, true),
+        Applied::Unchanged(row) => (row, false),
+    };
+    let mut result = json!(row);
+    result["changed"] = json!(changed);
+    result
+}
+
 fn refusal(error: ClaimsError) -> bilibi_agent_api::Error {
     match error {
         ClaimsError::Unauthorized => bilibi_agent_api::Error::Forbidden,
@@ -327,10 +337,7 @@ impl WriteHandler for SetupWrite {
                         .set_category_active_in(tx, scope, input.company_id, input.id, input.active)
                         .await
                         .map_err(refusal)?;
-                    let category = match applied {
-                        Applied::Wrote(category) | Applied::Unchanged(category) => category,
-                    };
-                    Ok(json!(category).into())
+                    Ok(applied_result(applied).into())
                 }
                 "claim_type" => {
                     let input: ClaimTypeInput = parse(value)?;
@@ -363,10 +370,7 @@ impl WriteHandler for SetupWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let claim_type = match applied {
-                        Applied::Wrote(claim_type) | Applied::Unchanged(claim_type) => claim_type,
-                    };
-                    Ok(json!(claim_type).into())
+                    Ok(applied_result(applied).into())
                 }
                 "assignment" => {
                     let input: AssignmentInput = parse(value)?;
@@ -403,10 +407,7 @@ impl WriteHandler for SetupWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let members = match applied {
-                        Applied::Wrote(members) | Applied::Unchanged(members) => members,
-                    };
-                    Ok(json!(members).into())
+                    Ok(applied_result(applied).into())
                 }
                 "policy" => {
                     let input: PolicyInput = parse(value)?;

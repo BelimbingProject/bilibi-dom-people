@@ -174,7 +174,8 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
     contracts: &[
         ("confirm_action", "people.payroll.run.lock"),
         ("confirm_action", "people.payroll.run.calculate"),
-        ("confirm_action", "people.payroll.run.decide"),
+        ("confirm_action", "people.payroll.run.approve"),
+        ("confirm_action", "people.payroll.run.reject"),
         ("intake", "people.payroll.run.intake"),
         ("intake_mapped", "people.payroll.run.intake_mapped"),
         ("intake_attendance", "people.payroll.run.intake_attendance"),

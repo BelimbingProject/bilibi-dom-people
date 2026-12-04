@@ -82,6 +82,9 @@ pub(crate) async fn authorize_workspace_employment(
         if department {
             authorize(client, scope, company_id, "admin.company.view").await?;
         }
+    } else {
+        authorize(client, scope, company_id, "admin.person.list").await?;
+        authorize(client, scope, company_id, "admin.affiliation.list").await?;
     }
     Ok(())
 }

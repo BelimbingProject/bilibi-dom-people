@@ -351,7 +351,7 @@ impl RunState {
             "confirm_action" => {
                 let result = match self.pending.take() {
                     Some(selected) if selected.company == company && selected.run == run => {
-                        let (contract, value) = match selected.action {
+                        let (contract, value) = match &selected.action {
                             Action::Lock => (
                                 "people.payroll.run.lock",
                                 serde_json::json!({"company_id": company, "run_id": run}),
@@ -361,32 +361,30 @@ impl RunState {
                                 serde_json::json!({"company_id": company, "run_id": run}),
                             ),
                             Action::Decide { outcome, reason } => (
-                                "people.payroll.run.decide",
+                                if outcome == "approved" {
+                                    "people.payroll.run.approve"
+                                } else {
+                                    "people.payroll.run.reject"
+                                },
                                 serde_json::json!({
                                     "company_id": company,
                                     "run_id": run,
-                                    "outcome": outcome,
                                     "reason": reason,
                                 }),
                             ),
                         };
-                        self.core
-                            .submit(
-                                db,
-                                scope,
-                                credential,
-                                PAGES,
-                                "confirm_action",
-                                contract,
-                                value,
-                            )
-                            .await
+                        let result = self
+                            .core
+                            .submit(db, scope, credential, PAGES, "confirm_action", contract, value)
+                            .await;
+                        if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) = result {
+                            self.pending = Some(selected);
+                            return Err(error);
+                        }
+                        result
                     }
                     _ => Err(PayrollError::RunUnavailable),
                 };
-                if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) = result {
-                    return Err(error);
-                }
                 self.outcome(if approve { "decide" } else { &event }, result);
             }
             "intake" | "intake_mapped" | "intake_attendance" => {

@@ -257,11 +257,11 @@ impl WriteHandler for WorkflowWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let entry = match applied {
-                        crate::rosters::Applied::Wrote(entry)
-                        | crate::rosters::Applied::Unchanged(entry) => entry,
+                    let (entry, changed) = match applied {
+                        crate::rosters::Applied::Wrote(entry) => (entry, true),
+                        crate::rosters::Applied::Unchanged(entry) => (entry, false),
                     };
-                    Ok(json!({"entry": entry}).into())
+                    Ok(json!({"entry": entry, "changed": changed}).into())
                 }
                 "publish" => {
                     let input: PublishInput = parse(value)?;
@@ -275,7 +275,7 @@ impl WriteHandler for WorkflowWrite {
                 }
                 "clock" => {
                     let input: ClockBody = parse(value)?;
-                    let event = facade
+                    let recorded = facade
                         .self_clock_in(
                             tx,
                             scope,
@@ -295,7 +295,9 @@ impl WriteHandler for WorkflowWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(event).into())
+                    let mut result = json!(recorded.event);
+                    result["changed"] = json!(recorded.changed);
+                    Ok(result.into())
                 }
                 "submit" => {
                     let input: SubmitBody = parse(value)?;
@@ -313,11 +315,13 @@ impl WriteHandler for WorkflowWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let saved = match applied {
-                        crate::adjustments::Applied::Wrote(saved)
-                        | crate::adjustments::Applied::Unchanged(saved) => saved,
+                    let (saved, changed) = match applied {
+                        crate::adjustments::Applied::Wrote(saved) => (saved, true),
+                        crate::adjustments::Applied::Unchanged(saved) => (saved, false),
                     };
-                    Ok(json!(saved).into())
+                    let mut result = json!(saved);
+                    result["changed"] = json!(changed);
+                    Ok(result.into())
                 }
                 "cancel" => {
                     let input: CancelBody = parse(value)?;

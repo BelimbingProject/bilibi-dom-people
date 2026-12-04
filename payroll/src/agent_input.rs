@@ -80,7 +80,6 @@ pub(crate) struct RunInput {
 pub(crate) struct DecideInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
-    pub(crate) outcome: String,
     pub(crate) reason: String,
 }
 #[derive(Deserialize)]
@@ -194,10 +193,9 @@ pub(crate) fn run_schema() -> Value {
     }})
 }
 pub(crate) fn decide_schema() -> Value {
-    json!({"type":"object","required":["company_id","run_id","outcome","reason"],"properties":{
+    json!({"type":"object","required":["company_id","run_id","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "run_id":{"type":"integer","minimum":1},
-        "outcome":{"type":"string","enum":["approved","rejected"]},
         "reason":{"type":"string","maxLength":500}
     }})
 }

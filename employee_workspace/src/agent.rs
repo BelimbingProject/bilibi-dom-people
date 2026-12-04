@@ -402,6 +402,9 @@ fn review_schema() -> Value {
     })
 }
 fn view_schema() -> Value {
+    let statuses: Vec<_> = std::iter::once("")
+        .chain(bilibi_people_workforce::EMPLOYEE_STATUSES)
+        .collect();
     json!({
         "type": "object",
         "required": ["company_id", "name"],
@@ -409,7 +412,7 @@ fn view_schema() -> Value {
             "company_id": {"type": "integer"},
             "name": {"type": "string"},
             "search": {"type": "string", "nullable": true},
-            "status": {"type": "string", "nullable": true}
+            "status": {"type": "string", "enum": statuses, "nullable": true}
         }
     })
 }

@@ -30,7 +30,7 @@ pub use models::*;
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 const STEP_UP_LOCK: &str = "people.payroll.run.lock";
-const STEP_UP_APPROVE: &str = "people.payroll.run.decide";
+const STEP_UP_APPROVE: &str = "people.payroll.run.approve";
 
 pub const MODULE: &str = "people/payroll";
 pub const SERVICE: &str = "people/payroll.payroll";

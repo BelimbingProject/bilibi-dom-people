@@ -548,6 +548,10 @@ impl State {
                     } else {
                         Err(PayrollError::RunUnavailable)
                     };
+                    if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) = result {
+                        self.pending = Some(Pending::Lock { company: selected, run });
+                        return Err(error);
+                    }
                     self.outcome(&event, result);
                 } else {
                     self.outcome(&event, Err(PayrollError::RunUnavailable));

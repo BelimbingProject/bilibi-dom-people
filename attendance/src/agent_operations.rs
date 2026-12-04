@@ -164,12 +164,14 @@ impl WriteHandler for RecordClock {
                 .record_clock_for_agent(tx, scope, company_id, employee_id, &clock)
                 .await
                 .map_err(map_error)?;
+            let event = recorded.event;
             Ok(json!({
-                "id": recorded.id,
-                "event_type": recorded.event_type.as_str(),
-                "occurred_at": recorded.occurred_at.to_string(),
-                "timezone": recorded.timezone,
-                "source": recorded.source,
+                "id": event.id,
+                "event_type": event.event_type.as_str(),
+                "occurred_at": event.occurred_at.to_string(),
+                "timezone": event.timezone,
+                "source": event.source,
+                "changed": recorded.changed,
             })
             .into())
         })

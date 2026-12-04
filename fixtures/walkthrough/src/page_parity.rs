@@ -1,7 +1,11 @@
 //! Both doors of one migrated write: the browser contract and the Agent API
 //! operation save the same working statuses and the same operation history.
 //! A caller without the live capability is refused and leaves both unchanged.
-use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
+use bilibi_agent::{
+    code_challenge, AgentAccess, AgentClaims, AuthorizeParams, ClientRegistration, CodeExchange,
+    OAuthError,
+};
+use bilibi_agent_api::plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{Workforce, SETTINGS_MANAGE};
@@ -13,16 +17,27 @@ use tokio_postgres::Transaction;
 const KEY: &str = "people.workforce.working_statuses.replace";
 const PAGE: &str = "people/workforce.pages";
 
-struct Browser<'a> {
-    users: &'a UserService,
-    token: &'a str,
+const RESOURCE: &str = "https://bilibi.localhost/mcp";
+const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+
+struct AgentAuthority<'a> {
+    access: &'a AgentAccess,
+    claims: AgentClaims,
 }
-impl PlanAuthority for Browser<'_> {
+impl PlanAuthority for AgentAuthority<'_> {
     fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
         Box::pin(async move {
+            let scope = self
+                .access
+                .prove(tx, &self.claims, true, "people-page-parity", None)
+                .await
+                .map_err(|error| match error {
+                    OAuthError::Other(error) => error,
+                    _ => Error::Unauthorized,
+                })?;
             Ok(PlanIdentity {
-                scope: self.users.sessions.hold(tx, self.token).await?,
-                credential_binding: format!("page-parity:{}", self.token),
+                scope,
+                credential_binding: format!("agent-connection:{}", self.claims.connection),
             })
         })
     }
@@ -34,11 +49,14 @@ fn fail(error: impl std::fmt::Display) -> Error {
 }
 
 fn refused(error: &bilibi_agent_api::Error) -> bool {
-    matches!(
-        error,
+    match error {
         bilibi_agent_api::Error::Forbidden
-            | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::Unauthorized)
-    )
+        | bilibi_agent_api::Error::Backend(Error::Forbidden | Error::Unauthorized) => true,
+        bilibi_agent_api::Error::PlanRejected(results) => {
+            results[0]["key"] == KEY && results[0]["error"]["code"] == "missing_capability"
+        }
+        _ => false,
+    }
 }
 
 async fn session(
@@ -106,27 +124,73 @@ async fn browser_write(
         .await
 }
 
+async fn agent_grant<'a>(
+    db: &mut bilibi_database::Db,
+    access: &'a AgentAccess,
+    browser: &Scope,
+    client_id: &str,
+) -> Result<AgentAuthority<'a>> {
+    let verifier = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let params = AuthorizeParams {
+        client_id: client_id.into(),
+        redirect_uri: CALLBACK.into(),
+        response_type: "code".into(),
+        resource: RESOURCE.into(),
+        scope: None,
+        code_challenge: code_challenge(&verifier),
+        code_challenge_method: "S256".into(),
+        state: None,
+    };
+    let code = access
+        .authorize(db, browser, &params, RESOURCE)
+        .await
+        .map_err(fail)?;
+    let tokens = access
+        .exchange_code(
+            db,
+            &CodeExchange {
+                code,
+                client_id: client_id.into(),
+                redirect_uri: CALLBACK.into(),
+                code_verifier: verifier,
+                resource: RESOURCE.into(),
+            },
+            RESOURCE,
+        )
+        .await
+        .map_err(fail)?;
+    let claims = access
+        .authenticate(db, &tokens.access_token, Some(RESOURCE))
+        .await
+        .map_err(fail)?;
+    Ok(AgentAuthority { access, claims })
+}
+
 async fn agent_write(
     db: &mut bilibi_database::Db,
-    services: &bilibi_module_registry::Services,
-    users: &UserService,
-    scope: &Scope,
-    token: &str,
+    plans: &Plans,
+    authority: &AgentAuthority<'_>,
     statuses: &[&str],
 ) -> std::result::Result<Value, bilibi_agent_api::Error> {
-    let plans = services
-        .get::<Plans>("base/agent_api.plans")
-        .map_err(|_| bilibi_agent_api::Error::UnknownOperation)?;
-    let authority = Browser { users, token };
+    let scope = authority
+        .access
+        .seal(db, &authority.claims, "people-page-parity", None)
+        .await
+        .map_err(fail)?;
     plans
-        .commit(
+        .commit_with_review(
             db,
-            scope,
-            &authority,
+            &scope,
+            authority,
             &[PlannedOperation {
                 key: KEY.into(),
                 input: json!({"company_id": crate::COMPANY, "statuses": statuses}),
             }],
+            CommitReview::Standard,
         )
         .await
 }
@@ -158,7 +222,27 @@ pub(super) async fn run(
     let users = services.get::<UserService>("core/user.accounts")?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    let (scope, token) = session(db, &users, "admin@example.test").await?;
+    let access = services.get::<AgentAccess>("core/agent.grants")?;
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+    let client = access
+        .register_client(
+            db,
+            &ClientRegistration {
+                client_name: Some("People parity walkthrough".into()),
+                redirect_uris: vec![CALLBACK.into()],
+                token_endpoint_auth_method: None,
+                grant_types: None,
+                response_types: None,
+                scope: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let client_id = client["client_id"]
+        .as_str()
+        .ok_or_else(|| fail("no OAuth client ID"))?;
+    let (scope, token) = session(db, &users, "manager@example.test").await?;
+    let agent = agent_grant(db, &access, &scope, client_id).await?;
     let original = statuses(&workforce, db, &scope).await?;
     let browser_before = history(db).await?;
     browser_write(db, services, &scope, &token, &["active"])
@@ -174,16 +258,9 @@ pub(super) async fn run(
     )
     .await?;
     let agent_before = history(db).await?;
-    agent_write(
-        db,
-        services,
-        &users,
-        &scope,
-        &token,
-        &["probation", "active"],
-    )
-    .await
-    .map_err(fail)?;
+    agent_write(db, &plans, &agent, &["probation", "active"])
+        .await
+        .map_err(fail)?;
     prove_write(
         db,
         &workforce,
@@ -202,19 +279,9 @@ pub(super) async fn run(
             Some(Direct::Deny),
         )
         .await?;
-    let (manager, manager_token) = session(db, &users, "manager@example.test").await?;
     let before_refusal = (statuses(&workforce, db, &scope).await?, history(db).await?);
-    let browser_refusal =
-        browser_write(db, services, &manager, &manager_token, &["terminated"]).await;
-    let agent_refusal = agent_write(
-        db,
-        services,
-        &users,
-        &manager,
-        &manager_token,
-        &["terminated"],
-    )
-    .await;
+    let browser_refusal = browser_write(db, services, &scope, &token, &["terminated"]).await;
+    let agent_refusal = agent_write(db, &plans, &agent, &["terminated"]).await;
     let after_refusal = (statuses(&workforce, db, &scope).await?, history(db).await?);
     grants
         .set_direct(db, admin, crate::MANAGER, SETTINGS_MANAGE, None)
@@ -234,7 +301,6 @@ pub(super) async fn run(
         return Err(fail("working statuses were not restored"));
     }
     users.logout(db, &token, &scope.csrf).await?;
-    users.logout(db, &manager_token, &manager.csrf).await?;
     println!("page parity proved: both doors match, and a missing capability writes nothing");
     Ok(())
 }
@@ -242,4 +308,40 @@ pub(super) async fn run(
 walkthrough_step!("page_parity", after = [], |ctx| async move {
     crate::page_parity::run(&mut ctx.db, &ctx.services, &ctx.admin).await?;
     Ok(())
+});
+
+walkthrough_command!("page-parity", |url, _argument| async move {
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+    let pool = crate::pool(url)?;
+    let mut db = pool.open();
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_database::migrate(&mut db, &modules).await?;
+    bilibi_walkthrough_fixture::install(&mut db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+    let mut services = bilibi_module_registry::Services::default();
+    crate::provide_database(&mut services, &pool)?;
+    services.provide(
+        "bootstrap.composition",
+        std::sync::Arc::new(bilibi_web::composition()),
+    )?;
+    services.install(&modules)?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    grants.reconcile(&mut db).await?;
+    let authentication =
+        services.get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?;
+    let (admin, role) = {
+        let client = db.get().await?;
+        let admin = authentication
+            .authenticate(&**client, crate::TENANT, crate::ADMIN, "page parity".into())
+            .await?;
+        let role = crate::tenant_owner_role(&**client, &admin).await?;
+        (admin, role)
+    };
+    grants
+        .assign_role(&mut db, &admin, crate::MANAGER, role, true)
+        .await?;
+    run(&mut db, &services, &admin).await
 });

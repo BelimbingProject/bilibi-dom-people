@@ -143,7 +143,7 @@ impl Attendance {
             )
             .await?;
         tx.commit().await?;
-        Ok(saved)
+        Ok(saved.event)
     }
     pub(crate) async fn self_clock_in(
         &self,
@@ -154,7 +154,7 @@ impl Attendance {
         key: &str,
         latitude: Option<Decimal>,
         longitude: Option<Decimal>,
-    ) -> Result<ClockEvent> {
+    ) -> Result<clock::RecordedClock> {
         if !matches!(event_type, EventType::In | EventType::Out) {
             return Err(Refusal::InvalidEvent);
         }
@@ -508,6 +508,7 @@ impl Attendance {
                     rules.max_shift_hours,
                 )
                 .await?
+                .event
                 .id,
             )
         } else {

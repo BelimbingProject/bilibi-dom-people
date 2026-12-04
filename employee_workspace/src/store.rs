@@ -57,11 +57,16 @@ pub(crate) fn validate_request(value: &NewChangeRequest) -> Result<NewChangeRequ
     })
 }
 pub(crate) fn validate_view(value: &NewSavedView) -> Result<NewSavedView> {
-    Ok(NewSavedView {
-        name: text("name", &value.name, 120, true)?,
-        search: optional("search", &value.search, 200)?,
-        status: optional("status", &value.status, 40)?,
-    })
+    let name = text("name", &value.name, 120, true)?;
+    let search = optional("search", &value.search, 200)?;
+    let status = optional("status", &value.status, 40)?;
+    if status
+        .as_deref()
+        .is_some_and(|status| !bilibi_people_workforce::EMPLOYEE_STATUSES.contains(&status))
+    {
+        return Err(invalid("status", "is invalid"));
+    }
+    Ok(NewSavedView { name, search, status })
 }
 fn decode<T: DeserializeOwned>(value: Value) -> std::result::Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::Internal)

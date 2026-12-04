@@ -227,10 +227,15 @@ fn contribution(
     })
 }
 
-fn saved<T>(applied: Applied<T>) -> T {
-    match applied {
-        Applied::Wrote(row) | Applied::Unchanged(row) => row,
-    }
+fn saved<T: serde::Serialize>(applied: Applied<T>, id: impl FnOnce(&T) -> i64) -> (Value, Value) {
+    let (row, changed) = match applied {
+        Applied::Wrote(row) => (row, true),
+        Applied::Unchanged(row) => (row, false),
+    };
+    let receipt = json!({"id": id(&row), "outcome": if changed { "saved" } else { "unchanged" }});
+    let mut result = json!(row);
+    result["changed"] = json!(changed);
+    (result, receipt)
 }
 
 async fn visible(
@@ -304,7 +309,7 @@ impl WriteHandler for PayrollWrite {
                 }
                 "freeze" => parse::<FreezeInput>(value)?.company_id,
                 "lock" | "calculate" => parse::<RunInput>(value)?.company_id,
-                "decide" => parse::<DecideInput>(value)?.company_id,
+                "approve" | "reject" => parse::<DecideInput>(value)?.company_id,
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
                     date("on_date", &input.on_date)?;
@@ -492,13 +497,12 @@ impl WriteHandler for PayrollWrite {
                         .calculate_in(tx, scope, input.company_id, input.run_id)
                         .await
                         .map_err(refusal)?;
-                    let row = saved(row);
-                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    let (row, receipt) = saved(row, |row| row.id);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
-                "decide" => {
+                "approve" | "reject" => {
                     let input = parse::<DecideInput>(value)?;
                     let row = payroll
                         .decide_run_in(
@@ -506,7 +510,7 @@ impl WriteHandler for PayrollWrite {
                             scope,
                             input.company_id,
                             input.run_id,
-                            &input.outcome,
+                            if self.action == "approve" { "approved" } else { "rejected" },
                             &input.reason,
                         )
                         .await
@@ -531,8 +535,7 @@ impl WriteHandler for PayrollWrite {
                         .intake_in(tx, scope, input.company_id, input.run_id, &row)
                         .await
                         .map_err(refusal)?;
-                    let row = saved(applied);
-                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    let (row, receipt) = saved(applied, |row| row.id);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)
@@ -560,8 +563,7 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let row = saved(applied);
-                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    let (row, receipt) = saved(applied, |row| row.id);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)
@@ -588,8 +590,7 @@ impl WriteHandler for PayrollWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    let row = saved(applied);
-                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    let (row, receipt) = saved(applied, |row| row.id);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)
@@ -632,7 +633,8 @@ inventory::submit! {
             payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),
             payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
-            payroll_op!("people.payroll.run.decide", "Decide a payroll run", "decide", APPROVE, decide_schema, &[crate::STEP_UP_APPROVE]),
+            payroll_op!("people.payroll.run.approve", "Approve a payroll run", "approve", APPROVE, decide_schema, &[crate::STEP_UP_APPROVE]),
+            payroll_op!("people.payroll.run.reject", "Reject a payroll run", "reject", APPROVE, decide_schema, &[]),
             payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema, &[]),
             payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema, &[]),
             payroll_op!("people.payroll.run.intake_attendance", "Record an attendance allowance contribution", "intake_attendance", MANAGE, allowance_intake_schema, &[]),
