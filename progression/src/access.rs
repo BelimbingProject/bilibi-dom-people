@@ -33,7 +33,8 @@ impl Progression {
         company: i64,
     ) -> Result<()> {
         authorization::authorize(client, scope, company, crate::POLICY_VIEW).await?;
-        self.authorize(client, scope, company, crate::POLICY_MANAGE).await
+        self.authorize(client, scope, company, crate::POLICY_MANAGE)
+            .await
     }
     pub(crate) async fn begin<'a>(
         &self,
@@ -42,7 +43,8 @@ impl Progression {
         company: i64,
         action: &str,
     ) -> Result<bilibi_database::MutationTransaction<'a>> {
-        self.authorize_policy_write(&*client, scope, company).await?;
+        self.authorize_policy_write(&*client, scope, company)
+            .await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
@@ -67,7 +69,8 @@ impl Progression {
             return Err(E::ImpersonationRefused);
         }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        self.authorize_policy_write(tx.sql(), scope, company).await?;
+        self.authorize_policy_write(tx.sql(), scope, company)
+            .await?;
         Ok(())
     }
 }

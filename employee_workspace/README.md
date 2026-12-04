@@ -15,7 +15,7 @@ The directory includes every employment status. The table supports sorting, colu
 | `people.employees.review` | Approving or rejecting a pending request |
 | `people.workforce.employment.view` | Employment dates and links to Core-owned identity records |
 | `people.workforce.employment.manage` | Creating and updating employment through Workforce |
-| `admin.person.list`, `admin.affiliation.list` | Choosing the Person and affiliation in the employment dialog |
+| `admin.person.list`, `admin.affiliation.list` | Required to create employment and use its Person and affiliation pickers |
 
 The first three capabilities are granted to `tenant_owner`, as in Bilimbi. **Each call checks permission again.** A grant revoked while a page is open refuses its next action. Company selection uses Workforce authorization and Core Company's target rules; a company outside the account's reach cannot be selected.
 
@@ -52,7 +52,7 @@ Requester, reviewer and saved-view owner come from the scope. Callers cannot sup
 
 ## How writes stay consistent
 
-The employee pages submit each business write through its shared operation. That operation authorizes inside the mutation transaction. It locks the writable company and, for employee facts, the employment through Workforce before touching its own rows. Direct facade calls do the same. An AI result includes the saved record only when the caller also holds `people.employees.view`; employment results use `people.workforce.employment.view`. Missing employees, employees of another company and archived companies refuse the write. Every affected row produces a `Change`, with an empty object on the absent side for creation or deletion. Saved views use `begin_view_state`, while still enforcing permission, company locks and audit capture. Removing a view in the page requires a server-held selection and `ConfirmDialog`.
+The employee pages submit each business write through its shared operation. That operation authorizes inside the mutation transaction. It locks the writable company and, for employee facts, the employment through Workforce before touching its own rows. Direct facade calls do the same. An AI result includes the saved workspace record only when the caller also holds `people.employees.view`. See the [Workforce contract](../workforce/README.md#shared-employment-operations) for employment write permissions and results. Missing employees, employees of another company and archived companies refuse the write. Every affected row produces a `Change`, with an empty object on the absent side for creation or deletion. Saved views use `begin_view_state`, while still enforcing permission, company locks and audit capture. A saved view can filter by one of the five Workforce employment statuses or leave the status filter empty. Removing a view in the page requires a server-held selection and `ConfirmDialog`.
 
 Inline profile and access updates take a `FactRecord` version. An absent row has version zero; the first write creates version one. Every write, including `put_work_profile` and `put_access`, advances its stored version. Under the employment lock, an inline update compares that version and changes only its named field; a stale version returns `WorkspaceError::Stale`. Migration `people-employee-workspace-002-inline-versions` adds these fences without changing the applied initial migration.
 

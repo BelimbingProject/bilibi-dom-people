@@ -48,9 +48,7 @@ impl Progression {
         input: &DraftInput,
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .begin(client, scope, company, "draft")
-            .await?;
+        let mut tx = self.begin(client, scope, company, "draft").await?;
         let row = self.draft_in(&mut tx, scope, company, input).await?;
         tx.commit().await?;
         Ok(row)
@@ -117,9 +115,7 @@ impl Progression {
         id: i64,
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .begin(client, scope, company, "publish")
-            .await?;
+        let mut tx = self.begin(client, scope, company, "publish").await?;
         let row = self.publish_in(&mut tx, scope, company, id).await?;
         tx.commit().await?;
         Ok(row)

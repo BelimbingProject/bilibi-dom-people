@@ -250,7 +250,10 @@ impl WriteHandler for PolicyWrite {
                         Applied::Wrote(rules) => (rules, true),
                         Applied::Unchanged(rules) => (rules, false),
                     };
-                    Ok(json!({"year_start_month": rules.year_start_month, "changed": changed}).into())
+                    Ok(
+                        json!({"year_start_month": rules.year_start_month, "changed": changed})
+                            .into(),
+                    )
                 }
                 "rules" => {
                     let input: RulesInput = parse(value)?;

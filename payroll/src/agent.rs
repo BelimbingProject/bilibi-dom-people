@@ -245,7 +245,11 @@ async fn visible(
     row: impl serde::Serialize,
     receipt: Value,
 ) -> Result<Value, bilibi_agent_api::Error> {
-    if facade()?.authorize(tx.sql(), scope, company, VIEW).await.is_ok() {
+    if facade()?
+        .authorize(tx.sql(), scope, company, VIEW)
+        .await
+        .is_ok()
+    {
         Ok(json!(row))
     } else {
         Ok(receipt)
@@ -510,7 +514,11 @@ impl WriteHandler for PayrollWrite {
                             scope,
                             input.company_id,
                             input.run_id,
-                            if self.action == "approve" { "approved" } else { "rejected" },
+                            if self.action == "approve" {
+                                "approved"
+                            } else {
+                                "rejected"
+                            },
                             &input.reason,
                         )
                         .await

@@ -847,7 +847,14 @@ impl Workforce {
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
         if workspace {
-            authorization::authorize_workspace_employment(tx.sql(), scope, company_id, false, false).await?;
+            authorization::authorize_workspace_employment(
+                tx.sql(),
+                scope,
+                company_id,
+                false,
+                false,
+            )
+            .await?;
             self.check_employment_type(tx, scope, company_id, &valid.employment_type)
                 .await?;
         }
@@ -929,7 +936,11 @@ impl Workforce {
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
         if workspace {
             authorization::authorize_workspace_employment(
-                tx.sql(), scope, company_id, true, change.department_id.is_some(),
+                tx.sql(),
+                scope,
+                company_id,
+                true,
+                change.department_id.is_some(),
             )
             .await?;
         }

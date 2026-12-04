@@ -375,9 +375,19 @@ impl RunState {
                         };
                         let result = self
                             .core
-                            .submit(db, scope, credential, PAGES, "confirm_action", contract, value)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                PAGES,
+                                "confirm_action",
+                                contract,
+                                value,
+                            )
                             .await;
-                        if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) = result {
+                        if let Err(PayrollError::Failed(error @ Error::StepUpRequired { .. })) =
+                            result
+                        {
                             self.pending = Some(selected);
                             return Err(error);
                         }

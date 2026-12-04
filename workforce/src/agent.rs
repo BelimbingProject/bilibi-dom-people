@@ -323,10 +323,14 @@ impl WriteHandler for CreateEmployment {
                 .await
                 .map_err(refusal)?;
             crate::authorization::authorize_workspace_employment(
-                connection, scope, body.company_id, false, false,
+                connection,
+                scope,
+                body.company_id,
+                false,
+                false,
             )
-                .await
-                .map_err(refusal)?;
+            .await
+            .map_err(refusal)?;
             Ok(json!({"company_id": body.company_id}).into())
         })
     }
@@ -372,10 +376,14 @@ impl WriteHandler for UpdateEmployment {
                 .await
                 .map_err(refusal)?;
             crate::authorization::authorize_workspace_employment(
-                connection, scope, body.company_id, true, body.field == "department_id",
+                connection,
+                scope,
+                body.company_id,
+                true,
+                body.field == "department_id",
             )
-                .await
-                .map_err(refusal)?;
+            .await
+            .map_err(refusal)?;
             Ok(json!({"company_id": body.company_id}).into())
         })
     }
@@ -390,9 +398,7 @@ impl WriteHandler for UpdateEmployment {
             let change = crate::employments::field_change(&body.field, &body.value, body.version)
                 .map_err(refusal)?;
             let row = facade()?
-                .update_employment_in(
-                    tx, scope, body.company_id, body.employee_id, &change, true,
-                )
+                .update_employment_in(tx, scope, body.company_id, body.employee_id, &change, true)
                 .await
                 .map_err(refusal)?;
             Ok(visible(tx, scope, body.company_id, &row).await.into())

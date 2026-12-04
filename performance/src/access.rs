@@ -48,7 +48,8 @@ impl Performance {
         capability: &str,
         action: &str,
     ) -> Result<bilibi_database::MutationTransaction<'a>> {
-        self.authorize_write(&*client, scope, company, capability).await?;
+        self.authorize_write(&*client, scope, company, capability)
+            .await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
@@ -74,7 +75,8 @@ impl Performance {
             return Err(E::ImpersonationRefused);
         }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        self.authorize_write(tx.sql(), scope, company, capability).await?;
+        self.authorize_write(tx.sql(), scope, company, capability)
+            .await?;
         Ok(())
     }
     /// A proposal/evidence author acts as their current linked employee;

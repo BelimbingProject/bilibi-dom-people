@@ -66,7 +66,11 @@ pub(crate) fn validate_view(value: &NewSavedView) -> Result<NewSavedView> {
     {
         return Err(invalid("status", "is invalid"));
     }
-    Ok(NewSavedView { name, search, status })
+    Ok(NewSavedView {
+        name,
+        search,
+        status,
+    })
 }
 fn decode<T: DeserializeOwned>(value: Value) -> std::result::Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::Internal)

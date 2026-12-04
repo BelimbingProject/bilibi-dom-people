@@ -152,10 +152,13 @@ which the scoped foreign key into `person_affiliations` keeps true for
 good. The five statuses are the one fixed classification. Employment types
 are a company's reference data (the `employment_type` kind of
 `people/reference_data`), kept here as trimmed text of at most 255
-characters: Reference Data depends on Workforce, so Workforce cannot read
-that kind back, and the Employees page (`people/employee_workspace`), which
-depends on both, offers and checks the kind's entries before it calls this
-facade.
+characters. The shared employment operations check active choices through [`employment_types`](#employee-workspace-directory) when creating an employment or changing its type.
+
+### Shared employment operations
+
+The Employees page and AI Connect use the same Workforce operations. Both require `people.workforce.employment.manage` and `people.employees.view`. Creation also requires `admin.person.list` and `admin.affiliation.list`. Editing requires `people.workforce.employment.view`, and a department edit also requires `admin.company.view`.
+
+The result always includes the employment ID. With employment view it includes the employment number, type, status, dates, supervisor and version. With company view as well it includes the department ID. Internal metadata stays private.
 
 ### `create_employment`
 
@@ -319,7 +322,7 @@ an edge.
 
 `directory_employees(scope, company_id)` returns all-status directory summaries as `DirectoryEmployee { id, employee, status, employment_type }`; it excludes private employment dates, Person ids and affiliation ids. Like the existing directory reads, it needs a visible live company and no separate employment-view grant. Employee Workspace authorizes `people.employees.view` before using it. `lock_employee(tx, scope, company_id, employee_id)` holds the company's writable lock and the named employment lock for a sibling's mutation; the sibling must authorize its own operation first.
 
-`employment_types(scope, company_id)` requires `people.workforce.employment.manage` and reads active choices through `people/reference_data.employment_types`. It returns `EmploymentType { code, label }` or `Unavailable` if Reference Data is absent, without a cyclic dependency from Workforce to Reference Data.
+`employment_types(client, scope, company_id)` requires `people.workforce.employment.manage` and reads active choices through `people/reference_data.employment_types`. It returns `EmploymentType { code, label }` or `Unavailable` if Reference Data is absent, without a cyclic dependency from Workforce to Reference Data.
 ## Workflow subject locks
 
 Sibling People workflows can call `lock_working_employee(tx, scope, company, employee)` before accepting evidence about a working employee. Review and finalization can use `lock_employee_subject` to lock an employee at any status. Both hold the writable company lock first and then the employment row, return no private facts, and leave authorization to the caller's own capability check. Lock the subject before the sibling's own rows.
@@ -342,7 +345,7 @@ Sibling People workflows can call `lock_working_employee(tx, scope, company, emp
 
 Open `/people/workforce/settings` with `people.workforce.settings.manage` to choose a company and the employee statuses it treats as working staff. The company chooser offers active companies you may manage through `authorization::company_choices`. An already-selected pending or suspended company stays named and keeps its existing read and write rules; an archived company is never offered. Its selection is kept in `company_id` in the address, so Back and reload restore it. The page has no menu leaf, matching Bilimbi.
 
-Save requires at least one of Pending, Probation, Active, Inactive and Terminated. The write checks permission again inside its mutation transaction and holds the writable company lock before saving through Base Settings. Success says “Working statuses saved.”; an empty selection says “Choose at least one employee status.” A revoked grant or archived company refuses the next save. Settings and employment writes recheck their permission after obtaining the company lock, including a write that waited while its grant was revoked.
+Save requires at least one of Pending, Probation, Active, Inactive and Terminated. The page and AI Connect both use `people.workforce.working_statuses.replace`. The write checks permission again inside its mutation transaction and holds the writable company lock before saving through Base Settings. Success says “Working statuses saved.”; an empty selection says “Choose at least one employee status.” A revoked grant or archived company refuses the next save. Settings and employment writes recheck their permission after obtaining the company lock, including a write that waited while its grant was revoked.
 
 Readers who also hold `people.workforce.employment.view` see employment totals, working staff totals and the five status counts in a FlexTable. The table supports column selection, reordering and compact rows; there is no sort, search or paging in Bilimbi's section. It shows zero counts too. Legacy claiming and exception lists do not apply to Bilibi's fresh schema.
 

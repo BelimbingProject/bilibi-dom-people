@@ -121,10 +121,9 @@ impl Workforce {
         if choices.iter().any(|choice| choice.code == code) {
             Ok(())
         } else {
-            Err(crate::WorkforceError::Invalid(vec![crate::FieldError::new(
-                "employment_type",
-                "is not an active company choice",
-            )]))
+            Err(crate::WorkforceError::Invalid(vec![
+                crate::FieldError::new("employment_type", "is not an active company choice"),
+            ]))
         }
     }
 

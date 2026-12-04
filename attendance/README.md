@@ -1,6 +1,6 @@
 # Attendance
 
-Module ID: `people/attendance`, crate `bilibi-people-attendance`. Time and attendance: a company's clock facts and the days projected from them, its shift templates, its clocking locations and its attendance rules. It also plans and publishes rosters, handles missing-punch requests, and stores allowance rule versions. Settings, roster planner, attendance approvals and self-service pages are available. The device operation is available through Agent API. This README is the owner contract; the Bilimbi source it ports is [`attendance/docs/README.md`](https://github.com/BelimbingProject/b-dom-people/blob/main/attendance/docs/README.md).
+Module ID: `people/attendance`, crate `bilibi-people-attendance`. Time and attendance: a company's clock facts and the days projected from them, its shift templates, its clocking locations and its attendance rules. It also plans and publishes rosters, handles missing-punch requests, and stores allowance rule versions. Settings, roster planner, attendance approvals and self-service pages are available. This README is the owner contract; the Bilimbi source it ports is [`attendance/docs/README.md`](https://github.com/BelimbingProject/b-dom-people/blob/main/attendance/docs/README.md).
 
 ## Public API
 
@@ -71,7 +71,9 @@ All six live under the Authz domain `people` and are held by Tenant Owner and St
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
 | `people.attendance.clock.record` | Reviewed agent operation for a device or integration clock event |
 
-## Agent operation
+## AI Connect and device operations
+
+Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas.
 
 `people.attendance.clock.record` records one event through a reviewed Agent API plan. Its input schema requires `company_id`, a current working `employee_id`, a stable `event_key`, `event_type` (`in`, `out`, `break_in` or `break_out`), `source` and offset-bearing `occurred_at`; `latitude` and `longitude` are optional but must be supplied together. Keys and source identifiers are 1–160 and 1–32 bytes respectively. Coordinates are checked against the company's current location rule. Preview validates the current employee, company rules and location; commit repeats those checks after taking the company writable lock. The operation requires `people.attendance.clock.record` on the selected company. Its guide is registered under `people.attendance`.
 
@@ -100,7 +102,7 @@ The first binary creates the employments. The second proves attendance: the rule
 
 ## Roster planning and publication
 
-Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage`, a working employee and an active shift template. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
+Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage` and a working employee. A new or changed shift requires an active template. Resubmitting the stored value or clearing an empty day makes no change. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
 
 `publish_roster(scope, company, from, to)` publishes every pending entry in the inclusive period, which must span 1 to 31 days. It returns the count, increments an existing publication's revision, applies removals and records `people.attendance.roster_published`, including when the count is zero. Publication does not require an employee or shift to remain active: it publishes the planner's stored values, as Bilimbi does.
 
@@ -120,7 +122,7 @@ Approval proves the employee is still working and ingests the proposed instant t
 
 `self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
 
-`self_clock(scope, company, type, key, latitude, longitude)` accepts only `In` or `Out`. It refuses impersonated and agent sessions, requires a linked working employee, `people.attendance.self.view` and enabled self-clocking. It uses source `web` and the server's current instant; its coordinates follow normal clock ingestion and the company's location rule. As with `record_clock`, replaying a key with a different instant refuses rather than changing the earlier fact.
+`self_clock(scope, company, type, key, latitude, longitude)` accepts only `In` or `Out`. It requires a linked working employee, `people.attendance.self.view` and enabled self-clocking. It accepts interactive browser, API and AI Connect calls and refuses impersonation and background jobs. It uses source `web` and the server's current instant; its coordinates follow normal clock ingestion and the company's location rule. As with `record_clock`, replaying a key with a different instant refuses rather than changing the earlier fact.
 
 ## Allowance rules
 
