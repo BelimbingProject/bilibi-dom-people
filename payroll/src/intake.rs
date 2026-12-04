@@ -260,13 +260,13 @@ impl Payroll {
         )
         .await
     }
-    pub(crate) async fn intake_attendance_in<'a>(
+    pub(crate) async fn intake_attendance_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company: i64,
         run_id: i64,
-        rule_code: &'a str,
+        rule_code: &str,
         input: &NewContribution,
     ) -> Result<Applied<Contribution>> {
         self.accept_in(

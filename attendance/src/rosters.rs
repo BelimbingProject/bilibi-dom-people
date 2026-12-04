@@ -215,7 +215,7 @@ impl Attendance {
     ) -> Result<Applied<Option<RosterEntry>>> {
         lock(tx, scope, company_id, ROSTER_MANAGE).await?;
         self.workforce
-            .lock_working_employee(&tx, scope, company_id, employee_id)
+            .lock_working_employee(tx, scope, company_id, employee_id)
             .await?;
         let (kind, template) = match value {
             RosterValue::Shift(id) => ("shift", Some(id)),
@@ -390,7 +390,7 @@ impl Attendance {
             .await?;
         }
         action(
-            &tx,
+            tx,
             scope,
             "people.attendance.roster_published",
             json!({

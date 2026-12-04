@@ -202,7 +202,7 @@ impl Performance {
         )
         .await?;
         self.workforce
-            .lock_working_employee(&w.tx, scope, company, prior.employee_id)
+            .lock_working_employee(w.tx, scope, company, prior.employee_id)
             .await?;
         store::transition(
             &mut w,

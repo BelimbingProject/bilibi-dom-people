@@ -90,13 +90,13 @@ impl Performance {
     ) -> Result<()> {
         let own = self
             .workforce
-            .lock_self_employee(&w.tx, scope, w.company, capability)
+            .lock_self_employee(w.tx, scope, w.company, capability)
             .await?;
         if own.employee_id == employee {
             return Err(E::OutOfReach);
         }
         self.workforce
-            .lock_working_employee(&w.tx, scope, w.company, employee)
+            .lock_working_employee(w.tx, scope, w.company, employee)
             .await?;
         let employee = self
             .workforce
@@ -125,7 +125,7 @@ impl Performance {
         }
         if self
             .workforce
-            .owns_employee(&w.tx, scope, w.company, employee, capability)
+            .owns_employee(w.tx, scope, w.company, employee, capability)
             .await?
         {
             return Err(E::SelfApproval);

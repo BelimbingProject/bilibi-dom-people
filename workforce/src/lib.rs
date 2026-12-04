@@ -824,19 +824,14 @@ impl Workforce {
         {
             let proof = self
                 .affiliations
-                .lock_for_employment_at(
-                    &tx,
-                    scope,
-                    AffiliationId::new(new.affiliation_id)?,
-                    company,
-                )
+                .lock_for_employment_at(tx, scope, AffiliationId::new(new.affiliation_id)?, company)
                 .await?;
             let identity = proof.identity();
             if identity.organisation() != company || identity.person().get() != new.person_id {
                 return Err(WorkforceError::AffiliationMismatch);
             }
             let person =
-                bilibi_person::lock_for_account_binding(&tx, scope, PersonId::new(new.person_id)?)
+                bilibi_person::lock_for_account_binding(tx, scope, PersonId::new(new.person_id)?)
                     .await?;
             if person.kind() != PersonKind::Human {
                 return Err(WorkforceError::NotHuman);

@@ -262,7 +262,7 @@ impl WriteHandler for PerformanceWrite {
                 })?;
             let connection = client.sql_client().await?;
             facade()?
-                .authorize_write(&*connection, scope, company_id, self.0.capability())
+                .authorize_write(connection, scope, company_id, self.0.capability())
                 .await
                 .map_err(refusal)?;
             Ok(json!({"company_id": company_id}).into())

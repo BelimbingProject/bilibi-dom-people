@@ -275,7 +275,7 @@ impl Performance {
         )
         .await?;
         self.workforce
-            .lock_working_employee(&w.tx, scope, company, prior.employee_id)
+            .lock_working_employee(w.tx, scope, company, prior.employee_id)
             .await?;
         if v::cutoff(&prior.cutoff_at)? > Timestamp::now() {
             return Err(PerformanceError::FutureCutoff);
@@ -344,7 +344,7 @@ impl Performance {
         let mut w = crate::access::write(tx, scope, company);
         let own = self
             .workforce
-            .lock_self_employee(&w.tx, scope, company, SELF_VIEW)
+            .lock_self_employee(w.tx, scope, company, SELF_VIEW)
             .await?;
         let review: Review = store::get(w.tx.sql(), scope, company, T::Review, id).await?;
         if review.employee_id != own.employee_id || review.status != "released" {
