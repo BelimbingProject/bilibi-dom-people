@@ -1,6 +1,7 @@
 //! Company progression policies and eligibility, ported from Bilimbi.People.Progression.
 //! This explanation never changes employment, position, promotion or pay.
 mod access;
+mod agent;
 mod contributions;
 mod explain;
 mod policies;
@@ -153,9 +154,9 @@ pub struct Progression {
     skills: Arc<Skills>,
     performance: Arc<Performance>,
 }
-struct Write<'a> {
-    tx: MutationTransaction<'a>,
-    tenant: i64,
-    company: i64,
-    actor: i64,
+pub(crate) struct Write<'a, 'b> {
+    pub(crate) tx: &'a mut MutationTransaction<'b>,
+    pub(crate) tenant: i64,
+    pub(crate) company: i64,
+    pub(crate) actor: i64,
 }

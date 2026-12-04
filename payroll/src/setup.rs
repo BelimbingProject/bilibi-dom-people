@@ -4,7 +4,7 @@ use crate::{
     store::{self, Kind},
     *,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationTransaction};
 use jiff::civil::Date;
 use serde_json::json;
 impl Payroll {
@@ -34,8 +34,23 @@ impl Payroll {
     ) -> Result<()> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.put_settings")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.put_settings"))
             .await?;
+        self.put_settings_in(&mut tx, scope, company, country, currencies)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    pub(crate) async fn put_settings_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        country: &str,
+        currencies: &[String],
+    ) -> Result<()> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let country = country.trim();
         if !(1..=100).contains(&country.chars().count())
             || currencies.len() > 20
@@ -52,12 +67,11 @@ impl Payroll {
         let target =
             Target::Company(OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?);
         self.settings
-            .put(&mut tx, scope, target, COUNTRY_KEY, json!(country))
+            .put(tx, scope, target, COUNTRY_KEY, json!(country))
             .await?;
         self.settings
-            .put(&mut tx, scope, target, CURRENCIES_KEY, json!(unique))
+            .put(tx, scope, target, CURRENCIES_KEY, json!(unique))
             .await?;
-        tx.commit().await?;
         Ok(())
     }
     pub async fn create_classification(
@@ -69,14 +83,26 @@ impl Payroll {
     ) -> Result<Classification> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
+            .mutations
             .begin(
                 c,
-                scope,
-                company,
-                MANAGE,
-                "people.payroll.create_classification",
+                scope.mutation_context("people.payroll.create_classification"),
             )
             .await?;
+        let row = self
+            .create_classification_in(&mut tx, scope, company, new)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_classification_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewClassification,
+    ) -> Result<Classification> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let code = input::text(&new.code, "code", 60)?;
         let name = input::text(&new.name, "name", 120)?;
         input::dates(new.effective_from, new.effective_to)?;
@@ -95,16 +121,14 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        let row = store::insert(
-            &mut tx,
+        store::insert(
+            tx,
             scope,
             company,
             Kind::Classification,
             json!({"code":code,"name":name,"effective_from":from,"effective_to":to}),
         )
-        .await?;
-        tx.commit().await?;
-        Ok(row)
+        .await
     }
     pub async fn create_item(
         &self,
@@ -115,8 +139,21 @@ impl Payroll {
     ) -> Result<Item> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.create_item")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.create_item"))
             .await?;
+        let row = self.create_item_in(&mut tx, scope, company, new).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_item_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewItem,
+    ) -> Result<Item> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let code = input::text(&new.code, "code", 60)?;
         let name = input::text(&new.name, "name", 120)?;
         input::dates(new.effective_from, new.effective_to)?;
@@ -157,9 +194,7 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        let row=store::insert(&mut tx,scope,company,Kind::Item,json!({"code":code,"name":name,"classification_id":new.classification_id,"currency":new.currency,"amount":new.amount.to_string(),"effective_from":from,"effective_to":to})).await?;
-        tx.commit().await?;
-        Ok(row)
+        store::insert(tx,scope,company,Kind::Item,json!({"code":code,"name":name,"classification_id":new.classification_id,"currency":new.currency,"amount":new.amount.to_string(),"effective_from":from,"effective_to":to})).await
     }
     pub async fn create_period(
         &self,
@@ -170,8 +205,21 @@ impl Payroll {
     ) -> Result<Period> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.create_period")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.create_period"))
             .await?;
+        let row = self.create_period_in(&mut tx, scope, company, new).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_period_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewPeriod,
+    ) -> Result<Period> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let code = input::text(&new.code, "code", 60)?;
         if new.ends_on < new.starts_on {
             return Err(PayrollError::Invalid(vec![FieldError::new(
@@ -203,16 +251,14 @@ impl Payroll {
                 "must not overlap another period",
             )]));
         }
-        let row = store::insert(
-            &mut tx,
+        store::insert(
+            tx,
             scope,
             company,
             Kind::Period,
             json!({"code":code,"starts_on":from,"ends_on":to,"pay_on":new.pay_on.to_string()}),
         )
-        .await?;
-        tx.commit().await?;
-        Ok(row)
+        .await
     }
     /// Company catalogs, through their owners. A non-current Workforce read refuses this read.
     pub async fn sources(&self, db: &Db, scope: &Scope, company: i64) -> Result<Sources> {
@@ -271,8 +317,21 @@ impl Payroll {
     ) -> Result<Mapping> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.create_mapping")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.create_mapping"))
             .await?;
+        let row = self.create_mapping_in(&mut tx, scope, company, new).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_mapping_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewMapping,
+    ) -> Result<Mapping> {
+        self.guard(tx, scope, company, MANAGE).await?;
         input::dates(new.effective_from, new.effective_to)?;
         let key = input::text(&new.source_key, "source_key", 100)?;
         let from = new.effective_from.to_string();
@@ -312,9 +371,7 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        let row=store::insert(&mut tx,scope,company,Kind::Mapping,json!({"source_kind":new.source_kind,"source_key":key,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await?;
-        tx.commit().await?;
-        Ok(row)
+        store::insert(tx,scope,company,Kind::Mapping,json!({"source_kind":new.source_kind,"source_key":key,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await
     }
     /// Every active rule not ended by as_of, including future-effective versions.
     pub async fn attendance_allowances(
@@ -353,13 +410,26 @@ impl Payroll {
     ) -> Result<AttendanceAllowanceMapping> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
+            .mutations
             .begin(
                 c,
-                scope,
-                company,
-                ATTENDANCE_MAPPINGS_MANAGE,
-                "people.payroll.create_attendance_allowance_mapping",
+                scope.mutation_context("people.payroll.create_attendance_allowance_mapping"),
             )
+            .await?;
+        let row = self
+            .create_attendance_allowance_mapping_in(&mut tx, scope, company, new)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_attendance_allowance_mapping_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewAttendanceAllowanceMapping,
+    ) -> Result<AttendanceAllowanceMapping> {
+        self.guard(tx, scope, company, ATTENDANCE_MAPPINGS_MANAGE)
             .await?;
         input::dates(new.effective_from, new.effective_to)?;
         let code = input::text(new.attendance_rule_code.trim(), "attendance_rule_code", 40)?;
@@ -401,9 +471,7 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        let row=store::insert(&mut tx,scope,company,Kind::AttendanceMapping,json!({"attendance_rule_code":code,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await?;
-        tx.commit().await?;
-        Ok(row)
+        store::insert(tx,scope,company,Kind::AttendanceMapping,json!({"attendance_rule_code":code,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await
     }
     pub async fn lock_run(
         &self,
@@ -414,11 +482,25 @@ impl Payroll {
     ) -> Result<Run> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.lock_run")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.lock_run"))
             .await?;
-        let result = store::lock_run(&mut tx, scope, company, run).await?;
+        let result = self.lock_run_in(&mut tx, scope, company, run).await?;
         tx.commit().await?;
         Ok(result)
+    }
+    pub(crate) async fn lock_run_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: i64,
+    ) -> Result<Run> {
+        self.guard(tx, scope, company, MANAGE).await?;
+        self.step_up
+            .require(scope, crate::STEP_UP_LOCK, &format!("run:{run}"))
+            .await?;
+        store::lock_run(tx, scope, company, run).await
     }
 }
 fn same_currency(items: &[Item], id: i64, currency: &str) -> bool {

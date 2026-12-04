@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 askama.workspace = true
+bilibi-agent-api.workspace = true
 bilibi-menu.workspace = true
 bilibi-ui.workspace = true
 bilibi-settings.workspace = true

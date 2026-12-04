@@ -284,18 +284,33 @@ impl Leave {
                 "people.leave.enqueue_carry_forward",
             )
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, POLICIES_MANAGE).await?;
         let job = self
-            .queue
-            .enqueue_for(
-                &mut tx,
-                scope,
-                crate::worker::WORKER,
-                json!({"company_id":company_id,"from_year":from_year}),
-            )
+            .enqueue_carry_forward_in(&mut tx, scope, company_id, from_year)
             .await?;
         tx.commit().await?;
         Ok(job)
+    }
+
+    pub(crate) async fn enqueue_carry_forward_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        from_year: i32,
+    ) -> Result<bilibi_queue::JobRef> {
+        if company_id <= 0 || !(1900..=9997).contains(&from_year) {
+            return Err(LeaveError::InvalidCarryForward);
+        }
+        self.lock_policy(tx, scope, company_id).await?;
+        self.queue
+            .enqueue_for(
+                tx,
+                scope,
+                crate::worker::WORKER,
+                json!({"company_id": company_id, "from_year": from_year}),
+            )
+            .await
+            .map_err(LeaveError::from)
     }
 }
 async fn blocking_year(

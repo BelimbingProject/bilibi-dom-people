@@ -29,14 +29,46 @@ const ASSIGN_FAILED: &str = "The assignment could not be recorded with those det
 struct Core {
     organisation: Arc<Organisation>,
     workforce: Arc<Workforce>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(organisation: Arc<Organisation>, workforce: Arc<Workforce>) -> Self {
+    pub(crate) fn new(
+        organisation: Arc<Organisation>,
+        workforce: Arc<Workforce>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
         Self(Arc::new(Core {
             organisation,
             workforce,
+            contracts,
         }))
+    }
+}
+impl Core {
+    async fn write(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> crate::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event: "confirm_assignment",
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(crate::agent::page_error)
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -310,7 +342,13 @@ impl Explorer {
         }
         Ok(())
     }
-    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
         if matches!(
@@ -408,10 +446,25 @@ impl Explorer {
                         position,
                         input,
                     }) => {
+                        let mut value = serde_json::json!({
+                            "company_id": company,
+                            "position_id": position,
+                            "employee_id": input.employee_id,
+                            "kind": input.kind,
+                            "effective_from": input.effective_from.to_string(),
+                        });
+                        if let Some(end) = input.effective_to {
+                            value["effective_to"] = serde_json::json!(end.to_string());
+                        }
                         match self
                             .core
-                            .organisation
-                            .assign(db, scope, company, position, &input)
+                            .write(
+                                db,
+                                scope,
+                                credential,
+                                "people.organisation.assignment.create",
+                                value,
+                            )
                             .await
                         {
                             Ok(_) => {
@@ -428,8 +481,17 @@ impl Explorer {
                     }) => {
                         match self
                             .core
-                            .organisation
-                            .end_assignment(db, scope, company, assignment, day)
+                            .write(
+                                db,
+                                scope,
+                                credential,
+                                "people.organisation.assignment.end",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "assignment_id": assignment,
+                                    "effective_to": day.to_string(),
+                                }),
+                            )
                             .await
                         {
                             Ok(_) => {
@@ -803,7 +865,10 @@ impl LiveState<Scope, Error> for Explorer {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.normalize();
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {

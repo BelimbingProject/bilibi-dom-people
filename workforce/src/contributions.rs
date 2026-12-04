@@ -44,7 +44,7 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/authz", "base/database", "base/module_registry", "base/party_ids",
+            "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids",
             "base/ports", "base/principal_directory", "base/settings", "base/tenancy", "base/ui",
             "core/affiliation", "core/company", "core/person",
         ],
@@ -64,12 +64,14 @@ inventory::submit! {
                     ports: services.get(bilibi_ports::SERVICE)?,
                 });
                 crate::directory_port::install(facade.clone());
+                crate::agent::bind(facade.clone())?;
                 Ok(facade)
             },
         }, Service {
             id: PAGES,
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
                 services.get(SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }],
     }
@@ -115,7 +117,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, WORKING_STATUSES_KEY, proven
 })) }
 
 // Bilimbi Workforce.Web.SettingsLive; this page has no menu leaf.
-const PAGES: &str = "people/workforce.pages";
+pub(crate) const PAGES: &str = "people/workforce.pages";
 inventory::submit! {
     Contribution::new(ROUTES, "people/workforce.settings", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
         method: Method::Get, path: "/people/workforce/settings", service: PAGES, operation: "settings",
@@ -124,8 +126,9 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES, contracts: &[],
-        pending: Pending::Every { reason: "Working statuses write through the Workforce facade; no operation contract has been reviewed for this setting." },
+        service: PAGES,
+        contracts: &[("save_statuses", "people.workforce.working_statuses.replace")],
+        pending: Pending::None,
     })
 }
 inventory::submit! {

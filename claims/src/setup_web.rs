@@ -2,7 +2,7 @@
 //! Lists use the shared FlexTable; the reference has no sorting or paging.
 use crate::{
     AssignableEmployee, Assignment, Category, ClaimType, Claims, ClaimsError, FieldError,
-    NewAssignment, NewCategory, NewClaimType, NewPolicy, Policy, MANAGE,
+    NewAssignment, NewPolicy, Policy, MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -19,7 +19,7 @@ use bilibi_ui::{
 };
 use jiff::civil::Date;
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -82,10 +82,43 @@ const TABLES: [TableSpec; 5] = [
     ),
 ];
 
-pub(crate) struct Pages(Arc<Claims>);
+pub(crate) struct Pages(Arc<Core>);
+struct Core {
+    claims: Arc<Claims>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
+}
 impl Pages {
-    pub(crate) fn new(claims: Arc<Claims>) -> Self {
-        Self(claims)
+    pub(crate) fn new(
+        claims: Arc<Claims>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core { claims, contracts }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, ClaimsError> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: SERVICE,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::setup_agent::page_error)
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -134,7 +167,7 @@ struct PendingEnd {
     kind: EndKind,
 }
 struct Setup {
-    claims: Arc<Claims>,
+    core: Arc<Core>,
     list: ListState,
     columns: Vec<ListColumns>,
     companies: Vec<CompanySummary>,
@@ -153,9 +186,9 @@ struct Setup {
     flash: Option<(StatusKind, String)>,
 }
 impl Setup {
-    fn new(claims: Arc<Claims>, query: &HashMap<String, String>) -> Result<Self> {
+    fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
-            claims,
+            core,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
             columns: TABLES
                 .iter()
@@ -240,19 +273,23 @@ impl Setup {
         }
         self.company = company;
         self.instance =
-            Some(bilibi_system::Instance::resolve(&self.claims.settings, &**client).await?);
+            Some(bilibi_system::Instance::resolve(&self.core.claims.settings, &**client).await?);
         self.clear_records();
         if let Some(company) = company {
             self.list
                 .filters
                 .insert("company_id".into(), company.to_string());
             let loaded = async {
-                self.currencies = self.claims.currencies(db, scope, company).await?;
-                self.categories = self.claims.categories(db, scope, company).await?;
-                self.types = self.claims.claim_types(db, scope, company).await?;
-                self.assignments = self.claims.assignments(db, scope, company).await?;
-                self.policies = self.claims.policies(db, scope, company).await?;
-                self.employees = self.claims.assignable_employees(db, scope, company).await?;
+                self.currencies = self.core.claims.currencies(db, scope, company).await?;
+                self.categories = self.core.claims.categories(db, scope, company).await?;
+                self.types = self.core.claims.claim_types(db, scope, company).await?;
+                self.assignments = self.core.claims.assignments(db, scope, company).await?;
+                self.policies = self.core.claims.policies(db, scope, company).await?;
+                self.employees = self
+                    .core
+                    .claims
+                    .assignable_employees(db, scope, company)
+                    .await?;
                 Ok::<_, ClaimsError>(())
             }
             .await;
@@ -305,6 +342,7 @@ impl Setup {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let event = text(payload, "type");
@@ -361,7 +399,7 @@ impl Setup {
             return Ok(());
         }
         if event == "confirm_end" {
-            return self.confirm(db, scope).await;
+            return self.confirm(db, scope, credential).await;
         }
         let Some(company) = self.company else {
             return Ok(());
@@ -377,21 +415,31 @@ impl Setup {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                self.claims
-                    .put_currencies(db, scope, company, &codes)
+                self.core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "save_currencies",
+                        "people.claims.currencies.replace",
+                        json!({"company_id": company, "currencies": codes}),
+                    )
                     .await
                     .map(|_| ())
             }
             "create_category" => self
-                .claims
-                .create_category(
+                .core
+                .submit(
                     db,
                     scope,
-                    company,
-                    &NewCategory {
-                        code: text(payload, "category[code]").into(),
-                        name: text(payload, "category[name]").into(),
-                    },
+                    credential,
+                    "create_category",
+                    "people.claims.category.create",
+                    json!({
+                        "company_id": company,
+                        "code": text(payload, "category[code]"),
+                        "name": text(payload, "category[name]")
+                    }),
                 )
                 .await
                 .map(|_| ()),
@@ -400,37 +448,58 @@ impl Setup {
                     id(payload, "value").and_then(|id| self.categories.iter().find(|c| c.id == id));
                 match category {
                     Some(c) => self
-                        .claims
-                        .set_category_active(db, scope, company, c.id, !c.active)
+                        .core
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "toggle_category",
+                            "people.claims.category.active",
+                            json!({"company_id": company, "id": c.id, "active": !c.active}),
+                        )
                         .await
                         .map(|_| ()),
                     None => Err(ClaimsError::NotFound),
                 }
             }
-            "create_claim_type" => self
-                .claims
-                .create_claim_type(
-                    db,
-                    scope,
-                    company,
-                    &NewClaimType {
-                        category_id: id(payload, "claim_type[category_id]").unwrap_or(0),
-                        code: text(payload, "claim_type[code]").into(),
-                        name: text(payload, "claim_type[name]").into(),
-                        receipt_requirement: text(payload, "claim_type[receipt_requirement]")
-                            .into(),
-                        eligibility: Some(text(payload, "claim_type[eligibility]").into()),
-                    },
-                )
-                .await
-                .map(|_| ()),
+            "create_claim_type" => {
+                let eligibility = text(payload, "claim_type[eligibility]");
+                let mut input = json!({
+                    "company_id": company,
+                    "category_id": id(payload, "claim_type[category_id]").unwrap_or(0),
+                    "code": text(payload, "claim_type[code]"),
+                    "name": text(payload, "claim_type[name]"),
+                    "receipt_requirement": text(payload, "claim_type[receipt_requirement]")
+                });
+                if !eligibility.is_empty() {
+                    input["eligibility"] = Value::String(eligibility.to_owned());
+                }
+                self.core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "create_claim_type",
+                        "people.claims.claim_type.create",
+                        input,
+                    )
+                    .await
+                    .map(|_| ())
+            }
             "toggle_claim_type" => {
                 let claim_type =
                     id(payload, "value").and_then(|id| self.types.iter().find(|t| t.id == id));
                 match claim_type {
                     Some(t) => self
-                        .claims
-                        .set_claim_type_active(db, scope, company, t.id, !t.active)
+                        .core
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "toggle_claim_type",
+                            "people.claims.claim_type.active",
+                            json!({"company_id": company, "id": t.id, "active": !t.active}),
+                        )
                         .await
                         .map(|_| ()),
                     None => Err(ClaimsError::NotFound),
@@ -438,8 +507,21 @@ impl Setup {
             }
             "create_assignment" => match parse_assignment(payload) {
                 Ok(new) => self
-                    .claims
-                    .create_assignment(db, scope, company, &new)
+                    .core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "create_assignment",
+                        "people.claims.assignment.create",
+                        without_nulls(json!({
+                            "company_id": company,
+                            "code": new.code,
+                            "name": new.name,
+                            "effective_from": new.effective_from.to_string(),
+                            "effective_to": new.effective_to.map(|date| date.to_string())
+                        })),
+                    )
                     .await
                     .map(|_| ()),
                 Err(e) => Err(e),
@@ -452,14 +534,19 @@ impl Setup {
                     ids(payload, "filters[employee_ids][]"),
                 ) {
                     (Ok(types), Ok(employees)) => self
-                        .claims
-                        .set_assignment_members(
+                        .core
+                        .submit(
                             db,
                             scope,
-                            company,
-                            id(payload, "assignment_id").unwrap_or(0),
-                            &types,
-                            &employees,
+                            credential,
+                            "save_assignment_members",
+                            "people.claims.assignment.members.replace",
+                            json!({
+                                "company_id": company,
+                                "assignment_id": id(payload, "assignment_id").unwrap_or(0),
+                                "claim_type_ids": types,
+                                "employee_ids": employees
+                            }),
                         )
                         .await
                         .map(|_| ()),
@@ -468,8 +555,27 @@ impl Setup {
             }
             "create_policy" => match parse_policy(payload) {
                 Ok(new) => self
-                    .claims
-                    .create_policy(db, scope, company, &new)
+                    .core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "create_policy",
+                        "people.claims.policy.create",
+                        without_nulls(json!({
+                            "company_id": company,
+                            "claim_type_id": new.claim_type_id,
+                            "effective_from": new.effective_from.to_string(),
+                            "effective_to": new.effective_to.map(|date| date.to_string()),
+                            "currency": new.currency,
+                            "per_claim_limit": new.per_claim_limit.map(|amount| amount.to_string()),
+                            "monthly_limit": new.monthly_limit.map(|amount| amount.to_string()),
+                            "yearly_limit": new.yearly_limit.map(|amount| amount.to_string()),
+                            "receipt_threshold": new
+                                .receipt_threshold
+                                .map(|amount| amount.to_string())
+                        })),
+                    )
                     .await
                     .map(|_| ()),
                 Err(e) => Err(e),
@@ -534,33 +640,40 @@ impl Setup {
         }
         Ok(())
     }
-    async fn confirm(&mut self, db: &mut bilibi_database::Db, scope: &Scope) -> Result<()> {
+    async fn confirm(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+    ) -> Result<()> {
         let Some(pending) = self.pending.take() else {
             return Ok(());
         };
-        let result = match pending.kind {
-            EndKind::Policy => self
-                .claims
-                .end_policy(db, scope, pending.company, pending.id, pending.date)
-                .await
-                .map(|_| ()),
-            EndKind::Assignment => self
-                .claims
-                .end_assignment(db, scope, pending.company, pending.id, pending.date)
-                .await
-                .map(|_| ()),
+        let (contract, success) = match pending.kind {
+            EndKind::Policy => ("people.claims.policy.end", "Policy end date saved."),
+            EndKind::Assignment => ("people.claims.assignment.end", "Assignment end date saved."),
         };
+        let result = self
+            .core
+            .submit(
+                db,
+                scope,
+                credential,
+                "confirm_end",
+                contract,
+                json!({
+                    "company_id": pending.company,
+                    "id": pending.id,
+                    "effective_to": pending.date.to_string()
+                }),
+            )
+            .await
+            .map(|_| ());
         match result {
             Ok(()) => {
                 self.drafts.remove(&self.error_form);
                 self.errors.clear();
-                self.message(
-                    StatusKind::Success,
-                    match pending.kind {
-                        EndKind::Policy => "Policy end date saved.",
-                        EndKind::Assignment => "Assignment end date saved.",
-                    },
-                );
+                self.message(StatusKind::Success, success);
             }
             Err(e) => self.refused(e, "Choose an end date on or after the start date."),
         }
@@ -1091,7 +1204,8 @@ impl LiveState<Scope, Error> for Setup {
                 }
                 LiveInput::Event(payload) => {
                     self.load(request.db, request.scope).await?;
-                    self.event(request.db, request.scope, payload).await?;
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?;
                 }
             }
             self.load(request.db, request.scope).await?;
@@ -1120,6 +1234,16 @@ struct View<'a> {
     sections: Vec<Section>,
     empty: Html,
     confirmation: Html,
+}
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(_, item)| !item.is_null())
+                .collect(),
+        ),
+        other => other,
+    }
 }
 fn render(template: &impl Template) -> Result<Html> {
     Html::render(template).map_err(|_| Error::Internal)

@@ -22,7 +22,7 @@ pub(super) fn bind(attendance: Arc<Attendance>) -> bilibi_module_registry::Resul
     })
 }
 
-fn attendance() -> bilibi_agent_api::Result<&'static Attendance> {
+pub(crate) fn attendance() -> bilibi_agent_api::Result<&'static Attendance> {
     ATTENDANCE
         .get()
         .map(Arc::as_ref)
@@ -123,6 +123,12 @@ impl WriteHandler for RecordClock {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
 
     fn preview<'a>(
         &'a self,
@@ -158,12 +164,14 @@ impl WriteHandler for RecordClock {
                 .record_clock_for_agent(tx, scope, company_id, employee_id, &clock)
                 .await
                 .map_err(map_error)?;
+            let event = recorded.event;
             Ok(json!({
-                "id": recorded.id,
-                "event_type": recorded.event_type.as_str(),
-                "occurred_at": recorded.occurred_at.to_string(),
-                "timezone": recorded.timezone,
-                "source": recorded.source,
+                "id": event.id,
+                "event_type": event.event_type.as_str(),
+                "occurred_at": event.occurred_at.to_string(),
+                "timezone": event.timezone,
+                "source": event.source,
+                "changed": recorded.changed,
             })
             .into())
         })

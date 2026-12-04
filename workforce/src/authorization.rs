@@ -69,6 +69,26 @@ pub async fn authorize_company_proof(
         .ok_or(WorkforceError::NotFound)
 }
 
+pub(crate) async fn authorize_workspace_employment(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    update: bool,
+    department: bool,
+) -> Result<()> {
+    authorize(client, scope, company_id, crate::EMPLOYEE_WORKSPACE_VIEW).await?;
+    if update {
+        authorize(client, scope, company_id, crate::EMPLOYMENT_VIEW).await?;
+        if department {
+            authorize(client, scope, company_id, "admin.company.view").await?;
+        }
+    } else {
+        authorize(client, scope, company_id, "admin.person.list").await?;
+        authorize(client, scope, company_id, "admin.affiliation.list").await?;
+    }
+    Ok(())
+}
+
 /// Authorizes as [`authorize`] does and returns the company summary, for a
 /// caller that renders the company it was authorized for.
 pub async fn authorize_company(

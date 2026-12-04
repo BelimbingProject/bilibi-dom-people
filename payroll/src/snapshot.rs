@@ -5,7 +5,7 @@ use crate::{
     store::{self, Kind},
     *,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationTransaction};
 use serde_json::json;
 use std::collections::BTreeSet;
 impl Payroll {
@@ -20,8 +20,24 @@ impl Payroll {
     ) -> Result<Run> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.freeze_setup")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.freeze_setup"))
             .await?;
+        let run = self
+            .freeze_setup_in(&mut tx, scope, company, period_id, currency)
+            .await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+    pub(crate) async fn freeze_setup_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        period_id: i64,
+        currency: &str,
+    ) -> Result<Run> {
+        self.guard(tx, scope, company, MANAGE).await?;
         self.workforce
             .company(tx.sql(), scope, company)
             .await?
@@ -148,9 +164,7 @@ impl Payroll {
             unmapped_sources.push(json!({"source_kind":"attendance","source_key":code,"name":name,"reason":"currency mismatch"}));
         }
         let snapshot = json!({"period":period,"items":items,"classifications":classifications,"mappings":mappings,"attendance_mappings":attendance_mappings,"unmapped_sources":unmapped_sources});
-        let run=store::insert(&mut tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await?;
-        tx.commit().await?;
-        Ok(run)
+        store::insert(tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await
     }
     /// Bilimbi's name for the same freeze; retained for page and follow-on callers.
     pub async fn create_run(

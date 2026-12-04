@@ -28,6 +28,18 @@ impl Performance {
             .require_current()?;
         Ok(())
     }
+    pub(crate) async fn authorize_write(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        capability: &str,
+    ) -> Result<()> {
+        if capability != crate::SELF_VIEW {
+            authorization::authorize(client, scope, company, crate::VIEW).await?;
+        }
+        self.authorize(client, scope, company, capability).await
+    }
     pub(crate) async fn begin<'a>(
         &self,
         client: &'a mut Client,
@@ -35,45 +47,56 @@ impl Performance {
         company: i64,
         capability: &str,
         action: &str,
-    ) -> Result<Write<'a>> {
-        self.authorize(&*client, scope, company, capability).await?;
+    ) -> Result<bilibi_database::MutationTransaction<'a>> {
+        self.authorize_write(&*client, scope, company, capability)
+            .await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
-        let tx = self
+        let mut tx = self
             .mutations
             .begin(
                 client,
                 scope.mutation_context(format!("people.performance.{action}")),
             )
             .await?;
+        self.guard(&mut tx, scope, company, capability).await?;
+        Ok(tx)
+    }
+    /// The company lock and a fresh capability check on the caller's transaction.
+    pub(crate) async fn guard(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        capability: &str,
+    ) -> Result<()> {
+        if scope.impersonator().is_some() {
+            return Err(E::ImpersonationRefused);
+        }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-        self.authorize(tx.sql(), scope, company, capability).await?;
-        Ok(Write {
-            tx,
-            tenant: scope.tenant(),
-            company,
-            actor: scope.user(),
-        })
+        self.authorize_write(tx.sql(), scope, company, capability)
+            .await?;
+        Ok(())
     }
     /// A proposal/evidence author acts as their current linked employee;
     /// re-prove that link inside the employment lock before sibling rows.
     pub(crate) async fn require_report(
         &self,
-        w: &Write<'_>,
+        w: &Write<'_, '_>,
         scope: &Scope,
         employee: i64,
         capability: &str,
     ) -> Result<()> {
         let own = self
             .workforce
-            .lock_self_employee(&w.tx, scope, w.company, capability)
+            .lock_self_employee(w.tx, scope, w.company, capability)
             .await?;
         if own.employee_id == employee {
             return Err(E::OutOfReach);
         }
         self.workforce
-            .lock_working_employee(&w.tx, scope, w.company, employee)
+            .lock_working_employee(w.tx, scope, w.company, employee)
             .await?;
         let employee = self
             .workforce
@@ -91,7 +114,7 @@ impl Performance {
     }
     pub(crate) async fn independent(
         &self,
-        w: &Write<'_>,
+        w: &Write<'_, '_>,
         scope: &Scope,
         employee: i64,
         author: i64,
@@ -102,7 +125,7 @@ impl Performance {
         }
         if self
             .workforce
-            .owns_employee(&w.tx, scope, w.company, employee, capability)
+            .owns_employee(w.tx, scope, w.company, employee, capability)
             .await?
         {
             return Err(E::SelfApproval);
@@ -138,5 +161,18 @@ impl Performance {
             }
             page += 1;
         }
+    }
+}
+
+pub(crate) fn write<'a, 'b>(
+    tx: &'a mut bilibi_database::MutationTransaction<'b>,
+    scope: &Scope,
+    company: i64,
+) -> Write<'a, 'b> {
+    Write {
+        tx,
+        tenant: scope.tenant(),
+        company,
+        actor: scope.user(),
     }
 }

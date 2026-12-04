@@ -21,6 +21,7 @@
 //! See `README.md`.
 mod access;
 mod adjustments;
+mod agent_errors;
 mod agent_operations;
 mod allowances;
 mod clock;
@@ -28,10 +29,12 @@ mod contributions;
 mod locations;
 mod rosters;
 mod rules;
+mod settings_agent;
 mod settings_web;
 mod shifts;
 mod web;
 mod workflow;
+mod workflow_agent;
 
 pub use adjustments::{AdjustmentRequest, NewAdjustment, PendingAdjustment};
 pub use allowances::{AllowanceRule, NewAllowanceRule};
@@ -231,11 +234,29 @@ impl Attendance {
                     scope.mutation_context("people.attendance.put_rules"),
                 )
                 .await?;
-            access::lock_rules_company(&tx, scope, company_id).await?;
-            rules::write(&mut tx, &self.settings, scope, &company, changes).await?;
+            self.put_rules_in(&mut tx, scope, company_id, changes)
+                .await?;
             tx.commit().await?;
         }
         rules::read(&**client, &self.settings, scope, &company).await
+    }
+
+    /// Replaces the company's rules on the caller's transaction. An empty
+    /// change takes the lock and writes nothing.
+    pub(crate) async fn put_rules_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        changes: &RuleChanges,
+    ) -> Result<()> {
+        rules::validate(changes)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
+        rules::write(tx, &self.settings, scope, &company, changes).await
     }
 
     /// Records one clock fact for a working employee of the company and
@@ -284,7 +305,7 @@ impl Attendance {
             .record_clock_locked(&mut tx, scope, company_id, employee_id, input)
             .await?;
         tx.commit().await?;
-        Ok(recorded)
+        Ok(recorded.event)
     }
 
     /// Agent API's reviewed-write adapter: rechecks its capability after the
@@ -296,7 +317,7 @@ impl Attendance {
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
-    ) -> Result<ClockEvent> {
+    ) -> Result<clock::RecordedClock> {
         access::lock_company(tx, scope, company_id).await?;
         bilibi_people_workforce::authorization::authorize(
             tx.sql(),
@@ -316,7 +337,7 @@ impl Attendance {
         company_id: i64,
         employee_id: i64,
         input: &ClockInput,
-    ) -> Result<ClockEvent> {
+    ) -> Result<clock::RecordedClock> {
         access::require_employee(&self.workforce, tx.sql(), scope, company_id, employee_id).await?;
         let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
         // Resolve policy and active locations after taking the company lock:
@@ -457,7 +478,7 @@ impl Attendance {
             RULES_MANAGE,
         )
         .await?;
-        let valid = shifts::validate(new).map_err(AttendanceError::Invalid)?;
+        shifts::validate(new).map_err(AttendanceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -465,11 +486,24 @@ impl Attendance {
                 scope.mutation_context("people.attendance.create_shift_template"),
             )
             .await?;
-        access::lock_rules_company(&tx, scope, company_id).await?;
-        shifts::check_code(tx.sql(), scope.tenant(), company_id, &valid.code).await?;
-        let template = shifts::insert(&mut tx, scope.tenant(), company_id, valid).await?;
+        let template = self
+            .create_shift_template_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(template)
+    }
+
+    pub(crate) async fn create_shift_template_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewShiftTemplate,
+    ) -> Result<ShiftTemplate> {
+        let valid = shifts::validate(new).map_err(AttendanceError::Invalid)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        shifts::check_code(tx.sql(), scope.tenant(), company_id, &valid.code).await?;
+        shifts::insert(tx, scope.tenant(), company_id, valid).await
     }
 
     /// Retires or reactivates a shift template
@@ -492,7 +526,7 @@ impl Attendance {
             RULES_MANAGE,
         )
         .await?;
-        let status = valid_status(status)?;
+        valid_status(status)?;
         let mut tx = self
             .mutations
             .begin(
@@ -500,10 +534,24 @@ impl Attendance {
                 scope.mutation_context("people.attendance.set_shift_template_status"),
             )
             .await?;
-        access::lock_rules_company(&tx, scope, company_id).await?;
-        let template = shifts::set_status(&mut tx, scope, company_id, template_id, status).await?;
+        let template = self
+            .set_shift_template_status_in(&mut tx, scope, company_id, template_id, status)
+            .await?;
         tx.commit().await?;
         Ok(template)
+    }
+
+    pub(crate) async fn set_shift_template_status_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        template_id: i64,
+        status: &str,
+    ) -> Result<ShiftTemplate> {
+        let status = valid_status(status)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        shifts::set_status(tx, scope, company_id, template_id, status).await
     }
 
     /// The company's clocking locations, active first then by code (Bilimbi
@@ -538,7 +586,7 @@ impl Attendance {
             RULES_MANAGE,
         )
         .await?;
-        let valid = locations::validate(new).map_err(AttendanceError::Invalid)?;
+        locations::validate(new).map_err(AttendanceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -546,11 +594,24 @@ impl Attendance {
                 scope.mutation_context("people.attendance.create_clocking_location"),
             )
             .await?;
-        access::lock_rules_company(&tx, scope, company_id).await?;
-        locations::check_code(tx.sql(), scope.tenant(), company_id, &valid.code).await?;
-        let location = locations::insert(&mut tx, scope.tenant(), company_id, valid).await?;
+        let location = self
+            .create_clocking_location_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(location)
+    }
+
+    pub(crate) async fn create_clocking_location_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewClockingLocation,
+    ) -> Result<ClockingLocation> {
+        let valid = locations::validate(new).map_err(AttendanceError::Invalid)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        locations::check_code(tx.sql(), scope.tenant(), company_id, &valid.code).await?;
+        locations::insert(tx, scope.tenant(), company_id, valid).await
     }
 
     /// Retires or reactivates a clocking location
@@ -574,7 +635,7 @@ impl Attendance {
             RULES_MANAGE,
         )
         .await?;
-        let status = valid_status(status)?;
+        valid_status(status)?;
         let mut tx = self
             .mutations
             .begin(
@@ -582,11 +643,24 @@ impl Attendance {
                 scope.mutation_context("people.attendance.set_clocking_location_status"),
             )
             .await?;
-        access::lock_rules_company(&tx, scope, company_id).await?;
-        let location =
-            locations::set_status(&mut tx, scope, company_id, location_id, status).await?;
+        let location = self
+            .set_clocking_location_status_in(&mut tx, scope, company_id, location_id, status)
+            .await?;
         tx.commit().await?;
         Ok(location)
+    }
+
+    pub(crate) async fn set_clocking_location_status_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        location_id: i64,
+        status: &str,
+    ) -> Result<ClockingLocation> {
+        let status = valid_status(status)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        locations::set_status(tx, scope, company_id, location_id, status).await
     }
 }
 

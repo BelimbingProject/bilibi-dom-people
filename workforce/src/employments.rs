@@ -416,6 +416,54 @@ pub(crate) fn validate_change(
     }
 }
 
+/// One inline employment field as the employee page posts it: empty dates
+/// and ids clear the stored value.
+pub(crate) fn field_change(key: &str, value: &str, version: i64) -> Result<EmploymentChange> {
+    let mut change = EmploymentChange::at(version);
+    let field = match key {
+        "employee_number" => "employee_number",
+        "employment_type" => "employment_type",
+        "status" => "status",
+        "employment_start" => "employment_start",
+        "employment_end" => "employment_end",
+        "supervisor_employment_id" => "supervisor_employment_id",
+        "department_id" => "department_id",
+        _ => "field",
+    };
+    let invalid = || WorkforceError::Invalid(vec![FieldError::new(field, "is invalid")]);
+    match key {
+        "employee_number" => change.employee_number = Some(value.into()),
+        "employment_type" => change.employment_type = Some(value.into()),
+        "status" => change.status = Some(value.into()),
+        "employment_start" | "employment_end" => {
+            let date = if value.is_empty() {
+                None
+            } else {
+                Some(value.parse::<Date>().map_err(|_| invalid())?)
+            };
+            if key == "employment_start" {
+                change.employment_start = Some(date);
+            } else {
+                change.employment_end = Some(date);
+            }
+        }
+        "supervisor_employment_id" | "department_id" => {
+            let id = if value.is_empty() {
+                None
+            } else {
+                Some(bilibi_ui::params::positive_id(Some(value)).ok_or_else(invalid)?)
+            };
+            if key == "supervisor_employment_id" {
+                change.supervisor_employment_id = Some(id);
+            } else {
+                change.department_id = Some(id);
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(change)
+}
+
 /// A taken number (other than `except`'s own), a supervisor who is not a
 /// working employee of the company, and a department that is not the
 /// company's, as field errors.

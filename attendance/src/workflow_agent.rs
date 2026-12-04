@@ -1,0 +1,472 @@
+//! Reviewed roster, self-service and approval writes. Pages and AI Connect call these.
+use crate::{
+    agent_operations::attendance, AttendanceError, EventType, NewAdjustment, RosterValue,
+    ADJUSTMENTS_APPROVE, MODULE, ROSTER_MANAGE, SELF_VIEW,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_people_workforce::{authorization, FieldError};
+use bilibi_tenancy::{Channel, Scope};
+use jiff::civil::Date;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn refusal(error: AttendanceError) -> bilibi_agent_api::Error {
+    match error {
+        AttendanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
+        AttendanceError::NotFound => bilibi_agent_api::Error::NotFound,
+        AttendanceError::CompanyArchived => bilibi_agent_api::Error::Backend(Error::Conflict),
+        AttendanceError::Failed(error) => error.into(),
+        AttendanceError::Invalid(errors) => {
+            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for error in errors {
+                fields
+                    .entry(error.field.to_owned())
+                    .or_default()
+                    .push(error.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(fields)
+        }
+        other => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
+            "attendance".into(),
+            vec![other.to_string()],
+        )])),
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(value: &Value) -> bilibi_agent_api::Result<T> {
+    serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
+}
+
+async fn allow(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    capability: &str,
+) -> bilibi_agent_api::Result<()> {
+    let connection = client.sql_client().await?;
+    authorization::authorize(connection, scope, company_id, capability)
+        .await
+        .map_err(AttendanceError::from)
+        .map_err(refusal)?;
+    Ok(())
+}
+
+fn company_id(value: &Value) -> bilibi_agent_api::Result<i64> {
+    value
+        .get("company_id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .ok_or(Error::Invalid.into())
+}
+
+fn date(field: &'static str, value: &str) -> bilibi_agent_api::Result<Date> {
+    value.parse().map_err(|_| {
+        refusal(AttendanceError::Invalid(vec![FieldError::new(
+            field,
+            "is invalid",
+        )]))
+    })
+}
+
+fn decimal(field: &'static str, value: &str) -> bilibi_agent_api::Result<Decimal> {
+    Decimal::from_str_exact(value).map_err(|_| {
+        refusal(AttendanceError::Invalid(vec![FieldError::new(
+            field,
+            "is invalid",
+        )]))
+    })
+}
+
+fn punch(value: &str) -> bilibi_agent_api::Result<EventType> {
+    EventType::parse(value)
+        .filter(|kind| matches!(kind, EventType::In | EventType::Out))
+        .ok_or_else(|| refusal(AttendanceError::InvalidEvent))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanInput {
+    company_id: i64,
+    employee_id: i64,
+    on_date: String,
+    kind: String,
+    #[serde(default)]
+    shift_template_id: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishInput {
+    company_id: i64,
+    from: String,
+    to: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockBody {
+    company_id: i64,
+    event_type: String,
+    event_key: String,
+    #[serde(default)]
+    latitude: Option<String>,
+    #[serde(default)]
+    longitude: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitBody {
+    company_id: i64,
+    request_key: String,
+    event_type: String,
+    local_at: String,
+    reason: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelBody {
+    company_id: i64,
+    id: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecideBody {
+    company_id: i64,
+    id: i64,
+    decision: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+fn roster_value(input: &PlanInput) -> bilibi_agent_api::Result<RosterValue> {
+    let field = match (input.kind.as_str(), input.shift_template_id) {
+        ("none", None) => return Ok(RosterValue::None),
+        ("rest", None) => return Ok(RosterValue::Rest),
+        ("shift", Some(id)) if id > 0 => return Ok(RosterValue::Shift(id)),
+        ("none" | "rest" | "shift", _) => "shift_template_id",
+        _ => "kind",
+    };
+    Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+        field,
+        "is invalid",
+    )])))
+}
+
+fn span(from: Date, to: Date) -> bilibi_agent_api::Result<()> {
+    let days = to
+        .since(from)
+        .map_err(|_| refusal(AttendanceError::InvalidPeriod))?
+        .get_days()
+        + 1;
+    crate::rosters::period(from, days).map_err(refusal)?;
+    Ok(())
+}
+
+struct WorkflowWrite {
+    action: &'static str,
+    capability: &'static str,
+}
+impl WriteHandler for WorkflowWrite {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = company_id(value)?;
+            allow(client, scope, company_id, self.capability).await?;
+            match self.action {
+                "plan" => {
+                    let input: PlanInput = parse(value)?;
+                    date("on_date", &input.on_date)?;
+                    roster_value(&input)?;
+                }
+                "publish" => {
+                    let input: PublishInput = parse(value)?;
+                    span(date("from", &input.from)?, date("to", &input.to)?)?;
+                }
+                "clock" => {
+                    let input: ClockBody = parse(value)?;
+                    punch(&input.event_type)?;
+                    if let Some(latitude) = &input.latitude {
+                        decimal("latitude", latitude)?;
+                    }
+                    if let Some(longitude) = &input.longitude {
+                        decimal("longitude", longitude)?;
+                    }
+                }
+                "submit" => {
+                    let input: SubmitBody = parse(value)?;
+                    punch(&input.event_type)?;
+                }
+                "cancel" => {
+                    let _: CancelBody = parse(value)?;
+                }
+                "decide" => {
+                    let input: DecideBody = parse(value)?;
+                    if input.decision == "reject"
+                        && input
+                            .note
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                    {
+                        return Err(refusal(AttendanceError::NoteRequired));
+                    }
+                }
+                _ => return Err(Error::Invalid.into()),
+            }
+            Ok(json!({"company_id": company_id}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let facade = attendance()?;
+            match self.action {
+                "plan" => {
+                    let input: PlanInput = parse(value)?;
+                    let applied = facade
+                        .plan_roster_entry_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.employee_id,
+                            date("on_date", &input.on_date)?,
+                            roster_value(&input)?,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    let (entry, changed) = match applied {
+                        crate::rosters::Applied::Wrote(entry) => (entry, true),
+                        crate::rosters::Applied::Unchanged(entry) => (entry, false),
+                    };
+                    Ok(json!({"entry": entry, "changed": changed}).into())
+                }
+                "publish" => {
+                    let input: PublishInput = parse(value)?;
+                    let from = date("from", &input.from)?;
+                    let to = date("to", &input.to)?;
+                    let count = facade
+                        .publish_roster_in(tx, scope, input.company_id, from, to)
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!({"count": count}).into())
+                }
+                "clock" => {
+                    let input: ClockBody = parse(value)?;
+                    let recorded = facade
+                        .self_clock_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            punch(&input.event_type)?,
+                            &input.event_key,
+                            input
+                                .latitude
+                                .as_deref()
+                                .map(|value| decimal("latitude", value))
+                                .transpose()?,
+                            input
+                                .longitude
+                                .as_deref()
+                                .map(|value| decimal("longitude", value))
+                                .transpose()?,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    let mut result = json!(recorded.event);
+                    result["changed"] = json!(recorded.changed);
+                    Ok(result.into())
+                }
+                "submit" => {
+                    let input: SubmitBody = parse(value)?;
+                    let applied = facade
+                        .submit_adjustment_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            &NewAdjustment {
+                                request_key: input.request_key,
+                                event_type: punch(&input.event_type)?,
+                                local_at: input.local_at,
+                                reason: input.reason,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    let (saved, changed) = match applied {
+                        crate::adjustments::Applied::Wrote(saved) => (saved, true),
+                        crate::adjustments::Applied::Unchanged(saved) => (saved, false),
+                    };
+                    let mut result = json!(saved);
+                    result["changed"] = json!(changed);
+                    Ok(result.into())
+                }
+                "cancel" => {
+                    let input: CancelBody = parse(value)?;
+                    let saved = facade
+                        .cancel_adjustment_in(tx, scope, input.company_id, input.id)
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(saved).into())
+                }
+                "decide" => {
+                    let input: DecideBody = parse(value)?;
+                    let saved = facade
+                        .decide_adjustment_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.id,
+                            &input.decision,
+                            input.note.as_deref(),
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(saved).into())
+                }
+                _ => Err(Error::Invalid.into()),
+            }
+        })
+    }
+}
+
+fn object(required: &[&str], properties: Value) -> Value {
+    json!({
+        "type": "object",
+        "required": required,
+        "properties": properties,
+        "additionalProperties": false
+    })
+}
+
+macro_rules! workflow_op {
+    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident, $channels:expr) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $title,
+            keywords: &["attendance"],
+            capability: $capability,
+            input: $schema,
+            output: || json!({"type": "object"}),
+            handler: Handler::SafeWrite(&WorkflowWrite {
+                action: $action,
+                capability: $capability,
+            }),
+            channels: $channels,
+            step_up: &[],
+        }
+    };
+}
+
+fn plan_schema() -> Value {
+    object(
+        &["company_id", "employee_id", "on_date", "kind"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "employee_id": {"type": "integer", "minimum": 1},
+            "on_date": {"type": "string", "format": "date"},
+            "kind": {"type": "string", "enum": ["none", "rest", "shift"]},
+            "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift. Omit for rest or none."}
+        }),
+    )
+}
+fn publish_schema() -> Value {
+    object(
+        &["company_id", "from", "to"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "from": {"type": "string", "format": "date"},
+            "to": {"type": "string", "format": "date"}
+        }),
+    )
+}
+fn clock_schema() -> Value {
+    object(
+        &["company_id", "event_type", "event_key"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "event_type": {"type": "string", "enum": ["in", "out"]},
+            "event_key": {"type": "string", "maxLength": 160},
+            "latitude": {"type": "string", "maxLength": 40},
+            "longitude": {"type": "string", "maxLength": 40}
+        }),
+    )
+}
+fn submit_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "request_key",
+            "event_type",
+            "local_at",
+            "reason",
+        ],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "request_key": {"type": "string", "maxLength": 160},
+            "event_type": {"type": "string", "enum": ["in", "out"]},
+            "local_at": {"type": "string", "maxLength": 32},
+            "reason": {"type": "string", "maxLength": 500}
+        }),
+    )
+}
+fn cancel_schema() -> Value {
+    object(
+        &["company_id", "id"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "id": {"type": "integer", "minimum": 1}
+        }),
+    )
+}
+fn decide_schema() -> Value {
+    object(
+        &["company_id", "id", "decision"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "id": {"type": "integer", "minimum": 1},
+            "decision": {"type": "string", "enum": ["approve", "reject"]},
+            "note": {"type": "string", "maxLength": 500}
+        }),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(DEFINITIONS, "people/attendance.workflow_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+        operations: &[
+            workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
+            workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
+            workflow_op!("people.attendance.self.clock", "Record a self clock event", "clock", SELF_VIEW, clock_schema, Channels::Only {
+                channels: &[Channel::Web, Channel::Api, Channel::Mcp],
+                reason: "Self clocking requires an interactive request.",
+            }),
+            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema, Channels::Every),
+            workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema, Channels::Every),
+            workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema, Channels::Every),
+        ],
+        guides: &[],
+    })
+}

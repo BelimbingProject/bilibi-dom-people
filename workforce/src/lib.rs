@@ -35,6 +35,7 @@
 //! (`positions.rs`), `Unavailable` while Organisation is not mounted.
 //!
 //! See `README.md`.
+mod agent;
 mod contributions;
 mod directory;
 mod directory_port;
@@ -60,6 +61,11 @@ pub use positions::{
 };
 pub use read_result::{Freshness, NotCurrent, ReadResult};
 
+/// Restores a workforce refusal from an operation a page submitted.
+pub fn operation_error(error: bilibi_agent_api::Error) -> WorkforceError {
+    agent::page_error(error)
+}
+
 use bilibi_affiliation::AffiliationService;
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary};
@@ -74,6 +80,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
+
+pub const EMPLOYEE_WORKSPACE_VIEW: &str = "people.employees.view";
 
 /// The module ID, Bilimbi's, kept because IDs are persisted data.
 pub const MODULE: &str = "people/workforce";
@@ -402,7 +410,7 @@ impl Workforce {
     ) -> Result<Vec<String>> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, SETTINGS_MANAGE).await?;
-        let company = live_company(&**client, scope, company_id).await?;
+        live_company(&**client, scope, company_id).await?;
         let statuses = normalize_statuses(statuses)?;
         let mut tx = self
             .mutations
@@ -411,20 +419,37 @@ impl Workforce {
                 scope.mutation_context("people.workforce.put_working_statuses"),
             )
             .await?;
+        let saved = self
+            .put_working_statuses_in(&mut tx, scope, company_id, &statuses)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    /// Replaces working statuses on the caller's mutation transaction.
+    /// Rechecks the capability after the company lock.
+    pub(crate) async fn put_working_statuses_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        statuses: &[String],
+    ) -> Result<Vec<String>> {
+        let statuses = normalize_statuses(statuses)?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         // A grant may have been revoked while this write waited for the
         // company lock. Judge it on the transaction after that wait.
         authorization::authorize(tx.sql(), scope, company_id, SETTINGS_MANAGE).await?;
+        let company = live_company(tx.sql(), scope, company_id).await?;
         self.settings
             .put(
-                &mut tx,
+                tx,
                 scope,
                 Target::Company(OrganisationId::new(company.id)?),
                 WORKING_STATUSES_KEY,
                 json!(statuses),
             )
             .await?;
-        tx.commit().await?;
         Ok(statuses)
     }
 
@@ -765,7 +790,7 @@ impl Workforce {
     ) -> Result<Employment> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, EMPLOYMENT_MANAGE).await?;
-        let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
+        employments::validate(new).map_err(WorkforceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -773,6 +798,24 @@ impl Workforce {
                 scope.mutation_context("people.workforce.create_employment"),
             )
             .await?;
+        let employment = self
+            .create_employment_in(&mut tx, scope, company_id, new, false)
+            .await?;
+        tx.commit().await?;
+        Ok(employment)
+    }
+
+    /// Creates an employment on the caller's mutation transaction. Rechecks
+    /// the company, the affiliation proof and the capability before insert.
+    pub(crate) async fn create_employment_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewEmployment,
+        workspace: bool,
+    ) -> Result<Employment> {
+        let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
         // Classify an archived company before the proof locks anything: the
         // proof answers every refusal as Forbidden.
         bilibi_company::require_writable(tx.sql(), scope, company_id, false).await?;
@@ -781,19 +824,14 @@ impl Workforce {
         {
             let proof = self
                 .affiliations
-                .lock_for_employment_at(
-                    &tx,
-                    scope,
-                    AffiliationId::new(new.affiliation_id)?,
-                    company,
-                )
+                .lock_for_employment_at(tx, scope, AffiliationId::new(new.affiliation_id)?, company)
                 .await?;
             let identity = proof.identity();
             if identity.organisation() != company || identity.person().get() != new.person_id {
                 return Err(WorkforceError::AffiliationMismatch);
             }
             let person =
-                bilibi_person::lock_for_account_binding(&tx, scope, PersonId::new(new.person_id)?)
+                bilibi_person::lock_for_account_binding(tx, scope, PersonId::new(new.person_id)?)
                     .await?;
             if person.kind() != PersonKind::Human {
                 return Err(WorkforceError::NotHuman);
@@ -803,6 +841,18 @@ impl Workforce {
         // the explicit company lock every People write holds.
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
+        if workspace {
+            authorization::authorize_workspace_employment(
+                tx.sql(),
+                scope,
+                company_id,
+                false,
+                false,
+            )
+            .await?;
+            self.check_employment_type(tx, scope, company_id, &valid.employment_type)
+                .await?;
+        }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)
             .await?;
@@ -815,17 +865,15 @@ impl Workforce {
             &statuses,
         )
         .await?;
-        let employment = employments::insert(
-            &mut tx,
+        employments::insert(
+            tx,
             tenant,
             company_id,
             new.person_id,
             new.affiliation_id,
             valid,
         )
-        .await?;
-        tx.commit().await?;
-        Ok(employment)
+        .await
     }
 
     /// Changes an employment's number, type, status, dates, supervisor,
@@ -858,8 +906,39 @@ impl Workforce {
                 scope.mutation_context("people.workforce.update_employment"),
             )
             .await?;
+        let employment = self
+            .update_employment_in(&mut tx, scope, company_id, employee_id, change, false)
+            .await?;
+        tx.commit().await?;
+        Ok(employment)
+    }
+
+    /// Changes an employment on the caller's mutation transaction. Rechecks
+    /// the company lock, the capability and the version fence before update.
+    pub(crate) async fn update_employment_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        change: &EmploymentChange,
+        workspace: bool,
+    ) -> Result<Employment> {
+        if employee_id <= 0 {
+            return Err(WorkforceError::NotFound);
+        }
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, EMPLOYMENT_MANAGE).await?;
+        if workspace {
+            authorization::authorize_workspace_employment(
+                tx.sql(),
+                scope,
+                company_id,
+                true,
+                change.department_id.is_some(),
+            )
+            .await?;
+        }
         let tenant = scope.tenant();
         let current = employments::lock(tx.sql(), tenant, company_id, employee_id)
             .await?
@@ -869,14 +948,16 @@ impl Workforce {
         }
         let valid =
             employments::validate_change(&current, change).map_err(WorkforceError::Invalid)?;
+        if workspace && change.employment_type.is_some() {
+            self.check_employment_type(tx, scope, company_id, &valid.employment_type)
+                .await?;
+        }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)
             .await?;
         employments::check_change(tx.sql(), tenant, company_id, &current, &valid, &statuses)
             .await?;
-        let employment = employments::update(&mut tx, current, valid).await?;
-        tx.commit().await?;
-        Ok(employment)
+        employments::update(tx, current, valid).await
     }
 
     /// Reads a bounded page of the company's positions through the

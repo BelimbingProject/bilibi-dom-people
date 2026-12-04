@@ -4,7 +4,7 @@ use crate::{
     store::{self, Kind},
     *,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationTransaction};
 use rust_decimal::Decimal;
 use serde_json::json;
 
@@ -73,8 +73,33 @@ impl Payroll {
     ) -> Result<Contribution> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.intake")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.intake"))
             .await?;
+        match self
+            .accept_in(&mut tx, scope, company, run_id, original, mapping)
+            .await?
+        {
+            Applied::Wrote(contribution) => {
+                tx.commit().await?;
+                Ok(contribution)
+            }
+            Applied::Unchanged(contribution) => {
+                tx.rollback().await?;
+                Ok(contribution)
+            }
+        }
+    }
+    async fn accept_in<'a>(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        original: &NewContribution,
+        mapping: Option<Mapped<'a>>,
+    ) -> Result<Applied<Contribution>> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
         if store::one_for_run::<Calculation>(tx.sql(), scope, company, Kind::Calculation, run_id)
             .await?
@@ -197,13 +222,62 @@ impl Payroll {
                 && Decimal::from_str_exact(&previous.units).map_err(|_| Error::Internal)?
                     == input.units
             {
-                return Ok(previous); // Read-only replay: drop the transaction, no audit.
+                return Ok(Applied::Unchanged(previous)); // Read-only replay: the caller rolls back.
             }
             return Err(PayrollError::ReplayConflict);
         }
-        let contribution=store::insert(&mut tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
-        tx.commit().await?;
-        Ok(contribution)
+        let contribution=store::insert(tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
+        Ok(Applied::Wrote(contribution))
+    }
+    pub(crate) async fn intake_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        input: &NewContribution,
+    ) -> Result<Applied<Contribution>> {
+        self.accept_in(tx, scope, company, run_id, input, None)
+            .await
+    }
+    pub(crate) async fn intake_mapped_in<'a>(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        source_kind: &'a str,
+        source_key: &'a str,
+        input: &NewContribution,
+    ) -> Result<Applied<Contribution>> {
+        self.accept_in(
+            tx,
+            scope,
+            company,
+            run_id,
+            input,
+            Some(Mapped::Source(source_kind, source_key)),
+        )
+        .await
+    }
+    pub(crate) async fn intake_attendance_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        rule_code: &str,
+        input: &NewContribution,
+    ) -> Result<Applied<Contribution>> {
+        self.accept_in(
+            tx,
+            scope,
+            company,
+            run_id,
+            input,
+            Some(Mapped::Attendance(rule_code)),
+        )
+        .await
     }
 }
 enum Mapped<'a> {

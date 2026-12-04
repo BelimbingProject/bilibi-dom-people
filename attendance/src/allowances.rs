@@ -181,6 +181,7 @@ impl Attendance {
         new: &NewAllowanceRule,
     ) -> Result<AllowanceRule> {
         let c = db.get_mut().await.map_err(Error::from)?;
+        validate(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -188,7 +189,20 @@ impl Attendance {
                 scope.mutation_context("people.attendance.create_allowance_rule"),
             )
             .await?;
-        lock(&tx, scope, company_id, ALLOWANCES_MANAGE).await?;
+        let saved = self
+            .create_allowance_rule_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn create_allowance_rule_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewAllowanceRule,
+    ) -> Result<AllowanceRule> {
+        lock(tx, scope, company_id, ALLOWANCES_MANAGE).await?;
         let (code, name, unit, currency) = validate(new)?;
         // A retired version still owns its company/code/start key. Check before closing an older version.
         if tx
@@ -226,7 +240,7 @@ impl Attendance {
             .map_err(Error::from)?
         {
             end(
-                &mut tx,
+                tx,
                 scope,
                 company_id,
                 row.get(0),
@@ -284,7 +298,6 @@ impl Attendance {
                 })
             })
             .await?;
-        tx.commit().await?;
         decode(saved)
     }
     /// End an active version inclusively, only earlier, and record the ending action.
@@ -304,8 +317,22 @@ impl Attendance {
                 scope.mutation_context("people.attendance.end_allowance_rule"),
             )
             .await?;
-        lock(&tx, scope, company_id, ALLOWANCES_MANAGE).await?;
-        let old = get(&tx, scope, company_id, id).await?;
+        let saved = self
+            .end_allowance_rule_in(&mut tx, scope, company_id, id, until)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn end_allowance_rule_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+        until: Date,
+    ) -> Result<AllowanceRule> {
+        lock(tx, scope, company_id, ALLOWANCES_MANAGE).await?;
+        let old = get(tx, scope, company_id, id).await?;
         let rule: AllowanceRule = decode(old.clone())?;
         if rule.status != "active" {
             return Err(Refusal::NotFound);
@@ -317,9 +344,7 @@ impl Attendance {
         {
             return Err(Refusal::InvalidEndDate);
         }
-        let saved = end(&mut tx, scope, company_id, old, until).await?;
-        tx.commit().await?;
-        Ok(saved)
+        end(tx, scope, company_id, old, until).await
     }
     /// Retire a version without deleting its history or freeing its code/start key.
     pub async fn retire_allowance_rule(
@@ -337,8 +362,21 @@ impl Attendance {
                 scope.mutation_context("people.attendance.retire_allowance_rule"),
             )
             .await?;
-        lock(&tx, scope, company_id, ALLOWANCES_MANAGE).await?;
-        let old = get(&tx, scope, company_id, id).await?;
+        let saved = self
+            .retire_allowance_rule_in(&mut tx, scope, company_id, id)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn retire_allowance_rule_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+    ) -> Result<AllowanceRule> {
+        lock(tx, scope, company_id, ALLOWANCES_MANAGE).await?;
+        let old = get(tx, scope, company_id, id).await?;
         let tenant = scope.tenant();
         let saved: Value = tx
             .mutate(move |sql| {
@@ -359,7 +397,6 @@ impl Attendance {
                 })
             })
             .await?;
-        tx.commit().await?;
         decode(saved)
     }
 }

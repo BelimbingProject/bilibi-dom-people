@@ -495,6 +495,11 @@ fn project(
     )
 }
 
+pub(crate) struct RecordedClock {
+    pub event: ClockEvent,
+    pub changed: bool,
+}
+
 /// Bilimbi `write_event/5` inside the caller's transaction, which holds the
 /// company's lock: answers a replay, else finds or creates the day, inserts
 /// the fact and re-projects the day, every row a recorded change.
@@ -506,13 +511,16 @@ pub(crate) async fn write(
     event: Event,
     clocking_location_id: Option<i64>,
     max_shift_hours: i64,
-) -> Result<ClockEvent> {
+) -> Result<RecordedClock> {
     let tenant = scope.tenant();
     let actor = Some(scope.user());
     if let Some(existing) =
         find_event(tx.sql(), tenant, company_id, &event.source, &event.key).await?
     {
-        return replay(&existing, employee_id, &event, actor);
+        return Ok(RecordedClock {
+            event: replay(&existing, employee_id, &event, actor)?,
+            changed: false,
+        });
     }
     let target = shift_day(
         tx.sql(),
@@ -612,6 +620,7 @@ pub(crate) async fn write(
         })
     })
     .await
+    .map(|event| RecordedClock { event, changed: true })
     .map_err(AttendanceError::from)
 }
 

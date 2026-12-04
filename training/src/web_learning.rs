@@ -43,7 +43,18 @@ inventory::submit! {
             ("confirm_decision","people.training.request.recommend"), ("confirm_decision","people.training.request.review"),
             ("confirm_decision","people.training.request.approve"), ("confirm_decision","people.training.request.reject_recommendation"),
             ("confirm_decision","people.training.request.reject_review"), ("confirm_decision","people.training.request.reject_approval"),
-        ], pending: Pending::Every { reason: "Plan, budget and evaluation writes still use their authorized facades." },
+        ],
+        pending: Pending::Temporary {
+            events: &[
+                "save_plan_entry",
+                "save_budget_entry",
+                "save_currencies",
+                "confirm_plan_decision",
+                "confirm_evaluation",
+            ],
+            reason: "Plan, budget and evaluation writes still call the Training facade until their operation contracts are reviewed.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
     })
 }
 macro_rules! route {

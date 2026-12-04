@@ -259,6 +259,18 @@ pub(super) async fn run(
         "a reader cannot invoke inline write facades",
     )?;
 
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, "manager@example.test", "bilibi-dev")
+        .await
+        .map_err(|error| {
+            eprintln!("PE2 sign-in: {error}");
+            Error::Internal
+        })?;
+    let session = {
+        let connection = db.get().await?;
+        users.sessions.check(&**connection, &login.token).await?
+    };
     let page = services.get::<PageService<Scope, Error>>("people/employee_workspace.pages")?;
     let path = HashMap::from([("id".into(), employee.to_string())]);
     let query = HashMap::from([("company_id".into(), COMPANY.to_string())]);
@@ -267,7 +279,7 @@ pub(super) async fn run(
         .mount(PageRequest {
             db,
             operation: "employee",
-            scope: Some(manager),
+            scope: Some(&session),
             path: &path,
             query: &query,
             body: &[],
@@ -278,8 +290,8 @@ pub(super) async fn run(
     let body = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Refresh,
         })
         .await?;
@@ -322,8 +334,8 @@ pub(super) async fn run(
     let masked = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Refresh,
         })
         .await?;
@@ -345,8 +357,8 @@ pub(super) async fn run(
     let body = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&commit),
         })
         .await?;
@@ -360,8 +372,8 @@ pub(super) async fn run(
     state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&submit),
         })
         .await?;
@@ -377,8 +389,8 @@ pub(super) async fn run(
     let body = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&open),
         })
         .await?;
@@ -397,8 +409,8 @@ pub(super) async fn run(
     state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&cancel),
         })
         .await?;
@@ -406,8 +418,8 @@ pub(super) async fn run(
     state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&confirm),
         })
         .await?;
@@ -424,16 +436,16 @@ pub(super) async fn run(
     state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&open),
         })
         .await?;
     state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&confirm),
         })
         .await?;
@@ -450,8 +462,8 @@ pub(super) async fn run(
     let again = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&open),
         })
         .await?;
@@ -478,8 +490,8 @@ pub(super) async fn run(
     let body = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Event(&commit),
         })
         .await?;
@@ -521,8 +533,8 @@ pub(super) async fn run(
     let body = state
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "",
+            scope: &session,
+            credential: &login.token,
             input: LiveInput::Refresh,
         })
         .await?;

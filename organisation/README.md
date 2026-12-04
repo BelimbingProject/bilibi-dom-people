@@ -31,19 +31,15 @@ records; the schema is private.
 | `create_position(scope, company, NewPosition)` | `manage` | A stable position identity: a code unique in the company (trimmed, 1 to 255 characters) under an optional parent position of the same company. Returns the `Position` |
 | `set_parent(scope, company, position, Option<parent>)` | `manage` | Moves a position below another position of the company, or to the root. Under the company lock a parent that is the position or one of its descendants is `Cycle`; a position or parent not of the company is `NotFound` |
 | `record_version(scope, company, position, NewVersion)` | `manage` | Appends a title version; existing versions never change. A positive number unique for the position, a title of 1 to 255 characters, an inclusive interval no existing version overlaps |
-| `assign(scope, company, position, NewAssignment)` | `manage` | Appends a `substantive`, `acting` or `concurrent` assignment of a working employee of the company (an employee the Workforce `employee` read does not expose is `NotFound`). A new substantive assignment first ends every earlier substantive holder who is no longer working, on the day before it starts, recording `people.organisation.assignment_released` for each; a still-working substantive holder over the interval refuses it |
-| `end_assignment(scope, company, assignment, effective_to)` | `manage` | Ends one assignment of the company on an inclusive day, only ever earlier, recording `people.organisation.assignment_ended` as the actor's action |
+| `assign(scope, company, position, NewAssignment)` | `view` and `manage` | Appends a `substantive`, `acting` or `concurrent` assignment of a working employee of the company (an employee the Workforce `employee` read does not expose is `NotFound`). A new substantive assignment first ends every earlier substantive holder who is no longer working, on the day before it starts, recording `people.organisation.assignment_released` for each; a still-working substantive holder over the interval refuses it |
+| `end_assignment(scope, company, assignment, effective_to)` | `view` and `manage` | Ends one assignment of the company on an inclusive day, only ever earlier, recording `people.organisation.assignment_ended` as the actor's action |
 | `positions(scope, company, as_of, page, page_size)` | none | One offset page of the company's positions as of a day, vacancies included, by id: `page` from 1, `page_size` from 1 to 100 (`InvalidOptions` otherwise), as `PositionProjection`s |
 | `scan_positions(scope, company, as_of, page_size, cursor)` | none | One step of the high-water keyset scan (below), as a `PositionScan` |
 | `count_positions(scope, company)` | none | How many positions the company has, for an explorer's pagination |
 
 ## Agent operations
 
-The three actions that have no page in Bilimbi are available as reviewed
-operations. Each requires `people.organisation.manage`; the person reviews
-the plan and approves the exact inputs before Bilibi commits it. The handler
-calls the Organisation facade, which rechecks the live permission and company
-lock in the commit transaction.
+AI Connect offers reviewed operations for position creation, title versions and parent changes. It also shares the browser's assignment and end operations, `people.organisation.assignment.create` and `people.organisation.assignment.end`. Organisation rechecks the grants listed above under the company lock.
 
 | Key | Required input | Optional input | Result |
 | --- | --- | --- | --- |

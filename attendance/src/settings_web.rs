@@ -1,8 +1,8 @@
 //! Bilimbi Attendance.Web.{Rules,Shifts,Locations,Allowances}Live and Components.
 //! Company selection and every write recheck the current company capability.
 use crate::{
-    Attendance, AttendanceError, NewAllowanceRule, NewClockingLocation, NewShiftTemplate,
-    RuleChanges, Rules, ALLOWANCES_MANAGE, RULES_MANAGE,
+    Attendance, AttendanceError, NewAllowanceRule, NewClockingLocation, NewShiftTemplate, Rules,
+    ALLOWANCES_MANAGE, RULES_MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -18,17 +18,50 @@ use bilibi_ui::{
     ListState, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
 };
 use jiff::civil::{Date, Time};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/attendance.settings_pages";
 struct Core {
     attendance: Arc<Attendance>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { attendance }))
+    pub(crate) fn new(
+        attendance: Arc<Attendance>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            attendance,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, AttendanceError> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::settings_agent::page_error)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -497,6 +530,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -534,7 +568,14 @@ impl State {
             "save_rules" | "create" => {
                 self.form = params::form_values_checked(payload, "form", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
-                let result = self.create(db, scope, company).await;
+                let event_name = if event == "save_rules" {
+                    "save_rules"
+                } else {
+                    "create"
+                };
+                let result = self
+                    .create(db, scope, credential, company, event_name)
+                    .await;
                 match result {
                     Ok(()) => {
                         self.form.clear();
@@ -611,22 +652,57 @@ impl State {
             }
             "confirm_change" => {
                 if let Some(pending) = self.pending.take() {
-                    let a = &self.core.attendance;
                     let result = match pending {
-                        Pending::Status(id, status) if self.area == Area::Shifts => a
-                            .set_shift_template_status(db, scope, company, id, &status)
+                        Pending::Status(id, status) if self.area == Area::Shifts => self
+                            .core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_change",
+                                "people.attendance.shift.status",
+                                json!({"company_id": company, "id": id, "status": status}),
+                            )
                             .await
                             .map(|_| ()),
-                        Pending::Status(id, status) if self.area == Area::Locations => a
-                            .set_clocking_location_status(db, scope, company, id, &status)
+                        Pending::Status(id, status) if self.area == Area::Locations => self
+                            .core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_change",
+                                "people.attendance.location.status",
+                                json!({"company_id": company, "id": id, "status": status}),
+                            )
                             .await
                             .map(|_| ()),
-                        Pending::Retire(id) if self.area == Area::Allowances => a
-                            .retire_allowance_rule(db, scope, company, id)
+                        Pending::Retire(id) if self.area == Area::Allowances => self
+                            .core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_change",
+                                "people.attendance.allowance.retire",
+                                json!({"company_id": company, "id": id}),
+                            )
                             .await
                             .map(|_| ()),
-                        Pending::End(id, date) if self.area == Area::Allowances => a
-                            .end_allowance_rule(db, scope, company, id, date)
+                        Pending::End(id, date) if self.area == Area::Allowances => self
+                            .core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_change",
+                                "people.attendance.allowance.end",
+                                json!({
+                                    "company_id": company,
+                                    "id": id,
+                                    "effective_until": date.to_string()
+                                }),
+                            )
                             .await
                             .map(|_| ()),
                         _ => return Ok(false),
@@ -652,89 +728,107 @@ impl State {
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
+        event: &'static str,
     ) -> crate::Result<()> {
         let v = |k: &str| self.form.get(k).cloned().unwrap_or_default();
         let bad = || AttendanceError::Invalid(vec![]);
-        let a = &self.core.attendance;
-        match self.area {
-            Area::Rules => a
-                .put_rules(
-                    db,
-                    scope,
-                    company,
-                    &RuleChanges {
-                        timezone: Some(v("timezone")),
-                        self_clock_enabled: Some(v("enabled") == "true"),
-                        max_shift_hours: Some(
-                            v("max_shift_hours")
-                                .trim()
-                                .parse()
-                                .map_err(|_| AttendanceError::InvalidRules)?,
-                        ),
-                        location_required: Some(v("location_required") == "true"),
-                        adjustment_window_days: Some(
-                            v("adjustment_window_days")
-                                .trim()
-                                .parse()
-                                .map_err(|_| AttendanceError::InvalidRules)?,
-                        ),
-                    },
+        let (contract, input) = match self.area {
+            Area::Rules => {
+                let hours: i64 = v("max_shift_hours")
+                    .trim()
+                    .parse()
+                    .map_err(|_| AttendanceError::InvalidRules)?;
+                let window: i64 = v("adjustment_window_days")
+                    .trim()
+                    .parse()
+                    .map_err(|_| AttendanceError::InvalidRules)?;
+                (
+                    "people.attendance.rules.replace",
+                    json!({
+                        "company_id": company,
+                        "timezone": v("timezone"),
+                        "self_clock_enabled": v("enabled") == "true",
+                        "max_shift_hours": hours,
+                        "location_required": v("location_required") == "true",
+                        "adjustment_window_days": window
+                    }),
                 )
-                .await
-                .map(|_| ()),
-            Area::Shifts => a
-                .create_shift_template(
-                    db,
-                    scope,
-                    company,
-                    &NewShiftTemplate {
-                        code: v("code"),
-                        name: v("name"),
-                        starts_at: v("starts_at").parse::<Time>().map_err(|_| bad())?,
-                        ends_at: v("ends_at").parse::<Time>().map_err(|_| bad())?,
-                        break_minutes: v("break_minutes").parse().map_err(|_| bad())?,
-                    },
+            }
+            Area::Shifts => {
+                let shift = NewShiftTemplate {
+                    code: v("code"),
+                    name: v("name"),
+                    starts_at: v("starts_at").parse::<Time>().map_err(|_| bad())?,
+                    ends_at: v("ends_at").parse::<Time>().map_err(|_| bad())?,
+                    break_minutes: v("break_minutes").parse().map_err(|_| bad())?,
+                };
+                (
+                    "people.attendance.shift.create",
+                    json!({
+                        "company_id": company,
+                        "code": shift.code,
+                        "name": shift.name,
+                        "starts_at": shift.starts_at.to_string(),
+                        "ends_at": shift.ends_at.to_string(),
+                        "break_minutes": shift.break_minutes
+                    }),
                 )
-                .await
-                .map(|_| ()),
-            Area::Locations => a
-                .create_clocking_location(
-                    db,
-                    scope,
-                    company,
-                    &NewClockingLocation {
-                        code: v("code"),
-                        name: v("name"),
-                        latitude: v("latitude").parse().map_err(|_| bad())?,
-                        longitude: v("longitude").parse().map_err(|_| bad())?,
-                        radius_meters: v("radius_meters").parse().map_err(|_| bad())?,
-                    },
+            }
+            Area::Locations => {
+                let location = NewClockingLocation {
+                    code: v("code"),
+                    name: v("name"),
+                    latitude: v("latitude").parse().map_err(|_| bad())?,
+                    longitude: v("longitude").parse().map_err(|_| bad())?,
+                    radius_meters: v("radius_meters").parse().map_err(|_| bad())?,
+                };
+                (
+                    "people.attendance.location.create",
+                    json!({
+                        "company_id": company,
+                        "code": location.code,
+                        "name": location.name,
+                        "latitude": location.latitude.to_string(),
+                        "longitude": location.longitude.to_string(),
+                        "radius_meters": location.radius_meters
+                    }),
                 )
-                .await
-                .map(|_| ()),
-            Area::Allowances => a
-                .create_allowance_rule(
-                    db,
-                    scope,
-                    company,
-                    &NewAllowanceRule {
-                        code: v("code"),
-                        name: v("name"),
-                        unit: v("unit"),
-                        value: v("value").parse().map_err(|_| bad())?,
-                        currency: v("currency"),
-                        effective_from: v("effective_from").parse().map_err(|_| bad())?,
-                        effective_until: if v("effective_until").is_empty() {
-                            None
-                        } else {
-                            Some(v("effective_until").parse().map_err(|_| bad())?)
-                        },
+            }
+            Area::Allowances => {
+                let rule = NewAllowanceRule {
+                    code: v("code"),
+                    name: v("name"),
+                    unit: v("unit"),
+                    value: v("value").parse().map_err(|_| bad())?,
+                    currency: v("currency"),
+                    effective_from: v("effective_from").parse().map_err(|_| bad())?,
+                    effective_until: if v("effective_until").is_empty() {
+                        None
+                    } else {
+                        Some(v("effective_until").parse().map_err(|_| bad())?)
                     },
-                )
-                .await
-                .map(|_| ()),
-        }
+                };
+                let mut input = json!({
+                    "company_id": company,
+                    "code": rule.code,
+                    "name": rule.name,
+                    "unit": rule.unit,
+                    "value": rule.value.to_string(),
+                    "currency": rule.currency,
+                    "effective_from": rule.effective_from.to_string()
+                });
+                if let Some(until) = rule.effective_until {
+                    input["effective_until"] = Value::String(until.to_string());
+                }
+                ("people.attendance.allowance.create", input)
+            }
+        };
+        self.core
+            .submit(db, scope, credential, event, contract, input)
+            .await
+            .map(|_| ())
     }
     fn fields(&self) -> Vec<Field> {
         let field = |key: &str, label: &str, kind: InputKind, default: String| {
@@ -1070,7 +1164,9 @@ impl LiveState<Scope, Error> for State {
                     self.form.clear();
                     true
                 }
-                LiveInput::Event(payload) => self.event(r.db, r.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(r.db, r.scope, r.credential, payload).await?
+                }
                 LiveInput::Refresh => true,
             };
             self.load(r.db, r.scope, changed).await?;

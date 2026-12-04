@@ -34,7 +34,7 @@ pub(crate) async fn rows(
         .collect()
 }
 pub(crate) async fn insert(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     input: &crate::DraftInput,
     rules: crate::Rules,
 ) -> Result<Policy> {
@@ -52,7 +52,7 @@ pub(crate) async fn insert(
     })).await?;
     decode(value)
 }
-pub(crate) async fn publish(w: &mut Write<'_>, old: Policy) -> Result<Policy> {
+pub(crate) async fn publish(w: &mut Write<'_, '_>, old: Policy) -> Result<Policy> {
     let (tenant, company, actor, id) = (w.tenant, w.company, w.actor, old.id);
     let before = serde_json::to_value(old).map_err(|_| E::Failed(Error::Internal))?;
     let value = w.tx.mutate(move |db| Box::pin(async move {

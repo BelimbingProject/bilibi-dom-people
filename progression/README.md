@@ -10,7 +10,7 @@ Open **People → Development → Progression** (`/people/progression`) to read 
 
 With `people.progression.policy.manage`, complete **Draft a policy version** and choose **Record draft**. Choose a published competency profile, require released performance evidence, or use both. The selected profile’s exact version and thresholds are copied by the service. A refused draft keeps your entered values.
 
-Choose **Publish** beside a draft and review the policy name, version and effective date in **Confirm publication**. Cancel leaves the draft unchanged. Confirmation publishes only the version selected on the server; each write checks current permissions again before the service repeats its checks.
+Choose **Publish** beside a draft and review the policy name, version and effective date in **Confirm publication**. Cancel leaves the draft unchanged. Confirmation publishes only the version selected on the server. The page checks current permission before calling the same draft or publish operation as AI Connect.
 
 Open **People → My work → My standing** (`/people/progression/my`) to see your own eligibility explanation. The route and menu accept either `people.progression.self.view` or `people.performance.self.view`. Each section still checks its own permission: the Progression grant shows policy explanations, while the Performance grant shows **Open my performance**. The page never takes an employee ID from the URL or a form.
 
@@ -24,7 +24,7 @@ For example, pin a published Skills profile's ID and version. The service copies
 
 `publish` revalidates the exact published profile and copied requirements. For the same policy code, its version must exceed all published versions and its effective date must be on or after every published effective date. Equal dates permit a same-day correction. Future versions leave today's policy in force until their start date.
 
-Drafting and publishing require `people.progression.policy.manage`. Both refuse impersonation, hold the writable company lock, recheck authorization, and record every changed row through Base Audit's mutation boundary. PostgreSQL refuses content edits or deletion of any version and every further update to a published version. Correct a draft by recording another version.
+The shared draft and publish operations require both `people.progression.policy.view` and `people.progression.policy.manage`. Both refuse impersonation, hold the writable company lock, recheck authorization, and record every changed row through Base Audit's mutation boundary. PostgreSQL refuses content edits or deletion of any version and every further update to a published version. Correct a draft by recording another version.
 
 ## Read history and standing
 

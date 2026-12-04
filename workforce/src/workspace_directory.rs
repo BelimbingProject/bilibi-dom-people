@@ -110,6 +110,23 @@ impl Workforce {
         Ok(())
     }
 
+    pub(crate) async fn check_employment_type(
+        &self,
+        tx: &bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        code: &str,
+    ) -> Result<()> {
+        let choices = self.employment_types(tx, scope, company_id).await?;
+        if choices.iter().any(|choice| choice.code == code) {
+            Ok(())
+        } else {
+            Err(crate::WorkforceError::Invalid(vec![
+                crate::FieldError::new("employment_type", "is not an active company choice"),
+            ]))
+        }
+    }
+
     /// Active `employment_type` reference entries for the employment picker.
     /// No dependency from Employee Workspace
     /// to Reference Data: Workforce owns the employment input contract.

@@ -4,7 +4,7 @@ use crate::{
     store::{self, Kind},
     *,
 };
-use bilibi_database::Db;
+use bilibi_database::{Db, MutationTransaction};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +19,28 @@ impl Payroll {
     ) -> Result<Calculation> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, MANAGE, "people.payroll.calculate")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.calculate"))
             .await?;
+        match self.calculate_in(&mut tx, scope, company, run_id).await? {
+            Applied::Wrote(calculation) => {
+                tx.commit().await?;
+                Ok(calculation)
+            }
+            Applied::Unchanged(calculation) => {
+                tx.rollback().await?;
+                Ok(calculation)
+            }
+        }
+    }
+    pub(crate) async fn calculate_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+    ) -> Result<Applied<Calculation>> {
+        self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
         if run.locked_at.is_none() {
             return Err(PayrollError::RunNotLocked);
@@ -28,7 +48,7 @@ impl Payroll {
         if let Some(previous) =
             store::one_for_run(tx.sql(), scope, company, Kind::Calculation, run_id).await?
         {
-            return Ok(previous);
+            return Ok(Applied::Unchanged(previous));
         }
         let inputs: Vec<Contribution> =
             store::for_run(tx.sql(), scope, company, Kind::Contribution, run_id).await?;
@@ -61,18 +81,17 @@ impl Payroll {
             .as_array()
             .ok_or(Error::Internal)?
         {
-            let _:ResultLine=store::insert(&mut tx,scope,company,Kind::Entry,json!({"run_id":run_id,"contribution_id":line["id"],"employee_id":line["employee_id"],"direction":line["direction"],"amount":line["amount"]})).await?;
+            let _:ResultLine=store::insert(tx,scope,company,Kind::Entry,json!({"run_id":run_id,"contribution_id":line["id"],"employee_id":line["employee_id"],"direction":line["direction"],"amount":line["amount"]})).await?;
         }
         let calculation = store::insert(
-            &mut tx,
+            tx,
             scope,
             company,
             Kind::Calculation,
             json!({"run_id":run_id,"snapshot":snapshot,"digest":digest}),
         )
         .await?;
-        tx.commit().await?;
-        Ok(calculation)
+        Ok(Applied::Wrote(calculation))
     }
     pub async fn run_output(
         &self,
@@ -119,8 +138,25 @@ impl Payroll {
     ) -> Result<Decision> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
-            .begin(c, scope, company, APPROVE, "people.payroll.decide_run")
+            .mutations
+            .begin(c, scope.mutation_context("people.payroll.decide_run"))
             .await?;
+        let decision = self
+            .decide_run_in(&mut tx, scope, company, run_id, outcome, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(decision)
+    }
+    pub(crate) async fn decide_run_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        outcome: &str,
+        reason: &str,
+    ) -> Result<Decision> {
+        self.guard(tx, scope, company, APPROVE).await?;
         if !matches!(outcome, "approved" | "rejected")
             || reason.trim().is_empty()
             || reason.trim().chars().count() > 500
@@ -144,12 +180,15 @@ impl Payroll {
         }
         if tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND created_by_actor_id=$4)",&[&scope.tenant(),&company,&run_id,&actor]).await?.get::<_,bool>(0) {return Err(PayrollError::NotDecidable);}
         let payload = if outcome == "approved" {
+            self.step_up
+                .require(scope, STEP_UP_APPROVE, &format!("run:{run_id}"))
+                .await?;
             Some(approved_payload(company, &run, &calculation)?)
         } else {
             None
         };
         let decision = store::insert(
-            &mut tx,
+            tx,
             scope,
             company,
             Kind::Decision,
@@ -159,7 +198,7 @@ impl Payroll {
         if let Some(payload) = payload {
             self.events
                 .record(
-                    &mut tx,
+                    tx,
                     bilibi_events::NewEvent {
                         name: RUN_APPROVED,
                         subject: &format!("run:{run_id}"),
@@ -169,7 +208,6 @@ impl Payroll {
                 )
                 .await?;
         }
-        tx.commit().await?;
         Ok(decision)
     }
     pub async fn approve_run(

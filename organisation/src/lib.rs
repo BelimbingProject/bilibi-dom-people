@@ -508,7 +508,7 @@ impl Organisation {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         self.live_company(&**client, scope, company_id).await?;
-        let valid = positions::validate_assignment(new).map_err(OrganisationError::Invalid)?;
+        positions::validate_assignment(new).map_err(OrganisationError::Invalid)?;
         if positions::find(&**client, company_id, position_id)
             .await?
             .is_none()
@@ -519,7 +519,25 @@ impl Organisation {
             .mutations
             .begin(client, scope.mutation_context("people.organisation.assign"))
             .await?;
+        let assignment = self
+            .assign_in(&mut tx, scope, company_id, position_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(assignment)
+    }
+
+    /// Records an assignment on the caller's mutation transaction.
+    pub(crate) async fn assign_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        position_id: i64,
+        new: &NewAssignment,
+    ) -> Result<Assignment> {
+        let valid = positions::validate_assignment(new).map_err(OrganisationError::Invalid)?;
         lock_company(tx.sql(), scope, company_id).await?;
+        authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
         let position = positions::find(tx.sql(), company_id, position_id)
             .await?
             .ok_or(OrganisationError::NotFound)?;
@@ -536,14 +554,8 @@ impl Organisation {
             return Err(OrganisationError::NotFound);
         }
         if valid.kind == "substantive" {
-            self.release_seat(
-                &mut tx,
-                scope,
-                company_id,
-                position.id,
-                valid.effective_from,
-            )
-            .await?;
+            self.release_seat(tx, scope, company_id, position.id, valid.effective_from)
+                .await?;
             positions::check_substantive(
                 tx.sql(),
                 position.id,
@@ -552,9 +564,7 @@ impl Organisation {
             )
             .await?;
         }
-        let assignment = positions::insert_assignment(&mut tx, position.id, valid).await?;
-        tx.commit().await?;
-        Ok(assignment)
+        positions::insert_assignment(tx, position.id, valid).await
     }
 
     /// Ends one assignment of the company on an inclusive day, only ever
@@ -581,20 +591,36 @@ impl Organisation {
                 scope.mutation_context("people.organisation.end_assignment"),
             )
             .await?;
+        let ended = self
+            .end_assignment_in(&mut tx, scope, company_id, assignment_id, effective_to)
+            .await?;
+        tx.commit().await?;
+        Ok(ended)
+    }
+
+    /// Ends an assignment on the caller's mutation transaction.
+    pub(crate) async fn end_assignment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        assignment_id: i64,
+        effective_to: Date,
+    ) -> Result<Assignment> {
         lock_company(tx.sql(), scope, company_id).await?;
+        authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
         let assignment = positions::lock_assignment(tx.sql(), company_id, assignment_id)
             .await?
             .ok_or(OrganisationError::NotFound)?;
         positions::validate_end(&assignment, effective_to).map_err(OrganisationError::Invalid)?;
         let mut ended = positions::end_placements(
-            &mut tx,
+            tx,
             scope,
             company_id,
             vec![(assignment, effective_to)],
             ASSIGNMENT_ENDED,
         )
         .await?;
-        tx.commit().await?;
         ended
             .pop()
             .ok_or(OrganisationError::Failed(Error::Internal))

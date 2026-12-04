@@ -23,7 +23,7 @@ pub(super) fn bind(facade: Arc<Claims>) -> bilibi_module_registry::Result<()> {
         bilibi_module_registry::RegistryError::Service("duplicate Claims operation binding".into())
     })
 }
-fn facade() -> bilibi_agent_api::Result<&'static Claims> {
+pub(crate) fn facade() -> bilibi_agent_api::Result<&'static Claims> {
     FACADE.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 pub(super) fn refusal(error: ClaimsError) -> bilibi_agent_api::Error {
@@ -139,6 +139,12 @@ struct Write(Action);
 impl WriteHandler for Write {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,

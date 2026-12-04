@@ -40,6 +40,8 @@ mod money;
 mod operations_web;
 mod policies;
 mod requests;
+mod setup_agent;
+mod setup_commands;
 mod setup_web;
 mod submission;
 mod workflow;
@@ -62,7 +64,6 @@ use bilibi_tenancy::Scope;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use serde_json::json;
 use std::sync::Arc;
 use tokio_postgres::GenericClient;
 
@@ -368,7 +369,7 @@ impl Claims {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
         company(&**client, scope, company_id).await?;
-        let codes = normalize_currencies(codes)?;
+        normalize_currencies(codes)?;
         let mut tx = self
             .mutations
             .begin(
@@ -376,19 +377,11 @@ impl Claims {
                 scope.mutation_context("people.claims.put_currencies"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        self.settings
-            .put(
-                &mut tx,
-                scope,
-                Target::Company(OrganisationId::new(company_id)?),
-                CURRENCIES_KEY,
-                json!(codes),
-            )
+        let saved = self
+            .put_currencies_in(&mut tx, scope, company_id, codes)
             .await?;
         tx.commit().await?;
-        Ok(codes)
+        Ok(saved)
     }
 
     // Catalog
@@ -416,7 +409,7 @@ impl Claims {
     ) -> Result<Category> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let valid = catalog::validate_category(new).map_err(ClaimsError::Invalid)?;
+        catalog::validate_category(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -424,10 +417,9 @@ impl Claims {
                 scope.mutation_context("people.claims.create_category"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        catalog::check_category_code(tx.sql(), company_id, &valid.code).await?;
-        let category = catalog::insert_category(&mut tx, scope.tenant(), company_id, valid).await?;
+        let category = self
+            .create_category_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(category)
     }
@@ -451,18 +443,10 @@ impl Claims {
                 scope.mutation_context("people.claims.set_category_active"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let category = catalog::lock_category(tx.sql(), scope.tenant(), company_id, category_id)
-            .await?
-            .ok_or(ClaimsError::NotFound)?;
-        if category.active == active {
-            tx.rollback().await?;
-            return Ok(category);
-        }
-        let category = catalog::set_category_active(&mut tx, category, active).await?;
-        tx.commit().await?;
-        Ok(category)
+        let applied = self
+            .set_category_active_in(&mut tx, scope, company_id, category_id, active)
+            .await?;
+        setup_commands::finish(tx, applied).await
     }
 
     /// The company's claim types, by name.
@@ -498,7 +482,7 @@ impl Claims {
     ) -> Result<ClaimType> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let valid = catalog::validate_claim_type(new).map_err(ClaimsError::Invalid)?;
+        catalog::validate_claim_type(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -506,16 +490,9 @@ impl Claims {
                 scope.mutation_context("people.claims.create_claim_type"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let category =
-            catalog::find_category(tx.sql(), scope.tenant(), company_id, new.category_id)
-                .await?
-                .ok_or(ClaimsError::CategoryNotFound)?;
-        catalog::check_claim_type_code(tx.sql(), company_id, &valid.code).await?;
-        let claim_type =
-            catalog::insert_claim_type(&mut tx, scope.tenant(), company_id, category.id, valid)
-                .await?;
+        let claim_type = self
+            .create_claim_type_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(claim_type)
     }
@@ -538,19 +515,10 @@ impl Claims {
                 scope.mutation_context("people.claims.set_claim_type_active"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let claim_type =
-            catalog::lock_claim_type(tx.sql(), scope.tenant(), company_id, claim_type_id)
-                .await?
-                .ok_or(ClaimsError::NotFound)?;
-        if claim_type.active == active {
-            tx.rollback().await?;
-            return Ok(claim_type);
-        }
-        let claim_type = catalog::set_claim_type_active(&mut tx, claim_type, active).await?;
-        tx.commit().await?;
-        Ok(claim_type)
+        let applied = self
+            .set_claim_type_active_in(&mut tx, scope, company_id, claim_type_id, active)
+            .await?;
+        setup_commands::finish(tx, applied).await
     }
 
     // Policies
@@ -589,29 +557,9 @@ impl Claims {
                 scope.mutation_context("people.claims.create_policy"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let currencies = self.company_currencies(tx.sql(), scope, company_id).await?;
-        let mut valid = policies::validate(new, &currencies).map_err(ClaimsError::Invalid)?;
-        let claim_type =
-            catalog::lock_claim_type(tx.sql(), scope.tenant(), company_id, new.claim_type_id)
-                .await?
-                .ok_or(ClaimsError::ClaimTypeNotFound)?;
-        policies::apply_receipt_rule(&mut valid, &claim_type).map_err(ClaimsError::Invalid)?;
-        if policies::overlaps(
-            tx.sql(),
-            scope.tenant(),
-            company_id,
-            claim_type.id,
-            valid.effective_from,
-            valid.effective_to,
-        )
-        .await?
-        {
-            return Err(ClaimsError::OverlappingPolicy);
-        }
-        let policy =
-            policies::insert(&mut tx, scope.tenant(), company_id, claim_type.id, valid).await?;
+        let policy = self
+            .create_policy_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(policy)
     }
@@ -634,39 +582,9 @@ impl Claims {
             .mutations
             .begin(client, scope.mutation_context("people.claims.end_policy"))
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let unlocked = policies::find(tx.sql(), scope.tenant(), company_id, policy_id)
-            .await?
-            .ok_or(ClaimsError::NotFound)?;
-        // Lock order: the claim type (which `create_policy` holds while it
-        // checks overlaps), then the policy row.
-        catalog::lock_claim_type(tx.sql(), scope.tenant(), company_id, unlocked.claim_type_id)
+        let policy = self
+            .end_policy_in(&mut tx, scope, company_id, policy_id, effective_to)
             .await?;
-        let policy = policies::lock(tx.sql(), scope.tenant(), company_id, policy_id)
-            .await?
-            .ok_or(ClaimsError::NotFound)?;
-        if policy.effective_to.is_some() {
-            return Err(ClaimsError::AlreadyEnded);
-        }
-        if effective_to < policy.effective_from {
-            return Err(ClaimsError::Invalid(vec![FieldError::new(
-                "effective_to",
-                "must not be before the start date",
-            )]));
-        }
-        if policies::requests_after(
-            tx.sql(),
-            scope.tenant(),
-            company_id,
-            policy.id,
-            effective_to,
-        )
-        .await?
-        {
-            return Err(ClaimsError::RequestsAfterEnd);
-        }
-        let policy = policies::end(&mut tx, policy, effective_to).await?;
         tx.commit().await?;
         Ok(policy)
     }
@@ -802,7 +720,7 @@ impl Claims {
     ) -> Result<Assignment> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let valid = assignments::validate(new).map_err(ClaimsError::Invalid)?;
+        assignments::validate(new).map_err(ClaimsError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -810,10 +728,9 @@ impl Claims {
                 scope.mutation_context("people.claims.create_assignment"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        assignments::check_code(tx.sql(), company_id, &valid.code).await?;
-        let assignment = assignments::insert(&mut tx, scope.tenant(), company_id, valid).await?;
+        let assignment = self
+            .create_assignment_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(assignment)
     }
@@ -838,22 +755,9 @@ impl Claims {
                 scope.mutation_context("people.claims.end_assignment"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let mut assignment = assignments::lock(tx.sql(), scope.tenant(), company_id, assignment_id)
-            .await?
-            .ok_or(ClaimsError::NotFound)?;
-        if assignment.effective_to.is_some() {
-            return Err(ClaimsError::AlreadyEnded);
-        }
-        assignments::members_of(tx.sql(), scope.tenant(), company_id, &mut assignment).await?;
-        if effective_to < assignment.effective_from {
-            return Err(ClaimsError::Invalid(vec![FieldError::new(
-                "effective_to",
-                "must not be before the start date",
-            )]));
-        }
-        let assignment = assignments::end(&mut tx, assignment, effective_to).await?;
+        let assignment = self
+            .end_assignment_in(&mut tx, scope, company_id, assignment_id, effective_to)
+            .await?;
         tx.commit().await?;
         Ok(assignment)
     }
@@ -875,19 +779,8 @@ impl Claims {
     ) -> Result<AssignmentMembers> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let claim_type_ids = unique_ids(claim_type_ids).ok_or(ClaimsError::ClaimTypeNotFound)?;
-        let employee_ids = unique_ids(employee_ids).ok_or(ClaimsError::EmployeeNotFound)?;
-        if !employee_ids.is_empty() {
-            let found = self
-                .workforce
-                .employees_at_any_status(&**client, scope, company_id, Some(&employee_ids))
-                .await?
-                .value
-                .unwrap_or_default();
-            if found.len() != employee_ids.len() {
-                return Err(ClaimsError::EmployeeNotFound);
-            }
-        }
+        unique_ids(claim_type_ids).ok_or(ClaimsError::ClaimTypeNotFound)?;
+        unique_ids(employee_ids).ok_or(ClaimsError::EmployeeNotFound)?;
         let mut tx = self
             .mutations
             .begin(
@@ -895,30 +788,17 @@ impl Claims {
                 scope.mutation_context("people.claims.set_assignment_members"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let assignment = assignments::lock(tx.sql(), scope.tenant(), company_id, assignment_id)
-            .await?
-            .ok_or(ClaimsError::NotFound)?;
-        if !catalog::all_claim_types_in_company(
-            tx.sql(),
-            scope.tenant(),
-            company_id,
-            &claim_type_ids,
-        )
-        .await?
-        {
-            return Err(ClaimsError::ClaimTypeNotFound);
-        }
-        let (members, changed) =
-            assignments::replace_members(&mut tx, &assignment, claim_type_ids, employee_ids)
-                .await?;
-        if changed {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
-        }
-        Ok(members)
+        let applied = self
+            .set_assignment_members_in(
+                &mut tx,
+                scope,
+                company_id,
+                assignment_id,
+                claim_type_ids,
+                employee_ids,
+            )
+            .await?;
+        setup_commands::finish(tx, applied).await
     }
 
     /// Employees of the company an assignment may cover, by employee number

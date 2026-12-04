@@ -2,6 +2,8 @@
 //! One facade owns immutable descriptions, KPI targets, evidence and reviews.
 //! Pages and other callers use this same authorization boundary.
 mod access;
+mod agent;
+mod agent_input;
 mod contributions;
 mod descriptions;
 mod inputs;
@@ -151,8 +153,8 @@ pub struct Performance {
     organisation: Arc<Organisation>,
     skills: Arc<Skills>,
 }
-struct Write<'a> {
-    tx: MutationTransaction<'a>,
+pub(crate) struct Write<'a, 'b> {
+    tx: &'a mut MutationTransaction<'b>,
     tenant: i64,
     company: i64,
     actor: i64,

@@ -24,7 +24,7 @@ pub const REFERENCES_PATH: &str = "/people/references";
 pub(crate) const COMPANY_REFERENCES_PATH: &str = "/people/companies/{company_id}/references";
 
 /// The registry service ID of the module's pages.
-const PAGES: &str = "people/reference_data.pages";
+pub(crate) const PAGES: &str = "people/reference_data.pages";
 
 macro_rules! provenance {
     () => {
@@ -41,7 +41,7 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/authz", "base/database", "base/menu", "base/module_registry",
+            "base/agent_api", "base/authz", "base/database", "base/menu", "base/module_registry",
             "base/ports", "base/tenancy", "base/ui", "core/company", "people/settings", "people/workforce",
         ],
         migrations: &[(
@@ -52,19 +52,21 @@ inventory::submit! {
             Service {
                 id: SERVICE,
                 factory: |services| {
-                    Ok(Arc::new(ReferenceData::new(
+                    let facade = Arc::new(ReferenceData::new(
                         services.get::<MutationBoundary>("base/database.mutations")?,
-                    )))
+                    ));
+                    crate::agent::bind(facade.clone())?;
+                    Ok(facade)
                 },
             },
             Service {
                 id: PAGES,
                 factory: |services| {
-                    let references = ReferenceData::new(
-                        services.get::<MutationBoundary>("base/database.mutations")?,
-                    );
                     Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                        crate::web::Pages::new(references),
+                        crate::web::Pages::new(
+                            services.get(SERVICE)?,
+                            services.get(bilibi_agent_api::page::SERVICE)?,
+                        ),
                     ))))
                 },
             },
@@ -84,13 +86,16 @@ inventory::submit! {
     })
 }
 
-// The pages still write through the facade rather than an operation contract
-// (`base/agent_api` README, "Page writes declaration and check"); the host
-// refuses a live-event write from a page service that declares none.
+// Entries, aliases and calendar exceptions share one operation each with AI Connect.
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES, contracts: &[],
-        pending: Pending::Every { reason: "Reference entries, aliases and calendar exceptions write through the ReferenceData facade; no operation contract has been reviewed for them." },
+        service: PAGES,
+        contracts: &[
+            ("create_entry", "people.reference_data.entry.create"),
+            ("add_alias", "people.reference_data.alias.add"),
+            ("create_exception", "people.reference_data.exception.create"),
+        ],
+        pending: Pending::None,
     })
 }
 

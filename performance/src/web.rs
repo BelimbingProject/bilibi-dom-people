@@ -22,14 +22,16 @@ pub(crate) struct Pages(
     Arc<Performance>,
     Arc<bilibi_datetime::DisplayPolicy>,
     Arc<bilibi_settings::Settings>,
+    Arc<bilibi_agent_api::page::PageContracts>,
 );
 impl Pages {
     pub(crate) fn new(
         performance: Arc<Performance>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         settings: Arc<bilibi_settings::Settings>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
-        Self(performance, display, settings)
+        Self(performance, display, settings, contracts)
     }
 }
 impl UiPage<Scope, Error> for Pages {
@@ -46,6 +48,7 @@ impl UiPage<Scope, Error> for Pages {
                 self.0.clone(),
                 self.1.clone(),
                 self.2.clone(),
+                self.3.clone(),
                 request.operation == "my",
                 request.query,
             )?;
@@ -65,6 +68,7 @@ impl UiPage<Scope, Error> for Pages {
                 self.0.clone(),
                 self.1.clone(),
                 self.2.clone(),
+                self.3.clone(),
                 request.operation == "my",
                 request.query,
             )?) as Box<dyn LiveState<Scope, Error>>))
@@ -232,67 +236,95 @@ impl Command {
             Self::Respond(..) => SELF_VIEW,
         }
     }
+    fn operation(self, company: i64) -> Result<(&'static str, Value)> {
+        let (contract, mut value) = match self {
+            Self::Description(input) => (
+                "people.performance.description.draft",
+                serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?,
+            ),
+            Self::Definition(input) => (
+                "people.performance.kpi.define",
+                serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?,
+            ),
+            Self::Target(input) => (
+                "people.performance.target.propose",
+                serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?,
+            ),
+            Self::AmendTarget(id, input) => {
+                let mut value = serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?;
+                value["id"] = json!(id);
+                ("people.performance.target.amend", value)
+            }
+            Self::Observation(input) => (
+                "people.performance.observation.record",
+                serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?,
+            ),
+            Self::CorrectObservation(id, input) => {
+                let mut value = serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?;
+                value["id"] = json!(id);
+                ("people.performance.observation.correct", value)
+            }
+            Self::Review(input) => (
+                "people.performance.review.draft",
+                serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?,
+            ),
+            Self::CorrectReview(id, input) => {
+                let mut value = serde_json::to_value(input)
+                    .map_err(|_| PerformanceError::Failed(Error::Internal))?;
+                value["id"] = json!(id);
+                ("people.performance.review.correct", value)
+            }
+            Self::ReviewTarget(id, note) => (
+                "people.performance.target.review",
+                json!({"id": id, "note": note}),
+            ),
+            Self::PublishDescription(id) => {
+                ("people.performance.description.publish", json!({"id": id}))
+            }
+            Self::PublishTarget(id) => ("people.performance.target.publish", json!({"id": id})),
+            Self::Release(id) => ("people.performance.review.release", json!({"id": id})),
+            Self::Respond(id, text) => (
+                "people.performance.response.record",
+                json!({"id": id, "response": text}),
+            ),
+        };
+        value
+            .as_object_mut()
+            .ok_or(PerformanceError::Failed(Error::Internal))?
+            .insert("company_id".into(), json!(company));
+        Ok((contract, value))
+    }
     async fn commit(
         self,
         db: &mut bilibi_database::Db,
-        service: &Performance,
+        contracts: &bilibi_agent_api::page::PageContracts,
         scope: &Scope,
+        credential: &str,
         company: i64,
     ) -> Result<()> {
-        match self {
-            Self::Description(input) => service
-                .draft_description(db, scope, company, &input)
-                .await
-                .map(|_| ()),
-            Self::Definition(input) => service
-                .define_kpi(db, scope, company, &input)
-                .await
-                .map(|_| ()),
-            Self::Target(input) => service
-                .propose_target(db, scope, company, &input)
-                .await
-                .map(|_| ()),
-            Self::AmendTarget(id, input) => service
-                .amend_target(db, scope, company, id, &input)
-                .await
-                .map(|_| ()),
-            Self::Observation(input) => service
-                .record_observation(db, scope, company, &input)
-                .await
-                .map(|_| ()),
-            Self::CorrectObservation(id, input) => service
-                .correct_observation(db, scope, company, id, &input)
-                .await
-                .map(|_| ()),
-            Self::Review(input) => service
-                .draft_review(db, scope, company, &input)
-                .await
-                .map(|_| ()),
-            Self::CorrectReview(id, input) => service
-                .correct_review(db, scope, company, id, &input)
-                .await
-                .map(|_| ()),
-            Self::ReviewTarget(id, note) => service
-                .review_target(db, scope, company, id, &note)
-                .await
-                .map(|_| ()),
-            Self::PublishDescription(id) => service
-                .publish_description(db, scope, company, id)
-                .await
-                .map(|_| ()),
-            Self::PublishTarget(id) => service
-                .publish_target(db, scope, company, id)
-                .await
-                .map(|_| ()),
-            Self::Release(id) => service
-                .release_review(db, scope, company, id)
-                .await
-                .map(|_| ()),
-            Self::Respond(id, text) => service
-                .respond(db, scope, company, id, &text)
-                .await
-                .map(|_| ()),
-        }
+        let (contract, input) = self.operation(company)?;
+        contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event: "confirm_publication",
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(crate::agent::page_error)
     }
 }
 struct Pending {
@@ -304,6 +336,7 @@ struct State {
     service: Arc<Performance>,
     display_policy: Arc<bilibi_datetime::DisplayPolicy>,
     settings: Arc<bilibi_settings::Settings>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     instance: Option<bilibi_system::Instance>,
     display: bilibi_datetime::DisplayContext,
     my: bool,
@@ -328,6 +361,7 @@ impl State {
         service: Arc<Performance>,
         display_policy: Arc<bilibi_datetime::DisplayPolicy>,
         settings: Arc<bilibi_settings::Settings>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
         my: bool,
         query: &HashMap<String, String>,
     ) -> UiResult<Self> {
@@ -335,6 +369,7 @@ impl State {
             service,
             display_policy,
             settings,
+            contracts,
             instance: None,
             display: bilibi_datetime::DisplayContext::anonymous(),
             my,
@@ -561,6 +596,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> UiResult<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -589,7 +625,7 @@ impl State {
                     let response = matches!(pending.command, Command::Respond(..));
                     match pending
                         .command
-                        .commit(db, &self.service, scope, pending.company)
+                        .commit(db, &self.contracts, scope, credential, pending.company)
                         .await
                     {
                         Ok(()) => {
@@ -1820,7 +1856,8 @@ impl LiveState<Scope, Error> for State {
                 }
                 LiveInput::Event(payload) => {
                     self.load(request.db, request.scope).await?;
-                    self.event(request.db, request.scope, payload).await?;
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?;
                 }
             }
             self.load(request.db, request.scope).await?;

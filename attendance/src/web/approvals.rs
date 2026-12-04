@@ -11,7 +11,7 @@ use bilibi_ui::{
     params, Button, ButtonVariant, ConfirmDialog, EmptyState, Field, FlashMap, Form, Html,
     InputKind,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 const NO_PERMISSION: &str =
@@ -158,6 +158,7 @@ impl Approvals {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type").as_str() {
@@ -233,16 +234,23 @@ impl Approvals {
                         self.flash.error("The request could not be decided.");
                         return Ok(true);
                     }
+                    let mut input = json!({
+                        "company_id": company,
+                        "id": pending.request,
+                        "decision": pending.decision,
+                    });
+                    if !pending.note.is_empty() {
+                        input["note"] = Value::String(pending.note.clone());
+                    }
                     match self
                         .core
-                        .attendance
-                        .decide_adjustment(
+                        .submit(
                             db,
                             scope,
-                            company,
-                            pending.request,
-                            &pending.decision,
-                            Some(&pending.note),
+                            credential,
+                            "confirm_decision",
+                            "people.attendance.adjustment.decide",
+                            input,
                         )
                         .await
                     {
@@ -413,7 +421,10 @@ impl LiveState<Scope, Error> for Approvals {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(params) => {
                     self.company_id =
                         params::positive_id(params.get("company_id").map(String::as_str));

@@ -20,7 +20,7 @@ pub(super) fn bind(facade: Arc<Leave>) -> bilibi_module_registry::Result<()> {
         bilibi_module_registry::RegistryError::Service("duplicate Leave operation binding".into())
     })
 }
-fn facade() -> bilibi_agent_api::Result<&'static Leave> {
+pub(crate) fn facade() -> bilibi_agent_api::Result<&'static Leave> {
     FACADE.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 #[derive(Deserialize)]
@@ -73,6 +73,12 @@ struct Record;
 impl WriteHandler for Record {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,
@@ -182,6 +188,12 @@ impl WriteHandler for RequestWrite {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -245,11 +257,16 @@ impl WriteHandler for RequestWrite {
             let input: RequestInput =
                 serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
             let leave = facade()?;
-            let request = match self.0 {
-                "submit" => leave
+            if self.0 == "submit" {
+                let submitted = leave
                     .submit_request_in(tx, scope, input.company_id, &input.new_request()?)
                     .await
-                    .map(|request| request.request),
+                    .map_err(refusal)?;
+                let mut result = json!(submitted.request);
+                result["changed"] = json!(submitted.created);
+                return Ok(result.into());
+            }
+            let request = match self.0 {
                 "cancel" => {
                     leave
                         .cancel_request_in(

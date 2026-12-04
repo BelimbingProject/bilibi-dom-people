@@ -1,0 +1,241 @@
+//! Payroll operation inputs. The reviewed writes live in `agent`.
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SettingsInput {
+    pub(crate) company_id: i64,
+    pub(crate) country: String,
+    pub(crate) currencies: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VersionInput {
+    pub(crate) company_id: i64,
+    pub(crate) code: String,
+    pub(crate) name: String,
+    pub(crate) effective_from: String,
+    #[serde(default)]
+    pub(crate) effective_to: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ItemInput {
+    pub(crate) company_id: i64,
+    pub(crate) code: String,
+    pub(crate) name: String,
+    pub(crate) classification_id: i64,
+    pub(crate) currency: String,
+    pub(crate) amount: String,
+    pub(crate) effective_from: String,
+    #[serde(default)]
+    pub(crate) effective_to: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PeriodInput {
+    pub(crate) company_id: i64,
+    pub(crate) code: String,
+    pub(crate) starts_on: String,
+    pub(crate) ends_on: String,
+    pub(crate) pay_on: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MappingInput {
+    pub(crate) company_id: i64,
+    pub(crate) source_kind: String,
+    pub(crate) source_key: String,
+    pub(crate) item_id: i64,
+    pub(crate) effective_from: String,
+    #[serde(default)]
+    pub(crate) effective_to: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AttendanceInput {
+    pub(crate) company_id: i64,
+    pub(crate) attendance_rule_code: String,
+    pub(crate) item_id: i64,
+    pub(crate) effective_from: String,
+    #[serde(default)]
+    pub(crate) effective_to: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FreezeInput {
+    pub(crate) company_id: i64,
+    pub(crate) period_id: i64,
+    pub(crate) currency: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DecideInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+    pub(crate) reason: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntakeInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+    pub(crate) employee_id: i64,
+    pub(crate) item_id: i64,
+    pub(crate) source_key: String,
+    pub(crate) evidence: String,
+    pub(crate) on_date: String,
+    pub(crate) units: String,
+    pub(crate) direction: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MappedInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+    pub(crate) employee_id: i64,
+    pub(crate) source_kind: String,
+    pub(crate) mapping_source: String,
+    pub(crate) source_key: String,
+    pub(crate) evidence: String,
+    pub(crate) on_date: String,
+    pub(crate) units: String,
+    pub(crate) direction: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AllowanceInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+    pub(crate) employee_id: i64,
+    pub(crate) mapping_source: String,
+    pub(crate) source_key: String,
+    pub(crate) evidence: String,
+    pub(crate) on_date: String,
+    pub(crate) units: String,
+    pub(crate) direction: String,
+}
+
+pub(crate) fn settings_schema() -> Value {
+    json!({"type":"object","required":["company_id","country","currencies"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "country":{"type":"string","maxLength":100},
+        "currencies":{"type":"array","items":{"type":"string","maxLength":3}}
+    }})
+}
+pub(crate) fn version_schema() -> Value {
+    json!({"type":"object","required":["company_id","code","name","effective_from"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "code":{"type":"string","maxLength":60},
+        "name":{"type":"string","maxLength":120},
+        "effective_from":{"type":"string","format":"date"},
+        "effective_to":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn item_schema() -> Value {
+    json!({"type":"object","required":["company_id","code","name","classification_id","currency","amount","effective_from"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "code":{"type":"string","maxLength":60},
+        "name":{"type":"string","maxLength":120},
+        "classification_id":{"type":"integer","minimum":1},
+        "currency":{"type":"string","maxLength":3},
+        "amount":{"type":"string","maxLength":40},
+        "effective_from":{"type":"string","format":"date"},
+        "effective_to":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn period_schema() -> Value {
+    json!({"type":"object","required":["company_id","code","starts_on","ends_on","pay_on"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "code":{"type":"string","maxLength":60},
+        "starts_on":{"type":"string","format":"date"},
+        "ends_on":{"type":"string","format":"date"},
+        "pay_on":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn mapping_schema() -> Value {
+    json!({"type":"object","required":["company_id","source_kind","source_key","item_id","effective_from"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "source_kind":{"type":"string","maxLength":20},
+        "source_key":{"type":"string","maxLength":100},
+        "item_id":{"type":"integer","minimum":1},
+        "effective_from":{"type":"string","format":"date"},
+        "effective_to":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn attendance_schema() -> Value {
+    json!({"type":"object","required":["company_id","attendance_rule_code","item_id","effective_from"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "attendance_rule_code":{"type":"string","maxLength":40},
+        "item_id":{"type":"integer","minimum":1},
+        "effective_from":{"type":"string","format":"date"},
+        "effective_to":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn freeze_schema() -> Value {
+    json!({"type":"object","required":["company_id","period_id","currency"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "period_id":{"type":"integer","minimum":1},
+        "currency":{"type":"string","maxLength":3}
+    }})
+}
+pub(crate) fn run_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1}
+    }})
+}
+pub(crate) fn decide_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","reason"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "reason":{"type":"string","maxLength":500}
+    }})
+}
+pub(crate) fn intake_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","employee_id","item_id","source_key","evidence","on_date","units","direction"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1},
+        "item_id":{"type":"integer","minimum":0},
+        "source_key":{"type":"string","maxLength":120},
+        "evidence":{"type":"string","maxLength":500},
+        "on_date":{"type":"string","format":"date"},
+        "units":{"type":"string","maxLength":40},
+        "direction":{"type":"string","maxLength":20}
+    }})
+}
+pub(crate) fn mapped_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","employee_id","source_kind","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1},
+        "source_kind":{"type":"string","maxLength":20},
+        "mapping_source":{"type":"string","maxLength":100},
+        "source_key":{"type":"string","maxLength":120},
+        "evidence":{"type":"string","maxLength":500},
+        "on_date":{"type":"string","format":"date"},
+        "units":{"type":"string","maxLength":40},
+        "direction":{"type":"string","maxLength":20}
+    }})
+}
+pub(crate) fn allowance_intake_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","employee_id","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1},
+        "mapping_source":{"type":"string","maxLength":40},
+        "source_key":{"type":"string","maxLength":120},
+        "evidence":{"type":"string","maxLength":500},
+        "on_date":{"type":"string","format":"date"},
+        "units":{"type":"string","maxLength":40},
+        "direction":{"type":"string","maxLength":20}
+    }})
+}

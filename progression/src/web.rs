@@ -38,23 +38,27 @@ pub(crate) struct Pages {
     display: Arc<bilibi_datetime::DisplayPolicy>,
     progression: Arc<Progression>,
     skills: Arc<Skills>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 impl Pages {
     pub(crate) fn new(
         progression: Arc<Progression>,
         skills: Arc<Skills>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self {
             progression,
             skills,
             display,
+            contracts,
         }
     }
     fn state(&self, operation: &str, query: &HashMap<String, String>) -> Result<State> {
         State::new(
             self.progression.clone(),
             self.skills.clone(),
+            self.contracts.clone(),
             self.display.clone(),
             operation == "my",
             query,
@@ -107,6 +111,7 @@ struct State {
     clock: bilibi_datetime::DisplayContext,
     progression: Arc<Progression>,
     skills: Arc<Skills>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     my: bool,
     company: Option<i64>,
     list: ListState,
@@ -129,6 +134,7 @@ impl State {
     fn new(
         progression: Arc<Progression>,
         skills: Arc<Skills>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
         my: bool,
         query: &HashMap<String, String>,
@@ -138,6 +144,7 @@ impl State {
             clock: bilibi_datetime::DisplayContext::anonymous(),
             progression,
             skills,
+            contracts,
             my,
             company: None,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -318,10 +325,36 @@ impl State {
     fn fail(&mut self, error: ProgressionError) {
         self.flash = Some((StatusKind::Error, message(&error)));
     }
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> crate::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(crate::agent::page_error)
+    }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -389,11 +422,17 @@ impl State {
                 if let Some(policy) = self.pending.take() {
                     let company = scope.current_company().ok_or(Error::Invalid)?.get();
                     match self
-                        .progression
-                        .publish(db, scope, company, policy.id)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "confirm_publish",
+                            "people.progression.policy.publish",
+                            serde_json::json!({"company_id": company, "policy_id": policy.id}),
+                        )
                         .await
                     {
-                        Ok(_) => {
+                        Ok(()) => {
                             self.flash = Some((StatusKind::Success, "Policy published.".into()))
                         }
                         Err(error) => self.fail(error),
@@ -406,8 +445,18 @@ impl State {
                     .map_err(bilibi_database::Error::refused)?;
                 let company = scope.current_company().ok_or(Error::Invalid)?.get();
                 match self.draft_input() {
-                    Ok(input) => match self.progression.draft(db, scope, company, &input).await {
-                        Ok(_) => {
+                    Ok(input) => match self
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "draft",
+                            "people.progression.policy.draft",
+                            draft_value(company, &input),
+                        )
+                        .await
+                    {
+                        Ok(()) => {
                             self.values.clear();
                             self.values
                                 .insert("missing_evidence".into(), "unknown".into());
@@ -495,7 +544,10 @@ impl LiveState<Scope, Error> for State {
                     self.pending = None;
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Refresh => {}
             }
             self.load(request.db, request.scope).await?;
@@ -515,6 +567,14 @@ impl LiveState<Scope, Error> for State {
 
 fn event_id(payload: &Value) -> Option<i64> {
     params::positive_id(payload.get("id").and_then(Value::as_str))
+}
+fn draft_value(company: i64, input: &DraftInput) -> Value {
+    let mut value = serde_json::to_value(input).unwrap_or_else(|_| serde_json::json!({}));
+    if let Value::Object(fields) = &mut value {
+        fields.insert("company_id".into(), serde_json::json!(company));
+        fields.retain(|_, field| !field.is_null());
+    }
+    value
 }
 fn message(error: &ProgressionError) -> String {
     match error {

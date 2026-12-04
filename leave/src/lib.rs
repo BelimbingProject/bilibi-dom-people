@@ -28,6 +28,8 @@ mod entries;
 mod input;
 mod ledger;
 mod policies;
+mod policy_agent;
+mod policy_commands;
 mod policy_web;
 mod requests;
 mod types;
@@ -51,7 +53,6 @@ use bilibi_tenancy::Scope;
 use jiff::{civil::Date, ToSpan};
 use rust_decimal::Decimal;
 use serde::Serialize;
-use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
 use tokio_postgres::GenericClient;
 
@@ -433,33 +434,12 @@ impl Leave {
         }
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
-        let company = self.current_company(&**client, scope, company_id).await?;
+        self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.put_rules")
             .await?;
-        let tenant = scope.tenant();
-        types::lock_all(tx.sql(), tenant, company_id).await?;
-        let current = self.read_rules(tx.sql(), scope, &company).await?;
-        if current.year_start_month == month {
-            tx.rollback().await?;
-            return Ok(current);
-        }
-        if ledger::in_use(tx.sql(), tenant, company_id).await? {
-            return Err(LeaveError::YearInUse);
-        }
-        self.settings
-            .put(
-                &mut tx,
-                scope,
-                target(company_id)?,
-                YEAR_START_MONTH_KEY,
-                json!(month),
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(Rules {
-            year_start_month: month,
-        })
+        let applied = self.put_rules_in(&mut tx, scope, company_id, month).await?;
+        policy_commands::finish(tx, applied).await
     }
 
     /// The company's request rules (Bilimbi `Requests.request_rules/2`);
@@ -494,39 +474,17 @@ impl Leave {
         {
             return Err(LeaveError::InvalidRequestRules);
         }
-        let mut weekdays = rules.working_weekdays.clone();
-        weekdays.sort_unstable();
-        weekdays.dedup();
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.put_request_rules")
             .await?;
-        let target = target(company_id)?;
-        self.settings
-            .put(
-                &mut tx,
-                scope,
-                target,
-                WORKING_WEEKDAYS_KEY,
-                json!(weekdays),
-            )
-            .await?;
-        self.settings
-            .put(
-                &mut tx,
-                scope,
-                target,
-                REQUEST_BACKDATE_DAYS_KEY,
-                json!(rules.backdate_days),
-            )
+        let saved = self
+            .put_request_rules_in(&mut tx, scope, company_id, rules)
             .await?;
         tx.commit().await?;
-        Ok(RequestRules {
-            working_weekdays: weekdays,
-            backdate_days: rules.backdate_days,
-        })
+        Ok(saved)
     }
 
     // ── Types ─────────────────────────────────────────────────────────────
@@ -567,17 +525,11 @@ impl Leave {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
-        let valid = types::validate(new).map_err(LeaveError::Invalid)?;
+        types::validate(new).map_err(LeaveError::Invalid)?;
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.create_type")
             .await?;
-        if types::code_taken(tx.sql(), company_id, &valid.code).await? {
-            return Err(LeaveError::Invalid(vec![FieldError::new(
-                "code",
-                "has already been taken",
-            )]));
-        }
-        let leave_type = types::insert(&mut tx, scope.tenant(), company_id, valid).await?;
+        let leave_type = self.create_type_in(&mut tx, scope, company_id, new).await?;
         tx.commit().await?;
         Ok(leave_type)
     }
@@ -603,10 +555,9 @@ impl Leave {
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.set_type_status")
             .await?;
-        let before = types::lock(tx.sql(), scope.tenant(), company_id, type_id)
-            .await?
-            .ok_or(LeaveError::NotFound)?;
-        let after = types::set_status(&mut tx, before, status.to_owned()).await?;
+        let after = self
+            .set_type_status_in(&mut tx, scope, company_id, type_id, status)
+            .await?;
         tx.commit().await?;
         Ok(after)
     }
@@ -642,54 +593,19 @@ impl Leave {
         type_id: i64,
         new: &NewPolicy,
     ) -> Result<Policy> {
-        let entitlement =
-            input::non_negative_quantity(new.entitlement).ok_or(LeaveError::InvalidPolicy)?;
-        let carry_forward_cap = new
-            .carry_forward_cap
-            .map(|cap| input::non_negative_quantity(cap).ok_or(LeaveError::InvalidPolicy))
-            .transpose()?;
+        input::non_negative_quantity(new.entitlement).ok_or(LeaveError::InvalidPolicy)?;
+        if let Some(cap) = new.carry_forward_cap {
+            input::non_negative_quantity(cap).ok_or(LeaveError::InvalidPolicy)?;
+        }
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
         self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.add_policy")
             .await?;
-        let tenant = scope.tenant();
-        let leave_type = types::lock_active(tx.sql(), tenant, company_id, type_id)
-            .await?
-            .ok_or(LeaveError::NotFound)?;
-        let latest = policies::lock_latest(tx.sql(), tenant, leave_type.id).await?;
-        if latest
-            .as_ref()
-            .is_some_and(|latest| new.effective_from <= latest.effective_from)
-        {
-            return Err(LeaveError::NotAfterLatest);
-        }
-        if ledger::granted_on_or_after(
-            tx.sql(),
-            tenant,
-            company_id,
-            leave_type.id,
-            new.effective_from,
-        )
-        .await?
-        {
-            return Err(LeaveError::GrantedAfterEffectiveDate);
-        }
-        let policy = policies::insert(
-            &mut tx,
-            tenant,
-            company_id,
-            leave_type.id,
-            latest,
-            NewPolicy {
-                effective_from: new.effective_from,
-                entitlement,
-                carry_forward_cap,
-            },
-            scope.actor().user(),
-        )
-        .await?;
+        let policy = self
+            .add_policy_in(&mut tx, scope, company_id, type_id, new)
+            .await?;
         tx.commit().await?;
         Ok(policy)
     }
@@ -733,80 +649,14 @@ impl Leave {
         }
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, POLICIES_MANAGE).await?;
-        let company = self.current_company(&**client, scope, company_id).await?;
-        let employees = self
-            .workforce
-            .employees(&**client, scope, company_id)
-            .await?
-            .require_current()
-            .map_err(|not_current| LeaveError::NotCurrent(not_current.0))?;
-        let employee_ids = employee_ids(&employees)?;
+        self.current_company(&**client, scope, company_id).await?;
         let mut tx = self
             .begin_policy(client, scope, company_id, "people.leave.grant_entitlements")
             .await?;
-        let tenant = scope.tenant();
-        let active: Vec<LeaveType> = types::lock_all(tx.sql(), tenant, company_id)
-            .await?
-            .into_iter()
-            .filter(|leave_type| leave_type.status == "active")
-            .collect();
-        let rules = self.read_rules(tx.sql(), scope, &company).await?;
-        let (first_day, _) = rules.year_range(leave_year)?;
-        let mut counts = GrantCounts::default();
-        let mut planned = Vec::new();
-        for leave_type in &active {
-            let Some(policy) =
-                policies::effective(tx.sql(), tenant, company_id, leave_type.id, first_day).await?
-            else {
-                continue;
-            };
-            for &employee_id in &employee_ids {
-                let key = format!("entitlement:{}:{employee_id}:{leave_year}", leave_type.id);
-                if ledger::find(tx.sql(), tenant, company_id, ledger::GRANT_SOURCE, &key)
-                    .await?
-                    .is_some()
-                {
-                    counts.existing += 1;
-                } else if ledger::closed(
-                    tx.sql(),
-                    tenant,
-                    company_id,
-                    employee_id,
-                    leave_type.id,
-                    leave_year,
-                )
-                .await?
-                {
-                    counts.closed += 1;
-                } else {
-                    planned.push(ledger::NewRow {
-                        employee_id,
-                        leave_type_id: leave_type.id,
-                        leave_year,
-                        entry_type: "entitlement".into(),
-                        quantity: policy.entitlement,
-                        unit: leave_type.unit.clone(),
-                        policy_id: Some(policy.id),
-                        policy_version: Some(policy.version),
-                        occurred_on: first_day,
-                        source: ledger::GRANT_SOURCE.into(),
-                        entry_key: key,
-                        actor_user_id: scope.actor().user(),
-                        note: None,
-                    });
-                }
-            }
-        }
-        if planned.is_empty() {
-            tx.rollback().await?;
-            return Ok(counts);
-        }
-        let wanted = planned.len();
-        let inserted = ledger::insert(&mut tx, tenant, company_id, planned).await?;
-        tx.commit().await?;
-        counts.granted = inserted.len();
-        counts.existing += wanted - inserted.len();
-        Ok(counts)
+        let applied = self
+            .grant_entitlements_in(&mut tx, scope, company_id, leave_year)
+            .await?;
+        policy_commands::finish(tx, applied).await
     }
 
     /// Records an opening balance or adjustment for one working employee
@@ -919,6 +769,20 @@ impl Leave {
 
     // Policy writes share their post-lock authorization; self-service and
     // decisions keep their own capability checks after `begin` returns.
+    /// Holds the leave lock and rechecks `people.leave.policies.manage` on a
+    /// transaction the caller already began (a page plan or `begin_policy`).
+    pub(crate) async fn lock_policy(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<()> {
+        entries::serialize(tx.sql(), scope, company_id).await?;
+        bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
+        authorization::authorize(tx.sql(), scope, company_id, POLICIES_MANAGE).await?;
+        Ok(())
+    }
+
     async fn begin_policy<'a>(
         &self,
         client: &'a mut tokio_postgres::Client,

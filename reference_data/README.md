@@ -77,8 +77,8 @@ and `Check the date and label.`. An archived company refuses a write with
 `This company is archived; nothing in it can change.`, which Bilimbi has no
 counterpart for.
 
-The page writes through the facade, not an operation contract; its
-`PageWrites` declaration says so with a `Pending::Every` allowance.
+The page submits each business write through its shared operation. The
+operation checks the live capability again inside the company lock.
 
 ## Walkthrough
 
