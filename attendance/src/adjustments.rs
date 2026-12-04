@@ -56,6 +56,28 @@ async fn request(
         .map(|r| r.get(0))
         .ok_or(Refusal::NotFound)
 }
+pub(crate) enum Applied<T> {
+    Wrote(T),
+    Unchanged(T),
+}
+fn prepared_decision(decision: &str, note: Option<&str>) -> Result<(&'static str, Option<String>)> {
+    let status = match decision {
+        "approve" => "approved",
+        "reject" => "rejected",
+        _ => return Err(Refusal::InvalidDecision),
+    };
+    let note = note
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    if status == "rejected" && note.is_none() {
+        return Err(Refusal::NoteRequired);
+    }
+    if note.as_ref().is_some_and(|text| text.chars().count() > 500) {
+        return Err(Refusal::NoteTooLong);
+    }
+    Ok((status, note))
+}
 async fn decide(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -115,9 +137,33 @@ impl Attendance {
             .mutations
             .begin(c, scope.mutation_context("people.attendance.self_clock"))
             .await?;
+        let saved = self
+            .self_clock_in(
+                &mut tx, scope, company_id, event_type, key, latitude, longitude,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn self_clock_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        event_type: EventType,
+        key: &str,
+        latitude: Option<Decimal>,
+        longitude: Option<Decimal>,
+    ) -> Result<ClockEvent> {
+        if !matches!(event_type, EventType::In | EventType::Out) {
+            return Err(Refusal::InvalidEvent);
+        }
+        if scope.impersonator().is_some() || scope.agent().is_some() {
+            return Err(Refusal::SelfClockUnavailable);
+        }
         let me = self
             .workforce
-            .lock_self_employee(&tx, scope, company_id, SELF_VIEW)
+            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
             .await?;
         // Recheck the capability after waiting for the writable company/employment locks.
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
@@ -144,8 +190,8 @@ impl Attendance {
             rules.location_required,
         )
         .await?;
-        let saved = clock::write(
-            &mut tx,
+        clock::write(
+            tx,
             scope,
             company_id,
             me.employee_id,
@@ -153,9 +199,7 @@ impl Attendance {
             location,
             rules.max_shift_hours,
         )
-        .await?;
-        tx.commit().await?;
-        Ok(saved)
+        .await
     }
     /// Submit for the linked employee under lock; enforce the window, key replay and duplicate rules.
     pub async fn submit_adjustment(
@@ -173,9 +217,30 @@ impl Attendance {
                 scope.mutation_context("people.attendance.submit_adjustment"),
             )
             .await?;
+        match self
+            .submit_adjustment_in(&mut tx, scope, company_id, new)
+            .await?
+        {
+            Applied::Wrote(saved) => {
+                tx.commit().await?;
+                Ok(saved)
+            }
+            Applied::Unchanged(saved) => {
+                tx.rollback().await?;
+                Ok(saved)
+            }
+        }
+    }
+    pub(crate) async fn submit_adjustment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewAdjustment,
+    ) -> Result<Applied<AdjustmentRequest>> {
         let me = self
             .workforce
-            .lock_self_employee(&tx, scope, company_id, SELF_VIEW)
+            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
             .await?;
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
             .await?;
@@ -248,7 +313,7 @@ impl Attendance {
             {
                 return Err(Refusal::RequestKeyConflict);
             }
-            return Ok(saved);
+            return Ok(Applied::Unchanged(saved));
         }
         if tx
             .sql()
@@ -306,8 +371,7 @@ impl Attendance {
                 })
             })
             .await?;
-        tx.commit().await?;
-        decode(saved)
+        Ok(Applied::Wrote(decode(saved)?))
     }
     /// Cancel only the linked employee's pending request, re-proving that link under lock.
     pub async fn cancel_adjustment(
@@ -325,22 +389,33 @@ impl Attendance {
                 scope.mutation_context("people.attendance.cancel_adjustment"),
             )
             .await?;
+        let saved = self
+            .cancel_adjustment_in(&mut tx, scope, company_id, id)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn cancel_adjustment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+    ) -> Result<AdjustmentRequest> {
         let me = self
             .workforce
-            .lock_self_employee(&tx, scope, company_id, SELF_VIEW)
+            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
             .await?;
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
             .await?;
-        let old = request(&tx, scope, company_id, id).await?;
+        let old = request(tx, scope, company_id, id).await?;
         if old["employee_id"].as_i64() != Some(me.employee_id) {
             return Err(Refusal::NotFound);
         }
         if old["status"] != "pending" {
             return Err(Refusal::NotPending);
         }
-        let saved = decide(&mut tx, scope, company_id, old, "cancelled", None, None).await?;
-        tx.commit().await?;
-        Ok(saved)
+        decide(tx, scope, company_id, old, "cancelled", None, None).await
     }
     /// Approve or reject independently; approval ingests the clock in this same transaction.
     pub async fn decide_adjustment(
@@ -352,21 +427,7 @@ impl Attendance {
         decision: &str,
         note: Option<&str>,
     ) -> Result<AdjustmentRequest> {
-        let status = match decision {
-            "approve" => "approved",
-            "reject" => "rejected",
-            _ => return Err(Refusal::InvalidDecision),
-        };
-        let note = note
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        if status == "rejected" && note.is_none() {
-            return Err(Refusal::NoteRequired);
-        }
-        if note.as_ref().is_some_and(|s| s.chars().count() > 500) {
-            return Err(Refusal::NoteTooLong);
-        }
+        prepared_decision(decision, note)?;
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
             .mutations
@@ -375,7 +436,23 @@ impl Attendance {
                 scope.mutation_context("people.attendance.decide_adjustment"),
             )
             .await?;
-        lock(&tx, scope, company_id, ADJUSTMENTS_APPROVE).await?;
+        let saved = self
+            .decide_adjustment_in(&mut tx, scope, company_id, id, decision, note)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn decide_adjustment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        id: i64,
+        decision: &str,
+        note: Option<&str>,
+    ) -> Result<AdjustmentRequest> {
+        let (status, note) = prepared_decision(decision, note)?;
+        lock(tx, scope, company_id, ADJUSTMENTS_APPROVE).await?;
         // Read the subject without a request lock, then keep Company → Employment → Request.
         // The writable company lock serializes all decisions, submissions and account relinks.
         let subject: i64 = tx
@@ -387,9 +464,9 @@ impl Attendance {
             .get(0);
         let own_employee = self
             .workforce
-            .owns_employee(&tx, scope, company_id, subject, ADJUSTMENTS_APPROVE)
+            .owns_employee(tx, scope, company_id, subject, ADJUSTMENTS_APPROVE)
             .await?;
-        let old = request(&tx, scope, company_id, id).await?;
+        let old = request(tx, scope, company_id, id).await?;
         let req: AdjustmentRequest = decode(old.clone())?;
         if req.status != "pending" {
             return Err(Refusal::NotPending);
@@ -422,7 +499,7 @@ impl Attendance {
             let event = clock::normalize(&input, &rules.timezone)?;
             Some(
                 clock::write(
-                    &mut tx,
+                    tx,
                     scope,
                     company_id,
                     req.employee_id,
@@ -436,9 +513,9 @@ impl Attendance {
         } else {
             None
         };
-        let saved = decide(&mut tx, scope, company_id, old, status, note, event).await?;
+        let saved = decide(tx, scope, company_id, old, status, note, event).await?;
         action(
-            &tx,
+            tx,
             scope,
             if status == "approved" {
                 "people.attendance.adjustment_approved"
@@ -455,7 +532,6 @@ impl Attendance {
             ),
         )
         .await?;
-        tx.commit().await?;
         Ok(saved)
     }
     /// The signed-in employee's 20 newest requests.

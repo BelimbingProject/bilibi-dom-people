@@ -92,7 +92,7 @@ inventory::submit! {
         }, crate::downloads::SERVICE_DEFINITION, Service {
             id: crate::setup_web::SERVICE,
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                crate::setup_web::Pages::new(services.get(SERVICE)?)
+                crate::setup_web::Pages::new(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?)
             )))),
         }, Service {
             id: crate::operations_web::SERVICE,
@@ -178,8 +178,18 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(PAGE_WRITES, crate::setup_web::SERVICE, provenance!(), &PageWrites {
-        service: crate::setup_web::SERVICE, contracts: &[],
-        pending: Pending::Every { reason: "Claim setup writes use the authorized Claims facade; catalog, policy and assignment operation contracts have not been reviewed." },
+        service: crate::setup_web::SERVICE, contracts: &[
+            ("save_currencies", "people.claims.currencies.replace"),
+            ("create_category", "people.claims.category.create"),
+            ("toggle_category", "people.claims.category.active"),
+            ("create_claim_type", "people.claims.claim_type.create"),
+            ("toggle_claim_type", "people.claims.claim_type.active"),
+            ("create_assignment", "people.claims.assignment.create"),
+            ("save_assignment_members", "people.claims.assignment.members.replace"),
+            ("create_policy", "people.claims.policy.create"),
+            ("confirm_end", "people.claims.policy.end"),
+            ("confirm_end", "people.claims.assignment.end"),
+        ], pending: Pending::None,
     })
 }
 bilibi_menu::contribute!(

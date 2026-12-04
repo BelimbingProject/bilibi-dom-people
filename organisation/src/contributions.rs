@@ -14,7 +14,7 @@ use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_ports::{Port, PORTS};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
-const PAGES: &str = "people/organisation.pages";
+pub(crate) const PAGES: &str = "people/organisation.pages";
 use std::sync::Arc;
 
 /// Opens the organisation explorer and reads its positions.
@@ -68,6 +68,7 @@ inventory::submit! {
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
                 services.get(SERVICE)?,
                 services.get(bilibi_people_workforce::SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }],
     }
@@ -102,9 +103,12 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES, contracts: &[], pending: Pending::Every {
-            reason: "Explorer assignment writes use the authorised Organisation facade; assignment contracts are not yet reviewed.",
-        },
+        service: PAGES,
+        contracts: &[
+            ("confirm_assignment", "people.organisation.assignment.create"),
+            ("confirm_assignment", "people.organisation.assignment.end"),
+        ],
+        pending: Pending::None,
     })
 }
 bilibi_menu::contribute!(

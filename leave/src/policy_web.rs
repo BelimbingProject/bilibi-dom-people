@@ -3,8 +3,8 @@
 //! The facade owns each business rule. Selections awaiting confirmation
 //! live here, never in the confirmation event's untrusted payload.
 use crate::{
-    CarryForwardSkipped, Leave, LeaveError, LeaveType, NewLeaveType, NewPolicy, Policy,
-    RequestRules, Rules, POLICIES_MANAGE,
+    CarryForwardSkipped, Leave, LeaveError, LeaveType, NewPolicy, Policy, RequestRules, Rules,
+    POLICIES_MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -53,10 +53,40 @@ const WEEKDAYS: [&str; 7] = [
 pub(super) struct PoliciesPage(Arc<Core>);
 struct Core {
     leave: Arc<Leave>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 impl PoliciesPage {
-    pub(super) fn new(leave: Arc<Leave>) -> Self {
-        Self(Arc::new(Core { leave }))
+    pub(super) fn new(
+        leave: Arc<Leave>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core { leave, contracts }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, LeaveError> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: SERVICE,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::policy_agent::page_error)
     }
 }
 impl Page<Scope, Error> for PoliciesPage {
@@ -380,7 +410,13 @@ impl Policies {
         };
         self.flash = Some((StatusKind::Error, message));
     }
-    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
         self.access(db, scope).await?;
         match kind {
@@ -527,12 +563,24 @@ impl Policies {
                 match self.pending.take() {
                     Some(Pending::Grant { company, year }) if company == company_id => {
                         let values = HashMap::from([("leave_year".into(), year.to_string())]);
-                        self.write(db, scope, company, "grant", &values).await;
+                        self.write(db, scope, credential, company, "grant", &values)
+                            .await;
                     }
                     Some(Pending::Carry { company, year }) if company == company_id => {
-                        match self.core.leave.enqueue_carry_forward(db, scope, company, year).await {
+                        match self
+                            .core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_action",
+                                "people.leave.policy.carry_forward.enqueue",
+                                serde_json::json!({"company_id": company, "from_year": year}),
+                            )
+                            .await
+                        {
                             Ok(_) => self.flash = Some((StatusKind::Success, "Carry-forward queued. Balances update once it runs; running it again changes nothing.".into())),
-                            Err(e) => self.error(e, "Carry-forward could not be queued for that year."),
+                            Err(error) => self.error(error, "Carry-forward could not be queued for that year."),
                         }
                     }
                     Some(Pending::Status {
@@ -543,15 +591,25 @@ impl Policies {
                     }) if company == company_id => {
                         match self
                             .core
-                            .leave
-                            .set_type_status(db, scope, company, id, status)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_action",
+                                "people.leave.policy.type.status",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "type_id": id,
+                                    "status": status
+                                }),
+                            )
                             .await
                         {
                             Ok(_) => {
                                 self.flash =
                                     Some((StatusKind::Success, "Leave type updated.".into()))
                             }
-                            Err(e) => self.error(e, "The leave type could not be updated."),
+                            Err(error) => self.error(error, "The leave type could not be updated."),
                         }
                     }
                     _ => {
@@ -563,7 +621,8 @@ impl Policies {
             }
             "save_year" | "save_request_rules" | "create_type" | "add_policy" => {
                 self.forms.insert(kind.into(), values.clone());
-                self.write(db, scope, company_id, kind, &values).await;
+                self.write(db, scope, credential, company_id, kind, &values)
+                    .await;
                 self.load(db, scope).await?;
             }
             _ => return Err(Error::Invalid),
@@ -574,34 +633,47 @@ impl Policies {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         kind: &str,
         v: &HashMap<String, String>,
     ) {
-        let leave = &self.core.leave;
         let (outcome, success, fallback) = match kind {
             "save_year" => (
-                leave
-                    .put_rules(db, scope, company, integer(v, "year_start_month"))
+                self.core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "save_year",
+                        "people.leave.policy.year.replace",
+                        serde_json::json!({
+                            "company_id": company,
+                            "year_start_month": integer(v, "year_start_month")
+                        }),
+                    )
                     .await
                     .map(|_| ()),
                 "Leave year saved.".into(),
                 "Choose a month for the leave year.",
             ),
             "save_request_rules" => {
-                let weekdays = (1..=7)
+                let weekdays: Vec<i32> = (1..=7)
                     .filter(|day| value(v, &format!("weekday_{day}")) == "true")
                     .collect();
                 (
-                    leave
-                        .put_request_rules(
+                    self.core
+                        .submit(
                             db,
                             scope,
-                            company,
-                            &RequestRules {
-                                working_weekdays: weekdays,
-                                backdate_days: integer(v, "backdate_days"),
-                            },
+                            credential,
+                            "save_request_rules",
+                            "people.leave.policy.request_rules.replace",
+                            serde_json::json!({
+                                "company_id": company,
+                                "working_weekdays": weekdays,
+                                "backdate_days": integer(v, "backdate_days")
+                            }),
                         )
                         .await
                         .map(|_| ()),
@@ -610,18 +682,21 @@ impl Policies {
                 )
             }
             "create_type" => (
-                leave
-                    .create_type(
+                self.core
+                    .submit(
                         db,
                         scope,
-                        company,
-                        &NewLeaveType {
-                            code: value(v, "type[code]").into(),
-                            name: value(v, "type[name]").into(),
-                            unit: value(v, "type[unit]").into(),
-                            paid: value(v, "type[paid]") == "true",
-                            balance_required: value(v, "type[balance_required]") == "true",
-                        },
+                        credential,
+                        "create_type",
+                        "people.leave.policy.type.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "code": value(v, "type[code]"),
+                            "name": value(v, "type[name]"),
+                            "unit": value(v, "type[unit]"),
+                            "paid": value(v, "type[paid]") == "true",
+                            "balance_required": value(v, "type[balance_required]") == "true"
+                        }),
                     )
                     .await
                     .map(|_| ()),
@@ -655,25 +730,56 @@ impl Policies {
                     })
                 })();
                 let result = match policy {
-                    Ok(policy) => leave
-                        .add_policy(
-                            db,
-                            scope,
-                            company,
-                            integer64(v, "policy[leave_type_id]"),
-                            &policy,
-                        )
-                        .await
-                        .map(|_| ()),
-                    Err(e) => Err(e),
+                    Ok(policy) => {
+                        let mut input = serde_json::json!({
+                            "company_id": company,
+                            "leave_type_id": integer64(v, "policy[leave_type_id]"),
+                            "effective_from": policy.effective_from.to_string(),
+                            "entitlement": policy.entitlement.to_string()
+                        });
+                        if let Some(cap) = policy.carry_forward_cap {
+                            input["carry_forward_cap"] = serde_json::Value::String(cap.to_string());
+                        }
+                        self.core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "add_policy",
+                                "people.leave.policy.version.add",
+                                input,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
+                    Err(error) => Err(error),
                 };
                 (result, "Policy version added.".into(), "Choose an active leave type, a start date, an entitlement of 0 to 9999.99 and an optional carry-forward cap in the same range.")
             }
             "grant" => {
-                let result = leave
-                    .grant_entitlements(db, scope, company, integer(v, "leave_year"))
+                let result = self
+                    .core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "confirm_action",
+                        "people.leave.policy.entitlements.grant",
+                        serde_json::json!({
+                            "company_id": company,
+                            "leave_year": integer(v, "leave_year")
+                        }),
+                    )
                     .await;
-                let success = result.as_ref().map(|c| format!("{} entitlements granted; {} were already granted; {} skipped because the year is carried forward.",c.granted,c.existing,c.closed)).unwrap_or_default();
+                let success = result.as_ref().ok().map(|value| {
+                    let counts = &value["result"];
+                    format!(
+                        "{} entitlements granted; {} were already granted; {} skipped because the year is carried forward.",
+                        counts["granted"].as_u64().unwrap_or(0),
+                        counts["existing"].as_u64().unwrap_or(0),
+                        counts["closed"].as_u64().unwrap_or(0)
+                    )
+                }).unwrap_or_default();
                 (
                     result.map(|_| ()),
                     success,
@@ -1149,7 +1255,10 @@ impl LiveState<Scope, Error> for Policies {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Refresh => self.load(request.db, request.scope).await?,
                 LiveInput::Params(query) => {
                     self.company_id =

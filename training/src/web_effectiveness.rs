@@ -19,7 +19,15 @@ const PROVENANCE: Provenance = Provenance {
     line: line!(),
 };
 inventory::submit! {Contribution::new(ROUTES,"people/training.effectiveness",PROVENANCE,&Route{ company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,method:Method::Get,path:"/people/training/effectiveness",service:PAGES,operation:"effectiveness",access:Access::Capability(EFFECTIVENESS_VIEW),framed:true})}
-inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,PROVENANCE,&PageWrites{service:PAGES,contracts:&[],pending:Pending::Every{reason:"Evaluation policy, reviews, reminders and frozen periods call the Training facade; operation contracts are not yet reviewed."}})}
+inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,PROVENANCE,&PageWrites{
+    service: PAGES,
+    contracts: &[],
+    pending: Pending::Temporary {
+        events: &["save_settings", "confirm_policy", "confirm_maintenance", "confirm_answer"],
+        reason: "Evaluation policy, reviews, reminders and frozen periods still call the Training facade until their operation contracts are reviewed.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
+})}
 bilibi_menu::contribute!(
     "people/training",
     MenuItem::page(

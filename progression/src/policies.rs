@@ -48,9 +48,22 @@ impl Progression {
         input: &DraftInput,
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
+        let mut tx = self
             .begin(client, scope, company, POLICY_MANAGE, "draft")
             .await?;
+        let row = self.draft_in(&mut tx, scope, company, input).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn draft_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &DraftInput,
+    ) -> Result<Policy> {
+        self.guard(tx, scope, company, POLICY_MANAGE).await?;
+        let mut write = crate::access::write(tx, scope, company);
         validate::draft(input)?;
         let competence = if let Some(pin) = &input.profile {
             let profile = self
@@ -92,9 +105,7 @@ impl Progression {
         ).await.map_err(Error::from)?.is_some() {
             return Err(ProgressionError::InvariantRefused);
         }
-        let row = store::insert(&mut write, input, rules).await?;
-        write.tx.commit().await?;
-        Ok(row)
+        store::insert(&mut write, input, rules).await
     }
     /// A higher version may correct the same effective day. Future versions do
     /// not displace today's governing policy until their effective date.
@@ -106,9 +117,22 @@ impl Progression {
         id: i64,
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
+        let mut tx = self
             .begin(client, scope, company, POLICY_MANAGE, "publish")
             .await?;
+        let row = self.publish_in(&mut tx, scope, company, id).await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn publish_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Policy> {
+        self.guard(tx, scope, company, POLICY_MANAGE).await?;
+        let mut write = crate::access::write(tx, scope, company);
         let row = store::rows(
             write.tx.sql(),
             scope,
@@ -147,9 +171,7 @@ impl Progression {
         if order.get::<_, bool>(1) {
             return Err(ProgressionError::EffectiveOrder);
         }
-        let row = store::publish(&mut write, row).await?;
-        write.tx.commit().await?;
-        Ok(row)
+        store::publish(&mut write, row).await
     }
     async fn published_profile(
         &self,

@@ -1,5 +1,7 @@
 //! Company Payroll foundation, mirroring Bilimbi `Bilimbi.People.Payroll`.
 //! This facade owns authorization, version validation, snapshots and locking.
+mod agent;
+mod agent_input;
 mod calculation;
 mod contributions;
 mod documents;
@@ -30,6 +32,10 @@ use tokio_postgres::GenericClient;
 pub const MODULE: &str = "people/payroll";
 pub const SERVICE: &str = "people/payroll.payroll";
 pub type Result<T> = std::result::Result<T, PayrollError>;
+pub(crate) enum Applied<T> {
+    Wrote(T),
+    Unchanged(T),
+}
 /// Resolve through SERVICE. Every call uses the sealed caller's scope.
 pub struct Payroll {
     mutations: Arc<MutationBoundary>,
@@ -79,6 +85,17 @@ impl Payroll {
             .mutations
             .begin(client, scope.mutation_context(action))
             .await?;
+        self.guard(&tx, scope, company, capability).await?;
+        Ok(tx)
+    }
+    /// Company lock, payroll advisory lock, and a capability check before and after the wait.
+    pub(crate) async fn guard(
+        &self,
+        tx: &MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        capability: &str,
+    ) -> Result<()> {
         self.authorize(tx.sql(), scope, company, capability).await?;
         // All People writers take the Company lock first. Taking it before our
         // private lock also prevents inversion with sibling-source writes.
@@ -98,7 +115,7 @@ impl Payroll {
             .await?;
         // A grant can be revoked while a write waits for a company lock.
         self.authorize(tx.sql(), scope, company, capability).await?;
-        Ok(tx)
+        Ok(())
     }
     async fn configuration(
         &self,

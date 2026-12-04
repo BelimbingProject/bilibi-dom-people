@@ -35,32 +35,41 @@ impl Performance {
         company: i64,
         capability: &str,
         action: &str,
-    ) -> Result<Write<'a>> {
+    ) -> Result<bilibi_database::MutationTransaction<'a>> {
         self.authorize(&*client, scope, company, capability).await?;
         if scope.impersonator().is_some() {
             return Err(E::ImpersonationRefused);
         }
-        let tx = self
+        let mut tx = self
             .mutations
             .begin(
                 client,
                 scope.mutation_context(format!("people.performance.{action}")),
             )
             .await?;
+        self.guard(&mut tx, scope, company, capability).await?;
+        Ok(tx)
+    }
+    /// The company lock and a fresh capability check on the caller's transaction.
+    pub(crate) async fn guard(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        capability: &str,
+    ) -> Result<()> {
+        if scope.impersonator().is_some() {
+            return Err(E::ImpersonationRefused);
+        }
         bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
         self.authorize(tx.sql(), scope, company, capability).await?;
-        Ok(Write {
-            tx,
-            tenant: scope.tenant(),
-            company,
-            actor: scope.user(),
-        })
+        Ok(())
     }
     /// A proposal/evidence author acts as their current linked employee;
     /// re-prove that link inside the employment lock before sibling rows.
     pub(crate) async fn require_report(
         &self,
-        w: &Write<'_>,
+        w: &Write<'_, '_>,
         scope: &Scope,
         employee: i64,
         capability: &str,
@@ -91,7 +100,7 @@ impl Performance {
     }
     pub(crate) async fn independent(
         &self,
-        w: &Write<'_>,
+        w: &Write<'_, '_>,
         scope: &Scope,
         employee: i64,
         author: i64,
@@ -138,5 +147,18 @@ impl Performance {
             }
             page += 1;
         }
+    }
+}
+
+pub(crate) fn write<'a, 'b>(
+    tx: &'a mut bilibi_database::MutationTransaction<'b>,
+    scope: &Scope,
+    company: i64,
+) -> Write<'a, 'b> {
+    Write {
+        tx,
+        tenant: scope.tenant(),
+        company,
+        actor: scope.user(),
     }
 }

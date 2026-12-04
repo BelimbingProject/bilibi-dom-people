@@ -22,7 +22,7 @@ pub(super) fn bind(attendance: Arc<Attendance>) -> bilibi_module_registry::Resul
     })
 }
 
-fn attendance() -> bilibi_agent_api::Result<&'static Attendance> {
+pub(crate) fn attendance() -> bilibi_agent_api::Result<&'static Attendance> {
     ATTENDANCE
         .get()
         .map(Arc::as_ref)
@@ -122,6 +122,12 @@ struct RecordClock;
 impl WriteHandler for RecordClock {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
 
     fn preview<'a>(

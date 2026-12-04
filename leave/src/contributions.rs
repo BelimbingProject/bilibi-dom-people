@@ -75,7 +75,10 @@ inventory::submit! {
         }, Service {
             id: crate::policy_web::SERVICE,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(
-                Arc::new(crate::policy_web::PoliciesPage::new(services.get(SERVICE)?)),
+                Arc::new(crate::policy_web::PoliciesPage::new(
+                    services.get(SERVICE)?,
+                    services.get(bilibi_agent_api::page::SERVICE)?,
+                )),
             ))),
         }, Service {
             id: crate::worker::SERVICE,
@@ -186,10 +189,17 @@ inventory::submit! { Contribution::new(
 inventory::submit! { Contribution::new(
     bilibi_module_registry::contributions::PAGE_WRITES, crate::policy_web::SERVICE, provenance!(),
     &bilibi_module_registry::contributions::PageWrites {
-        service: crate::policy_web::SERVICE, contracts: &[],
-        pending: bilibi_module_registry::contributions::Pending::Every {
-            reason: "Leave policy forms write through the Leave facade; policy operation contracts have not been reviewed.",
-        },
+        service: crate::policy_web::SERVICE,
+        contracts: &[
+            ("save_year", "people.leave.policy.year.replace"),
+            ("save_request_rules", "people.leave.policy.request_rules.replace"),
+            ("create_type", "people.leave.policy.type.create"),
+            ("add_policy", "people.leave.policy.version.add"),
+            ("confirm_action", "people.leave.policy.entitlements.grant"),
+            ("confirm_action", "people.leave.policy.carry_forward.enqueue"),
+            ("confirm_action", "people.leave.policy.type.status"),
+        ],
+        pending: bilibi_module_registry::contributions::Pending::None,
     }
 ) }
 bilibi_menu::contribute!(

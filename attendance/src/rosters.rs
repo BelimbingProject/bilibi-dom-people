@@ -3,7 +3,7 @@ use crate::workflow::{action, decode, lock};
 use crate::{
     shifts, Attendance, AttendanceError as Refusal, Result, ShiftTemplate, ROSTER_MANAGE, SELF_VIEW,
 };
-use bilibi_database::{Change, Db, Error};
+use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 pub const MAX_ROSTER_DAYS: i32 = 31;
 pub const MAX_ROSTER_EMPLOYEES: usize = 200;
 pub const SELF_ROSTER_DAYS: i32 = 14;
+pub(crate) enum Applied<T> {
+    Wrote(T),
+    Unchanged(T),
+}
 #[derive(Clone, Copy, Debug)]
 /// A working shift, rest day or planned removal.
 pub enum RosterValue {
@@ -186,7 +190,30 @@ impl Attendance {
                 scope.mutation_context("people.attendance.plan_roster_entry"),
             )
             .await?;
-        lock(&tx, scope, company_id, ROSTER_MANAGE).await?;
+        let applied = self
+            .plan_roster_entry_in(&mut tx, scope, company_id, employee_id, on_date, value)
+            .await?;
+        match applied {
+            Applied::Wrote(entry) => {
+                tx.commit().await?;
+                Ok(entry)
+            }
+            Applied::Unchanged(entry) => {
+                tx.rollback().await?;
+                Ok(entry)
+            }
+        }
+    }
+    pub(crate) async fn plan_roster_entry_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        on_date: Date,
+        value: RosterValue,
+    ) -> Result<Applied<Option<RosterEntry>>> {
+        lock(tx, scope, company_id, ROSTER_MANAGE).await?;
         self.workforce
             .lock_working_employee(&tx, scope, company_id, employee_id)
             .await?;
@@ -221,7 +248,7 @@ impl Attendance {
             .map_err(Error::from)?
             .map(|r| r.get(0));
         if old.is_none() && kind == "none" {
-            return Ok(None);
+            return Ok(Applied::Unchanged(None));
         }
         let delete = kind == "none" && old.as_ref().is_some_and(|v| v["published_kind"].is_null());
         let tenant = scope.tenant();
@@ -265,8 +292,7 @@ impl Attendance {
                 })
             })
             .await?;
-        tx.commit().await?;
-        value.map(decode).transpose()
+        Ok(Applied::Wrote(value.map(decode).transpose()?))
     }
     /// Publish all pending values in an inclusive period of at most 31 days, with an audit action.
     pub async fn publish_roster(
@@ -291,7 +317,27 @@ impl Attendance {
                 scope.mutation_context("people.attendance.publish_roster"),
             )
             .await?;
-        lock(&tx, scope, company_id, ROSTER_MANAGE).await?;
+        let count = self
+            .publish_roster_in(&mut tx, scope, company_id, from, to)
+            .await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+    pub(crate) async fn publish_roster_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        from: Date,
+        to: Date,
+    ) -> Result<usize> {
+        let days = to
+            .since(from)
+            .map_err(|_| Refusal::InvalidPeriod)?
+            .get_days()
+            + 1;
+        period(from, days)?;
+        lock(tx, scope, company_id, ROSTER_MANAGE).await?;
         let rows: Vec<Value> = tx
             .sql()
             .query(
@@ -350,7 +396,6 @@ impl Attendance {
             ),
         )
         .await?;
-        tx.commit().await?;
         Ok(count)
     }
     /// The linked employee's published days; the self page requests 14 days.

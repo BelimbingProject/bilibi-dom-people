@@ -26,14 +26,18 @@ pub const CAPABILITIES: [&str; 8] = [
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/authz", "base/database", "base/module_registry", "base/menu", "base/ui", "base/settings", "base/system", "base/datetime", "base/tenancy", "core/company", "people/organisation", "people/settings", "people/skills", "people/workforce"],
+    dependencies: &["base/agent_api", "base/authz", "base/database", "base/module_registry", "base/menu", "base/ui", "base/settings", "base/system", "base/datetime", "base/tenancy", "core/company", "people/organisation", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-performance-001-performance", include_str!("../migrations/001-performance.sql"))],
-    services: &[Service {id: SERVICE, factory: |services| Ok(Arc::new(Performance {
-        mutations: services.get::<MutationBoundary>("base/database.mutations")?,
-        workforce: services.get(bilibi_people_workforce::SERVICE)?,
-        organisation: services.get(bilibi_people_organisation::SERVICE)?,
-        skills: services.get(bilibi_people_skills::SERVICE)?,
-    }))}, Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(services.get(SERVICE)?, services.get("base/datetime.display")?, services.get("base/settings.store")?))))) }],
+    services: &[Service {id: SERVICE, factory: |services| {
+        let facade = Arc::new(Performance {
+            mutations: services.get::<MutationBoundary>("base/database.mutations")?,
+            workforce: services.get(bilibi_people_workforce::SERVICE)?,
+            organisation: services.get(bilibi_people_organisation::SERVICE)?,
+            skills: services.get(bilibi_people_skills::SERVICE)?,
+        });
+        crate::agent::bind(facade.clone())?;
+        Ok(facade)
+    }}, Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(services.get(SERVICE)?, services.get("base/datetime.display")?, services.get("base/settings.store")?, services.get(bilibi_agent_api::page::SERVICE)?))))) }],
 }}
 inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
     domains: &["people"], verbs: &["submit", "review", "approve"],
@@ -41,7 +45,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabular
     roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW] }, bilibi_authz::RoleDefinition::staff(&[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW])], system_principals: &[],
 })}
 
-const PAGES: &str = "people/performance.pages";
+pub(crate) const PAGES: &str = "people/performance.pages";
 use bilibi_module_registry::contributions::{
     Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES,
 };
@@ -61,9 +65,23 @@ inventory::submit! { Contribution::new(ROUTES, "people/performance.my", provenan
     method: Method::Get, path: "/people/performance/my", service: PAGES, operation: "my", access: Access::Capability(SELF_VIEW), framed: true,
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-    service: PAGES, contracts: &[], pending: Pending::Every {
-        reason: "Performance pages use the authorised Performance facade; page operation contracts are not yet reviewed.",
-    },
+    service: PAGES,
+    contracts: &[
+        ("confirm_publication", "people.performance.description.draft"),
+        ("confirm_publication", "people.performance.description.publish"),
+        ("confirm_publication", "people.performance.kpi.define"),
+        ("confirm_publication", "people.performance.target.propose"),
+        ("confirm_publication", "people.performance.target.amend"),
+        ("confirm_publication", "people.performance.target.review"),
+        ("confirm_publication", "people.performance.target.publish"),
+        ("confirm_publication", "people.performance.observation.record"),
+        ("confirm_publication", "people.performance.observation.correct"),
+        ("confirm_publication", "people.performance.review.draft"),
+        ("confirm_publication", "people.performance.review.correct"),
+        ("confirm_publication", "people.performance.review.release"),
+        ("confirm_publication", "people.performance.response.record"),
+    ],
+    pending: Pending::None,
 }) }
 bilibi_menu::contribute!(
     "people/performance",

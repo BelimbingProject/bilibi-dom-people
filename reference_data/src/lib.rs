@@ -20,6 +20,7 @@
 //!
 //! The page's `can_manage` only decides which controls render; see
 //! `README.md`.
+mod agent;
 mod contributions;
 mod port;
 mod store;
@@ -196,7 +197,7 @@ impl ReferenceData {
     ) -> Result<Entry> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let valid = store::validate_entry(new)?;
+        store::validate_entry(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -204,10 +205,23 @@ impl ReferenceData {
                 scope.mutation_context("people.reference_data.create_entry"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        let entry = store::insert_entry(&mut tx, scope.tenant(), company_id, valid).await?;
+        let entry = self
+            .create_entry_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(entry)
+    }
+
+    pub(crate) async fn create_entry_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewEntry,
+    ) -> Result<Entry> {
+        let valid = store::validate_entry(new)?;
+        writable(tx.sql(), scope, company_id).await?;
+        store::insert_entry(tx, scope.tenant(), company_id, valid).await
     }
 
     /// Adds an alias to one of the company's entries
@@ -225,7 +239,7 @@ impl ReferenceData {
     ) -> Result<Alias> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let label = store::validate_alias(label)?;
+        store::validate_alias(label)?;
         let mut tx = self
             .mutations
             .begin(
@@ -233,11 +247,24 @@ impl ReferenceData {
                 scope.mutation_context("people.reference_data.add_alias"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        let alias =
-            store::insert_alias(&mut tx, scope.tenant(), company_id, entry_id, label).await?;
+        let alias = self
+            .add_alias_in(&mut tx, scope, company_id, entry_id, label)
+            .await?;
         tx.commit().await?;
         Ok(alias)
+    }
+
+    pub(crate) async fn add_alias_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        entry_id: i64,
+        label: &str,
+    ) -> Result<Alias> {
+        let label = store::validate_alias(label)?;
+        writable(tx.sql(), scope, company_id).await?;
+        store::insert_alias(tx, scope.tenant(), company_id, entry_id, label).await
     }
 
     /// Adds a calendar exception (`people.references.manage`): `Invalid` for
@@ -252,7 +279,7 @@ impl ReferenceData {
     ) -> Result<CalendarException> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, MANAGE).await?;
-        let valid = store::validate_exception(new)?;
+        store::validate_exception(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -260,10 +287,23 @@ impl ReferenceData {
                 scope.mutation_context("people.reference_data.create_calendar_exception"),
             )
             .await?;
-        writable(tx.sql(), scope, company_id).await?;
-        let exception = store::insert_exception(&mut tx, scope.tenant(), company_id, valid).await?;
+        let exception = self
+            .create_calendar_exception_in(&mut tx, scope, company_id, new)
+            .await?;
         tx.commit().await?;
         Ok(exception)
+    }
+
+    pub(crate) async fn create_calendar_exception_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewCalendarException,
+    ) -> Result<CalendarException> {
+        let valid = store::validate_exception(new)?;
+        writable(tx.sql(), scope, company_id).await?;
+        store::insert_exception(tx, scope.tenant(), company_id, valid).await
     }
 }
 

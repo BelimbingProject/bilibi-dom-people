@@ -24,19 +24,25 @@ macro_rules! provenance {
 }
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/tenancy", "core/company", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/tenancy", "core/company", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
     migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql"))],
-    services: &[Service { id: SERVICE, factory: |s| Ok(Arc::new(Payroll {
-        mutations: s.get::<MutationBoundary>("base/database.mutations")?,
-        settings: s.get("base/settings.store")?,
-        workforce: s.get(bilibi_people_workforce::SERVICE)?,
-        leave: s.get(bilibi_people_leave::SERVICE)?,
-        claims: s.get(bilibi_people_claims::SERVICE)?,
-        attendance: s.get(bilibi_people_attendance::SERVICE)?,
-        events: s.get(bilibi_events::SERVICE)?,
-        artifacts: s.get("base/artifacts.store")?,
-    })) }, Service { id: crate::web::RUN_PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Runs::new( s.get(SERVICE)?
-    ))))) }, Service { id: crate::web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new( s.get(SERVICE)?
+    services: &[Service { id: SERVICE, factory: |s| {
+        let facade = Arc::new(Payroll {
+            mutations: s.get::<MutationBoundary>("base/database.mutations")?,
+            settings: s.get("base/settings.store")?,
+            workforce: s.get(bilibi_people_workforce::SERVICE)?,
+            leave: s.get(bilibi_people_leave::SERVICE)?,
+            claims: s.get(bilibi_people_claims::SERVICE)?,
+            attendance: s.get(bilibi_people_attendance::SERVICE)?,
+            events: s.get(bilibi_events::SERVICE)?,
+            artifacts: s.get("base/artifacts.store")?,
+        });
+        crate::agent::bind(facade.clone())?;
+        Ok(facade)
+    } }, Service { id: crate::web::RUN_PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Runs::new(
+        s.get(SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
+    ))))) }, Service { id: crate::web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
+        s.get(SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
     ))))) }, Service { id: crate::download::SERVICE, factory: |s| Ok(Arc::new(
         bilibi_ui::download::DownloadService::<bilibi_tenancy::Scope, bilibi_database::Error>(
             Arc::new(crate::download::DocumentDownload { payroll: s.get(SERVICE)? })
@@ -77,8 +83,18 @@ inventory::submit! { Contribution::new(bilibi_events::EVENTS, RUN_APPROVED, prov
 
 // PY4: Bilimbi Payroll.Web.SetupLive and AttendanceMappingsLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::web::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Payroll setup writes use the authorized facade; their operation contracts have not been reviewed." },
+    service: crate::web::PAGES,
+    contracts: &[
+        ("save_settings", "people.payroll.settings.replace"),
+        ("create_classification", "people.payroll.classification.create"),
+        ("create_item", "people.payroll.item.create"),
+        ("create_period", "people.payroll.period.create"),
+        ("create_mapping", "people.payroll.mapping.create"),
+        ("create", "people.payroll.attendance_mapping.create"),
+        ("confirm_freeze", "people.payroll.run.freeze"),
+        ("lock_run", "people.payroll.run.lock"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 macro_rules! page {
     ($id:literal, $path:literal, $operation:literal, $cap:expr) => {
@@ -144,8 +160,20 @@ inventory::submit! { Contribution::new(
 
 // PY5: Bilimbi Payroll.Web.RunsLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::RUN_PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::web::RUN_PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Payroll run writes use the authorized facade; their operation contracts have not been reviewed." },
+    service: crate::web::RUN_PAGES,
+    contracts: &[
+        ("confirm_action", "people.payroll.run.lock"),
+        ("confirm_action", "people.payroll.run.calculate"),
+        ("confirm_action", "people.payroll.run.decide"),
+        ("intake", "people.payroll.run.intake"),
+        ("intake_mapped", "people.payroll.run.intake_mapped"),
+        ("intake_attendance", "people.payroll.run.intake_attendance"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &["generate_report", "generate_payslip"],
+        reason: "Payroll report and payslip PDFs are reserved through Artifacts, which takes its own database connection outside a contract commit.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/payroll.runs", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: bilibi_module_registry::contributions::Method::Get, path: "/people/payroll/runs", service: crate::web::RUN_PAGES, operation: "runs",

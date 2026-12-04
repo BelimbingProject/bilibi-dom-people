@@ -1,8 +1,8 @@
 //! Reviewed agent operations for Bilimbi Organisation's three facade-only
 //! position writes. They call Organisation again for every commit.
 use crate::{
-    authorization, positions, NewPosition, NewVersion, Organisation, OrganisationError, MANAGE,
-    MODULE,
+    authorization, positions, NewAssignment, NewPosition, NewVersion, Organisation,
+    OrganisationError, MANAGE, MODULE,
 };
 use bilibi_agent_api::{
     Channels, Definitions, Error as AgentError, Guide, Handler, Operation, OperationClient,
@@ -219,6 +219,12 @@ impl WriteHandler for Create {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -261,6 +267,12 @@ impl WriteHandler for Version {
     fn owner(&self) -> &'static str {
         MODULE
     }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -295,6 +307,12 @@ struct Parent;
 impl WriteHandler for Parent {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,
@@ -331,10 +349,190 @@ impl WriteHandler for Parent {
     }
 }
 
+struct Assign;
+impl WriteHandler for Assign {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input: AssignmentInput = parse(input)?;
+            let new = assignment_new(&input)?;
+            review_manage(client, scope, input.company_id).await?;
+            positions::validate_assignment(&new)
+                .map_err(|errors| refusal(OrganisationError::Invalid(errors)))?;
+            Ok(json!({"effect":"assign","company_id":input.company_id,"position_id":input.position_id,"employee_id":new.employee_id,"kind":new.kind,"effective_from":new.effective_from.to_string(),"effective_to":new.effective_to.map(|day| day.to_string())}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input: AssignmentInput = parse(input)?;
+            let new = assignment_new(&input)?;
+            let assignment = facade()?
+                .assign_in(tx, scope, input.company_id, input.position_id, &new)
+                .await
+                .map_err(refusal)?;
+            Ok(json!(assignment).into())
+        })
+    }
+}
+
+struct EndAssignment;
+impl WriteHandler for EndAssignment {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input: EndInput = parse(input)?;
+            let day = parse_date(&input.effective_to, "effective_to")?;
+            review_manage(client, scope, input.company_id).await?;
+            Ok(json!({"effect":"end","company_id":input.company_id,"assignment_id":input.assignment_id,"effective_to":day.to_string()}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        input: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input: EndInput = parse(input)?;
+            let day = parse_date(&input.effective_to, "effective_to")?;
+            let assignment = facade()?
+                .end_assignment_in(tx, scope, input.company_id, input.assignment_id, day)
+                .await
+                .map_err(refusal)?;
+            Ok(json!(assignment).into())
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentInput {
+    company_id: i64,
+    position_id: i64,
+    employee_id: i64,
+    kind: String,
+    effective_from: String,
+    effective_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndInput {
+    company_id: i64,
+    assignment_id: i64,
+    effective_to: String,
+}
+
+fn parse_date(value: &str, field: &'static str) -> bilibi_agent_api::Result<Date> {
+    value.parse().map_err(|_| {
+        AgentError::InvalidInput(BTreeMap::from([(field.into(), vec!["is invalid".into()])]))
+    })
+}
+
+fn assignment_new(input: &AssignmentInput) -> bilibi_agent_api::Result<NewAssignment> {
+    Ok(NewAssignment {
+        employee_id: input.employee_id,
+        kind: input.kind.clone(),
+        effective_from: parse_date(&input.effective_from, "effective_from")?,
+        effective_to: input
+            .effective_to
+            .as_deref()
+            .map(|value| parse_date(value, "effective_to"))
+            .transpose()?,
+    })
+}
+
+async fn review_manage(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+) -> bilibi_agent_api::Result<()> {
+    authorization::authorize(client.sql_client().await?, scope, company_id, MANAGE)
+        .await
+        .map_err(OrganisationError::from)
+        .map_err(refusal)?;
+    facade()?
+        .live_company(client.sql_client().await?, scope, company_id)
+        .await
+        .map_err(refusal)?;
+    Ok(())
+}
+
+pub(super) fn page_error(error: AgentError) -> OrganisationError {
+    match error {
+        AgentError::Forbidden => OrganisationError::Unauthorized,
+        AgentError::NotFound => OrganisationError::NotFound,
+        AgentError::InvalidInput(fields) => {
+            if fields
+                .values()
+                .flatten()
+                .any(|message| message == "This company is archived and read-only")
+            {
+                return OrganisationError::CompanyArchived;
+            }
+            OrganisationError::Invalid(
+                fields
+                    .into_iter()
+                    .flat_map(|(field, messages)| {
+                        let name = match field.as_str() {
+                            "employee_id" => "employee_id",
+                            "kind" => "kind",
+                            "effective_from" => "effective_from",
+                            "effective_to" => "effective_to",
+                            _ => "position",
+                        };
+                        messages
+                            .into_iter()
+                            .map(move |message| crate::FieldError::new(name, message))
+                    })
+                    .collect(),
+            )
+        }
+        AgentError::Backend(Error::Forbidden | Error::Unauthorized) => {
+            OrganisationError::Unauthorized
+        }
+        AgentError::Backend(error) => OrganisationError::Failed(error),
+        _ => OrganisationError::Failed(Error::Internal),
+    }
+}
+
 static CREATE: Create = Create;
 static VERSION: Version = Version;
 static PARENT: Parent = Parent;
-static OPERATIONS: [Operation; 3] = [
+static ASSIGN: Assign = Assign;
+static END_ASSIGNMENT: EndAssignment = EndAssignment;
+static OPERATIONS: [Operation; 5] = [
     Operation {
         key: "people.organisation.position.create",
         title: "Create a position",
@@ -371,6 +569,30 @@ static OPERATIONS: [Operation; 3] = [
         channels: Channels::Every,
         step_up: &[],
     },
+    Operation {
+        key: "people.organisation.assignment.create",
+        title: "Assign an employee to a position",
+        summary: "Append a substantive, acting or concurrent assignment of a working employee to a position.",
+        keywords: &["organisation", "assignment", "position", "employee"],
+        capability: MANAGE,
+        input: assignment_schema,
+        output: || json!({"type":"object","description":"The recorded assignment."}),
+        handler: Handler::SafeWrite(&ASSIGN),
+        channels: Channels::Every,
+        step_up: &[],
+    },
+    Operation {
+        key: "people.organisation.assignment.end",
+        title: "End a position assignment",
+        summary: "End one assignment on an earlier inclusive day.",
+        keywords: &["organisation", "assignment", "end", "position"],
+        capability: MANAGE,
+        input: end_schema,
+        output: || json!({"type":"object","description":"The ended assignment."}),
+        handler: Handler::SafeWrite(&END_ASSIGNMENT),
+        channels: Channels::Every,
+        step_up: &[],
+    },
 ];
 static GUIDES: [Guide; 1] = [Guide {
     key: "people.organisation.position", title: "Manage positions",
@@ -391,4 +613,10 @@ fn version_schema() -> Value {
 }
 fn parent_schema() -> Value {
     json!({"type":"object","required":["company_id","position_id"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1},"parent_id":{"type":"integer","minimum":1}}})
+}
+fn assignment_schema() -> Value {
+    json!({"type":"object","required":["company_id","position_id","employee_id","kind","effective_from"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1},"employee_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["substantive","acting","concurrent"]},"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}})
+}
+fn end_schema() -> Value {
+    json!({"type":"object","required":["company_id","assignment_id","effective_to"],"properties":{"company_id":{"type":"integer","minimum":1},"assignment_id":{"type":"integer","minimum":1},"effective_to":{"type":"string","format":"date"}}})
 }

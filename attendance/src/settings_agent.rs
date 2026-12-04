@@ -1,0 +1,590 @@
+//! Reviewed attendance settings writes. The settings pages and AI Connect both call these.
+use crate::{
+    agent_operations::attendance, AttendanceError, NewAllowanceRule, NewClockingLocation,
+    NewShiftTemplate, RuleChanges, ALLOWANCES_MANAGE, MODULE, RULES_MANAGE,
+};
+use bilibi_agent_api::{
+    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
+    DEFINITIONS,
+};
+use bilibi_database::{Error, MutationTransaction};
+use bilibi_module_registry::{Contribution, Provenance};
+use bilibi_people_workforce::{authorization, FieldError};
+use bilibi_tenancy::Scope;
+use jiff::civil::{Date, Time};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn refusal(error: AttendanceError) -> bilibi_agent_api::Error {
+    match error {
+        AttendanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
+        AttendanceError::NotFound => bilibi_agent_api::Error::NotFound,
+        AttendanceError::CompanyArchived => bilibi_agent_api::Error::Backend(Error::Conflict),
+        AttendanceError::Failed(error) => error.into(),
+        AttendanceError::Invalid(errors) => {
+            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for error in errors {
+                fields
+                    .entry(error.field.to_owned())
+                    .or_default()
+                    .push(error.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(fields)
+        }
+        other => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
+            "attendance".into(),
+            vec![other.to_string()],
+        )])),
+    }
+}
+
+pub(super) fn page_error(error: bilibi_agent_api::Error) -> AttendanceError {
+    match error {
+        bilibi_agent_api::Error::Forbidden => AttendanceError::Unauthorized,
+        bilibi_agent_api::Error::NotFound => AttendanceError::NotFound,
+        bilibi_agent_api::Error::Backend(Error::Conflict) => AttendanceError::CompanyArchived,
+        bilibi_agent_api::Error::Backend(Error::Forbidden | Error::Unauthorized) => {
+            AttendanceError::Unauthorized
+        }
+        bilibi_agent_api::Error::Backend(error) => AttendanceError::Failed(error),
+        bilibi_agent_api::Error::InvalidInput(fields) => {
+            for candidate in [
+                AttendanceError::CompanyArchived,
+                AttendanceError::EffectivePeriodOverlap,
+                AttendanceError::InvalidRules,
+                AttendanceError::InvalidEndDate,
+                AttendanceError::InvalidStatus,
+                AttendanceError::NotFound,
+            ] {
+                if fields
+                    .values()
+                    .flatten()
+                    .any(|message| *message == candidate.to_string())
+                {
+                    return candidate;
+                }
+            }
+            AttendanceError::Invalid(
+                fields
+                    .into_iter()
+                    .flat_map(|(field, messages)| {
+                        messages
+                            .into_iter()
+                            .map(move |message| FieldError::new(field_name(&field), message))
+                    })
+                    .collect(),
+            )
+        }
+        _ => AttendanceError::Failed(Error::Internal),
+    }
+}
+
+fn field_name(key: &str) -> &'static str {
+    match key {
+        "code" => "code",
+        "name" => "name",
+        "starts_at" => "starts_at",
+        "ends_at" => "ends_at",
+        "break_minutes" => "break_minutes",
+        "latitude" => "latitude",
+        "longitude" => "longitude",
+        "radius_meters" => "radius_meters",
+        "unit" => "unit",
+        "value" => "value",
+        "currency" => "currency",
+        "effective_from" => "effective_from",
+        "effective_until" => "effective_until",
+        "timezone" => "timezone",
+        "company_id" => "company_id",
+        _ => "attendance",
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(value: &Value) -> bilibi_agent_api::Result<T> {
+    serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
+}
+
+async fn allow(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    capability: &str,
+) -> bilibi_agent_api::Result<()> {
+    let connection = client.sql_client().await?;
+    authorization::authorize(connection, scope, company_id, capability)
+        .await
+        .map_err(AttendanceError::from)
+        .map_err(refusal)?;
+    Ok(())
+}
+
+fn date(field: &'static str, value: &str) -> bilibi_agent_api::Result<Date> {
+    value.parse().map_err(|_| {
+        refusal(AttendanceError::Invalid(vec![FieldError::new(
+            field,
+            "is invalid",
+        )]))
+    })
+}
+
+fn clock(field: &'static str, value: &str) -> bilibi_agent_api::Result<Time> {
+    value.parse().map_err(|_| {
+        refusal(AttendanceError::Invalid(vec![FieldError::new(
+            field,
+            "is invalid",
+        )]))
+    })
+}
+
+fn money(field: &'static str, value: &str) -> bilibi_agent_api::Result<Decimal> {
+    Decimal::from_str_exact(value).map_err(|_| {
+        refusal(AttendanceError::Invalid(vec![FieldError::new(
+            field,
+            "is invalid",
+        )]))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesInput {
+    company_id: i64,
+    timezone: String,
+    self_clock_enabled: bool,
+    max_shift_hours: i64,
+    location_required: bool,
+    adjustment_window_days: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShiftInput {
+    company_id: i64,
+    code: String,
+    name: String,
+    starts_at: String,
+    ends_at: String,
+    break_minutes: i32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocationInput {
+    company_id: i64,
+    code: String,
+    name: String,
+    latitude: String,
+    longitude: String,
+    radius_meters: i32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowanceInput {
+    company_id: i64,
+    code: String,
+    name: String,
+    unit: String,
+    value: String,
+    currency: String,
+    effective_from: String,
+    #[serde(default)]
+    effective_until: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusInput {
+    company_id: i64,
+    id: i64,
+    status: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndInput {
+    company_id: i64,
+    id: i64,
+    effective_until: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetireInput {
+    company_id: i64,
+    id: i64,
+}
+
+struct SettingsWrite {
+    action: &'static str,
+    capability: &'static str,
+}
+impl WriteHandler for SettingsWrite {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let company_id = value
+                .get("company_id")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+                .ok_or(Error::Invalid)?;
+            allow(client, scope, company_id, self.capability).await?;
+            match self.action {
+                "rules" => {
+                    let _: RulesInput = parse(value)?;
+                }
+                "shift" => {
+                    let input: ShiftInput = parse(value)?;
+                    clock("starts_at", &input.starts_at)?;
+                    clock("ends_at", &input.ends_at)?;
+                }
+                "location" => {
+                    let input: LocationInput = parse(value)?;
+                    money("latitude", &input.latitude)?;
+                    money("longitude", &input.longitude)?;
+                }
+                "allowance" => {
+                    let input: AllowanceInput = parse(value)?;
+                    money("value", &input.value)?;
+                    date("effective_from", &input.effective_from)?;
+                    if let Some(end) = &input.effective_until {
+                        date("effective_until", end)?;
+                    }
+                }
+                "shift_status" | "location_status" => {
+                    let _: StatusInput = parse(value)?;
+                }
+                "allowance_end" => {
+                    let input: EndInput = parse(value)?;
+                    date("effective_until", &input.effective_until)?;
+                }
+                "allowance_retire" => {
+                    let _: RetireInput = parse(value)?;
+                }
+                _ => return Err(Error::Invalid.into()),
+            }
+            Ok(json!({"company_id": company_id}).into())
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let facade = attendance()?;
+            match self.action {
+                "rules" => {
+                    let input: RulesInput = parse(value)?;
+                    let changes = RuleChanges {
+                        timezone: Some(input.timezone),
+                        self_clock_enabled: Some(input.self_clock_enabled),
+                        max_shift_hours: Some(input.max_shift_hours),
+                        location_required: Some(input.location_required),
+                        adjustment_window_days: Some(input.adjustment_window_days),
+                    };
+                    facade
+                        .put_rules_in(tx, scope, input.company_id, &changes)
+                        .await
+                        .map_err(refusal)?;
+                    let company = crate::access::current_company(
+                        &facade.workforce,
+                        tx.sql(),
+                        scope,
+                        input.company_id,
+                    )
+                    .await
+                    .map_err(refusal)?;
+                    let rules = crate::rules::read(tx.sql(), &facade.settings, scope, &company)
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!({
+                        "timezone": rules.timezone,
+                        "self_clock_enabled": rules.self_clock_enabled,
+                        "max_shift_hours": rules.max_shift_hours,
+                        "location_required": rules.location_required,
+                        "adjustment_window_days": rules.adjustment_window_days
+                    })
+                    .into())
+                }
+                "shift" => {
+                    let input: ShiftInput = parse(value)?;
+                    let template = facade
+                        .create_shift_template_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            &NewShiftTemplate {
+                                code: input.code,
+                                name: input.name,
+                                starts_at: clock("starts_at", &input.starts_at)?,
+                                ends_at: clock("ends_at", &input.ends_at)?,
+                                break_minutes: input.break_minutes,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(template).into())
+                }
+                "shift_status" => {
+                    let input: StatusInput = parse(value)?;
+                    let template = facade
+                        .set_shift_template_status_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.id,
+                            &input.status,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(template).into())
+                }
+                "location" => {
+                    let input: LocationInput = parse(value)?;
+                    let location = facade
+                        .create_clocking_location_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            &NewClockingLocation {
+                                code: input.code,
+                                name: input.name,
+                                latitude: money("latitude", &input.latitude)?,
+                                longitude: money("longitude", &input.longitude)?,
+                                radius_meters: input.radius_meters,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(location).into())
+                }
+                "location_status" => {
+                    let input: StatusInput = parse(value)?;
+                    let location = facade
+                        .set_clocking_location_status_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.id,
+                            &input.status,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(location).into())
+                }
+                "allowance" => {
+                    let input: AllowanceInput = parse(value)?;
+                    let rule = facade
+                        .create_allowance_rule_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            &NewAllowanceRule {
+                                code: input.code,
+                                name: input.name,
+                                unit: input.unit,
+                                value: money("value", &input.value)?,
+                                currency: input.currency,
+                                effective_from: date("effective_from", &input.effective_from)?,
+                                effective_until: input
+                                    .effective_until
+                                    .as_deref()
+                                    .map(|end| date("effective_until", end))
+                                    .transpose()?,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(rule).into())
+                }
+                "allowance_end" => {
+                    let input: EndInput = parse(value)?;
+                    let rule = facade
+                        .end_allowance_rule_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.id,
+                            date("effective_until", &input.effective_until)?,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(rule).into())
+                }
+                "allowance_retire" => {
+                    let input: RetireInput = parse(value)?;
+                    let rule = facade
+                        .retire_allowance_rule_in(tx, scope, input.company_id, input.id)
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(rule).into())
+                }
+                _ => Err(Error::Invalid.into()),
+            }
+        })
+    }
+}
+
+fn object(required: &[&str], properties: Value) -> Value {
+    json!({"type":"object","required":required,"properties":properties,"additionalProperties":false})
+}
+
+macro_rules! settings_op {
+    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident) => {
+        Operation {
+            key: $key,
+            title: $title,
+            summary: $title,
+            keywords: &["attendance", "settings"],
+            capability: $capability,
+            input: $schema,
+            output: || json!({"type": "object"}),
+            handler: Handler::SafeWrite(&SettingsWrite {
+                action: $action,
+                capability: $capability,
+            }),
+            channels: Channels::Every,
+            step_up: &[],
+        }
+    };
+}
+
+fn rules_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "timezone",
+            "self_clock_enabled",
+            "max_shift_hours",
+            "location_required",
+            "adjustment_window_days",
+        ],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "timezone":{"type":"string","maxLength":80},
+            "self_clock_enabled":{"type":"boolean"},
+            "max_shift_hours":{"type":"integer","minimum":1,"maximum":24},
+            "location_required":{"type":"boolean"},
+            "adjustment_window_days":{"type":"integer","minimum":1,"maximum":366}
+        }),
+    )
+}
+fn shift_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "code",
+            "name",
+            "starts_at",
+            "ends_at",
+            "break_minutes",
+        ],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "code":{"type":"string","maxLength":40},
+            "name":{"type":"string","maxLength":120},
+            "starts_at":{"type":"string","maxLength":8},
+            "ends_at":{"type":"string","maxLength":8},
+            "break_minutes":{"type":"integer","minimum":0}
+        }),
+    )
+}
+fn location_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "code",
+            "name",
+            "latitude",
+            "longitude",
+            "radius_meters",
+        ],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "code":{"type":"string","maxLength":40},
+            "name":{"type":"string","maxLength":120},
+            "latitude":{"type":"string","maxLength":40},
+            "longitude":{"type":"string","maxLength":40},
+            "radius_meters":{"type":"integer","minimum":1,"maximum":100000}
+        }),
+    )
+}
+fn allowance_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "code",
+            "name",
+            "unit",
+            "value",
+            "currency",
+            "effective_from",
+        ],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "code":{"type":"string","maxLength":40},
+            "name":{"type":"string","maxLength":120},
+            "unit":{"type":"string","maxLength":32},
+            "value":{"type":"string","maxLength":16},
+            "currency":{"type":"string","maxLength":3},
+            "effective_from":{"type":"string","format":"date"},
+            "effective_until":{"type":"string","format":"date"}
+        }),
+    )
+}
+fn status_schema() -> Value {
+    object(
+        &["company_id", "id", "status"],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1},
+            "status":{"type":"string","enum":["active","retired"]}
+        }),
+    )
+}
+fn end_schema() -> Value {
+    object(
+        &["company_id", "id", "effective_until"],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1},
+            "effective_until":{"type":"string","format":"date"}
+        }),
+    )
+}
+fn retire_schema() -> Value {
+    object(
+        &["company_id", "id"],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1}
+        }),
+    )
+}
+
+inventory::submit! {
+    Contribution::new(DEFINITIONS, "people/attendance.settings_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
+        operations: &[
+            settings_op!("people.attendance.rules.replace", "Replace attendance rules", "rules", RULES_MANAGE, rules_schema),
+            settings_op!("people.attendance.shift.create", "Add a shift template", "shift", RULES_MANAGE, shift_schema),
+            settings_op!("people.attendance.shift.status", "Set a shift template status", "shift_status", RULES_MANAGE, status_schema),
+            settings_op!("people.attendance.location.create", "Add a clocking location", "location", RULES_MANAGE, location_schema),
+            settings_op!("people.attendance.location.status", "Set a clocking location status", "location_status", RULES_MANAGE, status_schema),
+            settings_op!("people.attendance.allowance.create", "Add an allowance rule", "allowance", ALLOWANCES_MANAGE, allowance_schema),
+            settings_op!("people.attendance.allowance.end", "End an allowance rule", "allowance_end", ALLOWANCES_MANAGE, end_schema),
+            settings_op!("people.attendance.allowance.retire", "Retire an allowance rule", "allowance_retire", ALLOWANCES_MANAGE, retire_schema),
+        ],
+        guides: &[],
+    })
+}

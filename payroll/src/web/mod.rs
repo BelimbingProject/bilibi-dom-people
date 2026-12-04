@@ -24,12 +24,48 @@ const NO_PERMISSION: &str = "You cannot change this company's payroll setup.";
 struct Core {
     payroll: Arc<Payroll>,
     display: bilibi_datetime::DisplayPolicy,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(payroll: Arc<Payroll>) -> Self {
+    pub(crate) fn new(
+        payroll: Arc<Payroll>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
         let display = bilibi_datetime::DisplayPolicy::new(payroll.settings.clone());
-        Self(Arc::new(Core { payroll, display }))
+        Self(Arc::new(Core {
+            payroll,
+            display,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        service: &'static str,
+        event: &str,
+        contract: &'static str,
+        value: Value,
+    ) -> crate::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service,
+                    event,
+                    contract,
+                },
+                value,
+            )
+            .await
+            .map_err(crate::agent::page_error)?;
+        Ok(())
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -420,6 +456,7 @@ impl State {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let event = text(payload, "type");
@@ -498,10 +535,16 @@ impl State {
                 {
                     let result = if selected == company {
                         self.core
-                            .payroll
-                            .lock_run(db, scope, company, run)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                PAGES,
+                                "lock_run",
+                                "people.payroll.run.lock",
+                                serde_json::json!({"company_id": company, "run_id": run}),
+                            )
                             .await
-                            .map(|_| ())
                     } else {
                         Err(PayrollError::RunUnavailable)
                     };
@@ -520,10 +563,20 @@ impl State {
                 {
                     let result = if selected == company {
                         self.core
-                            .payroll
-                            .freeze_setup(db, scope, company, period, &currency)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                PAGES,
+                                "confirm_freeze",
+                                "people.payroll.run.freeze",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "period_id": period,
+                                    "currency": currency,
+                                }),
+                            )
                             .await
-                            .map(|_| ())
                     } else {
                         Err(PayrollError::RunUnavailable)
                     };
@@ -567,7 +620,7 @@ impl State {
                 };
                 self.drafts
                     .insert(event.clone(), Draft::read(payload, namespace));
-                let result = self.write(db, scope, company, &event).await;
+                let result = self.write(db, scope, credential, company, &event).await;
                 self.outcome(&event, result);
             }
         }
@@ -605,7 +658,10 @@ impl LiveState<Scope, Error> for State {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));

@@ -15,7 +15,7 @@ impl Performance {
         input: &DescriptionInput,
     ) -> Result<Description> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(
                 client,
                 scope,
@@ -24,6 +24,21 @@ impl Performance {
                 "draft_description",
             )
             .await?;
+        let saved = self
+            .draft_description_in(&mut tx, scope, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn draft_description_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &DescriptionInput,
+    ) -> Result<Description> {
+        self.guard(tx, scope, company, DESCRIPTIONS_MANAGE).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let mut value = v::clean(
             input,
             &[
@@ -55,9 +70,7 @@ impl Performance {
         )
         .await?;
         value["status"] = json!("draft");
-        let saved = store::insert(&mut w, T::Description, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Description, value).await
     }
     /// Publishes only the pinned versions and an inclusive, nonoverlapping interval.
     pub async fn publish_description(
@@ -68,7 +81,7 @@ impl Performance {
         id: i64,
     ) -> Result<Description> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(
                 client,
                 scope,
@@ -77,6 +90,21 @@ impl Performance {
                 "publish_description",
             )
             .await?;
+        let saved = self
+            .publish_description_in(&mut tx, scope, company, id)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn publish_description_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Description> {
+        self.guard(tx, scope, company, DESCRIPTIONS_MANAGE).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Description = store::get(w.tx.sql(), scope, company, T::Description, id).await?;
         if prior.status != "draft" {
             return Err(PerformanceError::NotPending);
@@ -98,16 +126,14 @@ impl Performance {
         if overlap {
             return Err(PerformanceError::OverlappingDescription);
         }
-        let saved = store::transition(
+        store::transition(
             &mut w,
             T::Description,
             id,
             prior,
             store::Transition::PublishDescription,
         )
-        .await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        .await
     }
     pub(crate) async fn validate_description(
         &self,
@@ -172,9 +198,22 @@ impl Performance {
         input: &DefinitionInput,
     ) -> Result<Definition> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, KPIS_SUBMIT, "define_kpi")
             .await?;
+        let saved = self.define_kpi_in(&mut tx, scope, company, input).await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn define_kpi_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &DefinitionInput,
+    ) -> Result<Definition> {
+        self.guard(tx, scope, company, KPIS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let value = v::clean(
             input,
             &[
@@ -209,8 +248,6 @@ impl Performance {
         if value["direction"] == "rubric" && value["rubric"].as_str().is_none_or(str::is_empty) {
             return Err(PerformanceError::RubricRequired);
         }
-        let saved = store::insert(&mut w, T::Definition, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Definition, value).await
     }
 }

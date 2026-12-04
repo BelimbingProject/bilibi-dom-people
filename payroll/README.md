@@ -126,9 +126,9 @@ Open `/people/payroll/setup` to choose a company, set its country and currencies
 
 `/people/payroll/setup/mappings` serves the same page with the mappings section focused and highlighted. The Attendance mappings link appears only with `people.payroll.attendance-mappings.manage`. Its destination, `/people/payroll/attendance-mappings`, shows current and future allowance rules, today's mapped items, the add form and mapping history.
 
-Freeze setup asks for confirmation before preserving a period and currency. Lock permanently asks separately before locking a run. Both selections stay on the server, are cleared when the company changes, and recheck the current grant when confirmed. A read-only viewer sees the setup and Bilimbi's withheld-control sentence. Every write event checks its grant again, then calls the facade, which checks inside its transaction.
+Freeze setup asks for confirmation before preserving a period and currency. Lock permanently asks separately before locking a run. Both selections stay on the server, are cleared when the company changes, and recheck the current grant when confirmed. A read-only viewer sees the setup and Bilimbi's withheld-control sentence. Every write event checks its grant again, then calls the shared payroll operation, which checks inside its transaction.
 
-The Payroll runs link is shared with the run page delivered by PY5. Page writes declare a `Pending::Every` allowance until their operation contracts are reviewed.
+The Payroll runs link is shared with the run page delivered by PY5. Report and payslip generation stays a listed allowance: those PDFs are reserved outside that transaction.
 
 Company choices use Workforce's `authorization::company_choices`: active companies plus the already-selected pending or suspended company when still authorized; archived companies are never offered. Core supplies the lifecycle status through Workforce's summary; the pages never query Core's company table. Existing read and write rules still apply to the selected company's records.
 

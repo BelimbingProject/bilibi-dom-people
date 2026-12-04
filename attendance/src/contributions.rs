@@ -93,16 +93,19 @@ inventory::submit! {
             id: crate::web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
                 services.get(SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::settings_web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::settings_web::Pages::new(
                 services.get(SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::web::my::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::my::Pages::new(
                 services.get(SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }],
     }
@@ -162,8 +165,12 @@ inventory::submit! { Contribution::new(DEFINITIONS, ADJUSTMENT_WINDOW_KEY, prove
 
 // PA5: Bilimbi Attendance's Team menu pages and their facade-owned writes.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::web::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Roster planning, publication and adjustment decisions write through Attendance; their operation contracts have not been reviewed." },
+    service: crate::web::PAGES, contracts: &[
+        ("plan", "people.attendance.roster.plan"),
+        ("confirm_publish", "people.attendance.roster.publish"),
+        ("confirm_decision", "people.attendance.adjustment.decide"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/attendance.rosters", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: bilibi_module_registry::contributions::Method::Get, path: "/people/attendance/rosters", service: crate::web::PAGES, operation: "rosters",
@@ -208,8 +215,12 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::my::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-        service: crate::web::my::PAGES, contracts: &[],
-        pending: bilibi_module_registry::contributions::Pending::Every { reason: "Self clocking and adjustment requests use the Attendance facade; no reviewed operation contracts exist for these self-service writes." },
+        service: crate::web::my::PAGES, contracts: &[
+            ("clock", "people.attendance.self.clock"),
+            ("request_adjustment", "people.attendance.adjustment.submit"),
+            ("confirm_cancel", "people.attendance.adjustment.cancel"),
+        ],
+        pending: bilibi_module_registry::contributions::Pending::None,
     })
 }
 bilibi_menu::contribute!(
@@ -264,8 +275,17 @@ settings_route!(
 );
 inventory::submit! {
     Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::settings_web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-        service: crate::settings_web::PAGES, contracts: &[],
-        pending: bilibi_module_registry::contributions::Pending::Every { reason: "Rules, shifts, locations and allowances use Attendance's authorized mutation facade; reviewed contracts for these settings writes are not yet defined." },
+        service: crate::settings_web::PAGES, contracts: &[
+            ("save_rules", "people.attendance.rules.replace"),
+            ("create", "people.attendance.shift.create"),
+            ("create", "people.attendance.location.create"),
+            ("create", "people.attendance.allowance.create"),
+            ("confirm_change", "people.attendance.shift.status"),
+            ("confirm_change", "people.attendance.location.status"),
+            ("confirm_change", "people.attendance.allowance.end"),
+            ("confirm_change", "people.attendance.allowance.retire"),
+        ],
+        pending: bilibi_module_registry::contributions::Pending::None,
     })
 }
 bilibi_menu::contribute!(

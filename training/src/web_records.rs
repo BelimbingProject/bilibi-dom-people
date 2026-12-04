@@ -34,7 +34,13 @@ const PROVENANCE: Provenance = Provenance {
 };
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, PROVENANCE, &PageWrites {
-        service: PAGES, contracts: &[], pending: Pending::Every { reason: "Attendance, evidence, retention and passport generation call Training; their operation contracts are not yet reviewed." },
+        service: PAGES,
+        contracts: &[],
+        pending: Pending::Temporary {
+            events: &["record", "upload", "confirm_retention", "generate"],
+            reason: "Attendance, evidence, retention and passport generation still call the Training facade until their operation contracts are reviewed.",
+            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+        },
     })
 }
 macro_rules! route {

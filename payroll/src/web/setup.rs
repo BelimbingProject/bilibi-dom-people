@@ -1,8 +1,9 @@
 //! Bilimbi Payroll.Web.SetupLive, including the mappings focus variant.
 use super::*;
-use crate::{NewAttendanceAllowanceMapping, NewClassification, NewItem, NewMapping, NewPeriod};
 use askama::Template;
 use bilibi_ui::{ActionLink, Card, ConfirmDialog, ErrorSummary, Fact, Facts, SectionHeading};
+use jiff::civil::Date;
+use serde_json::Value;
 #[derive(Template)]
 #[template(path = "setup.html")]
 struct View<'a> {
@@ -19,119 +20,121 @@ struct View<'a> {
     confirm: Html,
     mappings_focus: bool,
 }
+fn version_body(company: i64, code: &str, name: &str, from: Date, to: Option<Date>) -> Value {
+    let mut value = serde_json::json!({
+        "company_id": company,
+        "code": code,
+        "name": name,
+        "effective_from": from.to_string(),
+    });
+    if let Some(to) = to {
+        value["effective_to"] = serde_json::json!(to.to_string());
+    }
+    value
+}
 impl State {
     pub(super) async fn write(
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         event: &str,
     ) -> crate::Result<()> {
-        let d = &self.drafts[event];
-        let p = &self.core.payroll;
-        match event {
-            "save_settings" => {
-                p.put_settings(
-                    db,
-                    scope,
-                    company,
-                    d.get("country"),
-                    &d.get("currencies")
-                        .split([',', ' '])
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>(),
-                )
-                .await
+        let (contract, value) = {
+            let d = &self.drafts[event];
+            match event {
+                "save_settings" => (
+                    "people.payroll.settings.replace",
+                    serde_json::json!({
+                        "company_id": company,
+                        "country": d.get("country"),
+                        "currencies": d
+                            .get("currencies")
+                            .split([',', ' '])
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>(),
+                    }),
+                ),
+                "create_classification" => (
+                    "people.payroll.classification.create",
+                    version_body(
+                        company,
+                        d.get("code"),
+                        d.get("name"),
+                        d.date("effective_from")?,
+                        d.until()?,
+                    ),
+                ),
+                "create_item" => {
+                    let _: rust_decimal::Decimal = d
+                        .get("amount")
+                        .parse()
+                        .map_err(|_| PayrollError::InvalidItem)?;
+                    let classification_id =
+                        d.id("classification_id").ok_or(PayrollError::InvalidItem)?;
+                    let mut value = version_body(
+                        company,
+                        d.get("code"),
+                        d.get("name"),
+                        d.date("effective_from")?,
+                        d.until()?,
+                    );
+                    value["classification_id"] = serde_json::json!(classification_id);
+                    value["currency"] = serde_json::json!(d.get("currency"));
+                    value["amount"] = serde_json::json!(d.get("amount"));
+                    ("people.payroll.item.create", value)
+                }
+                "create_period" => {
+                    let starts_on = d.date("starts_on")?;
+                    let ends_on = d.date("ends_on")?;
+                    let pay_on = d.date("pay_on")?;
+                    (
+                        "people.payroll.period.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "code": d.get("code"),
+                            "starts_on": starts_on.to_string(),
+                            "ends_on": ends_on.to_string(),
+                            "pay_on": pay_on.to_string(),
+                        }),
+                    )
+                }
+                "create_mapping" => {
+                    let (kind, key) = d
+                        .get("source")
+                        .split_once(':')
+                        .ok_or(PayrollError::InvalidMapping)?;
+                    let mut value = serde_json::json!({
+                        "company_id": company,
+                        "source_kind": kind,
+                        "source_key": key,
+                        "item_id": d.id("item_id").ok_or(PayrollError::InvalidMapping)?,
+                        "effective_from": d.date("effective_from")?.to_string(),
+                    });
+                    if let Some(to) = d.until()? {
+                        value["effective_to"] = serde_json::json!(to.to_string());
+                    }
+                    ("people.payroll.mapping.create", value)
+                }
+                "create" => {
+                    let mut value = serde_json::json!({
+                        "company_id": company,
+                        "attendance_rule_code": d.get("attendance_rule_code"),
+                        "item_id": d.id("item_id").ok_or(PayrollError::InvalidAttendanceMapping)?,
+                        "effective_from": d.date("effective_from")?.to_string(),
+                    });
+                    if let Some(to) = d.until()? {
+                        value["effective_to"] = serde_json::json!(to.to_string());
+                    }
+                    ("people.payroll.attendance_mapping.create", value)
+                }
+                _ => return Err(PayrollError::RunUnavailable),
             }
-            "create_classification" => p
-                .create_classification(
-                    db,
-                    scope,
-                    company,
-                    &NewClassification {
-                        code: d.get("code").into(),
-                        name: d.get("name").into(),
-                        effective_from: d.date("effective_from")?,
-                        effective_to: d.until()?,
-                    },
-                )
-                .await
-                .map(|_| ()),
-            "create_item" => p
-                .create_item(
-                    db,
-                    scope,
-                    company,
-                    &NewItem {
-                        code: d.get("code").into(),
-                        name: d.get("name").into(),
-                        classification_id: d
-                            .id("classification_id")
-                            .ok_or(PayrollError::InvalidItem)?,
-                        currency: d.get("currency").into(),
-                        amount: d
-                            .get("amount")
-                            .parse()
-                            .map_err(|_| PayrollError::InvalidItem)?,
-                        effective_from: d.date("effective_from")?,
-                        effective_to: d.until()?,
-                    },
-                )
-                .await
-                .map(|_| ()),
-            "create_period" => p
-                .create_period(
-                    db,
-                    scope,
-                    company,
-                    &NewPeriod {
-                        code: d.get("code").into(),
-                        starts_on: d.date("starts_on")?,
-                        ends_on: d.date("ends_on")?,
-                        pay_on: d.date("pay_on")?,
-                    },
-                )
-                .await
-                .map(|_| ()),
-            "create_mapping" => {
-                let (kind, key) = d
-                    .get("source")
-                    .split_once(':')
-                    .ok_or(PayrollError::InvalidMapping)?;
-                p.create_mapping(
-                    db,
-                    scope,
-                    company,
-                    &NewMapping {
-                        source_kind: kind.into(),
-                        source_key: key.into(),
-                        item_id: d.id("item_id").ok_or(PayrollError::InvalidMapping)?,
-                        effective_from: d.date("effective_from")?,
-                        effective_to: d.until()?,
-                    },
-                )
-                .await
-                .map(|_| ())
-            }
-            "create" => p
-                .create_attendance_allowance_mapping(
-                    db,
-                    scope,
-                    company,
-                    &NewAttendanceAllowanceMapping {
-                        attendance_rule_code: d.get("attendance_rule_code").into(),
-                        item_id: d
-                            .id("item_id")
-                            .ok_or(PayrollError::InvalidAttendanceMapping)?,
-                        effective_from: d.date("effective_from")?,
-                        effective_to: d.until()?,
-                    },
-                )
-                .await
-                .map(|_| ()),
-            _ => Err(PayrollError::RunUnavailable),
-        }
+        };
+        self.core
+            .submit(db, scope, credential, PAGES, event, contract, value)
+            .await
     }
     pub(super) fn render_setup(&self) -> Result<String> {
         let mut view = View {

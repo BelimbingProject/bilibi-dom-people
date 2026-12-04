@@ -63,7 +63,7 @@ pub(crate) async fn get<T: DeserializeOwned>(
         .pop()
         .ok_or(E::NotFound)
 }
-pub(crate) async fn successor(w: &Write<'_>, table: Table, id: i64) -> Result<bool> {
+pub(crate) async fn successor(w: &Write<'_, '_>, table: Table, id: i64) -> Result<bool> {
     let sql = format!(
         "SELECT 1 FROM {} WHERE tenant_id = $1 AND company_id = $2 AND supersedes_id = $3",
         table.name()
@@ -76,7 +76,7 @@ pub(crate) async fn successor(w: &Write<'_>, table: Table, id: i64) -> Result<bo
         .is_some())
 }
 pub(crate) async fn insert<T: DeserializeOwned>(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     table: Table,
     value: Value,
 ) -> Result<T> {
@@ -109,7 +109,7 @@ pub(crate) enum Transition {
     ReleaseReview,
 }
 pub(crate) async fn transition<T: DeserializeOwned + Serialize>(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     table: Table,
     id: i64,
     old: T,

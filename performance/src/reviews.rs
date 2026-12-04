@@ -15,12 +15,23 @@ impl Performance {
         input: &ReviewInput,
     ) -> Result<Review> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, REVIEWS_SUBMIT, "draft_review")
             .await?;
-        let saved = self.create_review(&mut w, scope, input, None).await?;
-        w.tx.commit().await?;
+        let saved = self.draft_review_in(&mut tx, scope, company, input).await?;
+        tx.commit().await?;
         Ok(saved)
+    }
+    pub(crate) async fn draft_review_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &ReviewInput,
+    ) -> Result<Review> {
+        self.guard(tx, scope, company, REVIEWS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
+        self.create_review(&mut w, scope, input, None).await
     }
     pub async fn correct_review(
         &self,
@@ -31,9 +42,25 @@ impl Performance {
         input: &ReviewCorrection,
     ) -> Result<Review> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, REVIEWS_SUBMIT, "correct_review")
             .await?;
+        let saved = self
+            .correct_review_in(&mut tx, scope, company, id, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn correct_review_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        input: &ReviewCorrection,
+    ) -> Result<Review> {
+        self.guard(tx, scope, company, REVIEWS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Review = store::get(w.tx.sql(), scope, company, T::Review, id).await?;
         if prior.actor_user_id != scope.user() || prior.status != "released" {
             return Err(PerformanceError::NotAuthor);
@@ -58,15 +85,12 @@ impl Performance {
             observation_ids: input.observation_ids.clone(),
             target_ids: input.target_ids.clone(),
         };
-        let saved = self
-            .create_review(&mut w, scope, &next, Some((&prior, reason)))
-            .await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        self.create_review(&mut w, scope, &next, Some((&prior, reason)))
+            .await
     }
     async fn create_review(
         &self,
-        w: &mut Write<'_>,
+        w: &mut Write<'_, '_>,
         scope: &Scope,
         input: &ReviewInput,
         prior: Option<(&Review, String)>,
@@ -222,9 +246,22 @@ impl Performance {
         id: i64,
     ) -> Result<Review> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, REVIEWS_APPROVE, "release_review")
             .await?;
+        let saved = self.release_review_in(&mut tx, scope, company, id).await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn release_review_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Review> {
+        self.guard(tx, scope, company, REVIEWS_APPROVE).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Review = store::get(w.tx.sql(), scope, company, T::Review, id).await?;
         if prior.status != "draft" {
             return Err(PerformanceError::NotPending);
@@ -267,16 +304,14 @@ impl Performance {
         if !pins {
             return Err(PerformanceError::EvidenceRequired);
         }
-        let saved = store::transition(
+        store::transition(
             &mut w,
             T::Review,
             id,
             prior,
             store::Transition::ReleaseReview,
         )
-        .await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        .await
     }
     /// Resolves the account's current link under the employment lock on every call.
     pub async fn respond(
@@ -288,9 +323,25 @@ impl Performance {
         response: &str,
     ) -> Result<Response> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, SELF_VIEW, "respond")
             .await?;
+        let saved = self
+            .respond_in(&mut tx, scope, company, id, response)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn respond_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        response: &str,
+    ) -> Result<Response> {
+        self.guard(tx, scope, company, SELF_VIEW).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let own = self
             .workforce
             .lock_self_employee(&w.tx, scope, company, SELF_VIEW)
@@ -303,8 +354,6 @@ impl Performance {
         if w.tx.sql().query_opt("SELECT 1 FROM people_performance_responses WHERE tenant_id = $1 AND company_id = $2 AND review_id = $3 AND actor_user_id = $4", &[&scope.tenant(), &company, &id, &scope.user()]).await.map_err(Error::from)?.is_some() { return Err(PerformanceError::InvariantRefused); }
         value["review_id"] = json!(id);
         value["employee_id"] = json!(own.employee_id);
-        let saved = store::insert(&mut w, T::Response, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Response, value).await
     }
 }

@@ -35,6 +35,7 @@ struct Core {
     workforce: Arc<Workforce>,
     persons: Arc<PersonService>,
     affiliations: Arc<AffiliationService>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
@@ -43,13 +44,40 @@ impl Pages {
         workforce: Arc<Workforce>,
         persons: Arc<PersonService>,
         affiliations: Arc<AffiliationService>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
             workspace,
             workforce,
             persons,
             affiliations,
+            contracts,
         }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, bilibi_agent_api::Error> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -463,7 +491,13 @@ impl Employees {
         }
         Ok(())
     }
-    async fn create(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn create(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         if !self.add || !self.can_add {
             self.error("You cannot add an employment for this company.");
@@ -551,9 +585,26 @@ impl Employees {
         }
         match self
             .core
-            .workforce
-            .create_employment(db, scope, company, &new)
+            .submit(
+                db,
+                scope,
+                credential,
+                "create_employment",
+                "people.workforce.employment.create",
+                serde_json::json!({
+                    "company_id": company,
+                    "person_id": person,
+                    "affiliation_id": affiliation,
+                    "employee_number": new.employee_number,
+                    "employment_type": new.employment_type,
+                    "status": new.status,
+                    "employment_start": new.employment_start.map(|date| date.to_string()),
+                    "employment_end": new.employment_end.map(|date| date.to_string()),
+                    "supervisor_employment_id": new.supervisor_employment_id,
+                }),
+            )
             .await
+            .map_err(bilibi_people_workforce::operation_error)
         {
             Ok(_) => {
                 self.add = false;
@@ -584,6 +635,7 @@ impl Employees {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let kind = payload
@@ -634,7 +686,7 @@ impl Employees {
                 self.errors.clear();
             }
             "select_person" => self.select_person(db, scope, payload).await?,
-            "create_employment" => self.create(db, scope, payload).await?,
+            "create_employment" => self.create(db, scope, credential, payload).await?,
             "save_view" => {
                 if let Some(company) = self.company.as_ref().map(|c| c.id) {
                     self.view_name = payload
@@ -649,9 +701,21 @@ impl Employees {
                     };
                     match self
                         .core
-                        .workspace
-                        .save_view(db, scope, company, &new)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "save_view",
+                            "people.employee_workspace.view.save",
+                            serde_json::json!({
+                                "company_id": company,
+                                "name": new.name,
+                                "search": new.search,
+                                "status": new.status,
+                            }),
+                        )
                         .await
+                        .map_err(crate::agent::page_error)
                     {
                         Ok(_) => {
                             self.view_name.clear();
@@ -689,9 +753,17 @@ impl Employees {
                 ) {
                     match self
                         .core
-                        .workspace
-                        .delete_view(db, scope, company, id)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "confirm_delete",
+                            "people.employee_workspace.view.delete",
+                            serde_json::json!({"company_id": company, "id": id}),
+                        )
                         .await
+                        .map(|_| ())
+                        .map_err(crate::agent::page_error)
                     {
                         Ok(()) => self.success("View deleted."),
                         Err(e) => self.refused(e, "View unavailable.")?,
@@ -1031,7 +1103,10 @@ impl LiveState<Scope, Error> for Employees {
                         self.pending_delete = None;
                     }
                 }
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
             }
             self.load(request.db, request.scope).await?;
             Ok(LiveBody {

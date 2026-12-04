@@ -20,7 +20,7 @@ pub(super) fn bind(facade: Arc<Leave>) -> bilibi_module_registry::Result<()> {
         bilibi_module_registry::RegistryError::Service("duplicate Leave operation binding".into())
     })
 }
-fn facade() -> bilibi_agent_api::Result<&'static Leave> {
+pub(crate) fn facade() -> bilibi_agent_api::Result<&'static Leave> {
     FACADE.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
 #[derive(Deserialize)]
@@ -73,6 +73,12 @@ struct Record;
 impl WriteHandler for Record {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,
@@ -181,6 +187,12 @@ struct RequestWrite(&'static str);
 impl WriteHandler for RequestWrite {
     fn owner(&self) -> &'static str {
         MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
     }
     fn preview<'a>(
         &'a self,

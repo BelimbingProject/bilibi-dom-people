@@ -1,7 +1,7 @@
 //! Bilimbi Payroll.Web.RunsLive: frozen inputs, exact results and final decisions.
 mod view;
 use super::*;
-use crate::{NewContribution, RunOutput, APPROVE};
+use crate::{RunOutput, APPROVE};
 use bilibi_database::Db;
 use bilibi_ui::{Choice, ErrorSummary};
 use rust_decimal::Decimal;
@@ -11,10 +11,14 @@ const MANAGE_REFUSED: &str = "You cannot change this company's payroll runs.";
 const APPROVE_REFUSED: &str = "You cannot approve this company's payroll runs.";
 pub(crate) struct Runs(Arc<Core>);
 impl Runs {
-    pub(crate) fn new(payroll: Arc<Payroll>) -> Self {
+    pub(crate) fn new(
+        payroll: Arc<Payroll>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
         Self(Arc::new(Core {
             display: bilibi_datetime::DisplayPolicy::new(payroll.settings.clone()),
             payroll,
+            contracts,
         }))
     }
 }
@@ -233,6 +237,7 @@ impl RunState {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let event = text(payload, "type");
@@ -346,26 +351,36 @@ impl RunState {
             "confirm_action" => {
                 let result = match self.pending.take() {
                     Some(selected) if selected.company == company && selected.run == run => {
-                        match selected.action {
-                            Action::Lock => self
-                                .core
-                                .payroll
-                                .lock_run(db, scope, company, run)
-                                .await
-                                .map(|_| ()),
-                            Action::Calculate => self
-                                .core
-                                .payroll
-                                .calculate(db, scope, company, run)
-                                .await
-                                .map(|_| ()),
-                            Action::Decide { outcome, reason } => self
-                                .core
-                                .payroll
-                                .decide_run(db, scope, company, run, &outcome, &reason)
-                                .await
-                                .map(|_| ()),
-                        }
+                        let (contract, value) = match selected.action {
+                            Action::Lock => (
+                                "people.payroll.run.lock",
+                                serde_json::json!({"company_id": company, "run_id": run}),
+                            ),
+                            Action::Calculate => (
+                                "people.payroll.run.calculate",
+                                serde_json::json!({"company_id": company, "run_id": run}),
+                            ),
+                            Action::Decide { outcome, reason } => (
+                                "people.payroll.run.decide",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "run_id": run,
+                                    "outcome": outcome,
+                                    "reason": reason,
+                                }),
+                            ),
+                        };
+                        self.core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                PAGES,
+                                "confirm_action",
+                                contract,
+                                value,
+                            )
+                            .await
                     }
                     _ => Err(PayrollError::RunUnavailable),
                 };
@@ -374,7 +389,9 @@ impl RunState {
             "intake" | "intake_mapped" | "intake_attendance" => {
                 self.drafts
                     .insert(event.clone(), Draft::read(payload, "input"));
-                let result = self.intake(db, scope, company, run, &event).await;
+                let result = self
+                    .intake(db, scope, credential, company, run, &event)
+                    .await;
                 self.outcome(&event, result);
             }
             "generate_report" | "generate_payslip" => {
@@ -413,67 +430,54 @@ impl RunState {
         &self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         run: i64,
         event: &str,
     ) -> crate::Result<()> {
-        let draft = &self.drafts[event];
-        let units = Decimal::from_str_exact(draft.get("units")).map_err(|_| {
-            PayrollError::Invalid(vec![crate::FieldError::new(
-                "units",
-                "must be an exact decimal",
-            )])
-        })?;
-        let input = NewContribution {
-            employee_id: draft.id("employee_id").ok_or_else(|| {
+        let (contract, value) = {
+            let draft = &self.drafts[event];
+            let _: Decimal = Decimal::from_str_exact(draft.get("units")).map_err(|_| {
+                PayrollError::Invalid(vec![crate::FieldError::new(
+                    "units",
+                    "must be an exact decimal",
+                )])
+            })?;
+            let on_date = draft.date("on_date")?;
+            let employee_id = draft.id("employee_id").ok_or_else(|| {
                 PayrollError::Invalid(vec![crate::FieldError::new(
                     "employee_id",
                     "must be a positive employee ID",
                 )])
-            })?,
-            item_id: draft.id("item_id").unwrap_or_default(),
-            source_key: draft.get("source_key").into(),
-            evidence: draft.get("evidence").into(),
-            on_date: draft.date("on_date")?,
-            units,
-            direction: draft.get("direction").into(),
+            })?;
+            let mut value = serde_json::json!({
+                "company_id": company,
+                "run_id": run,
+                "employee_id": employee_id,
+                "item_id": draft.id("item_id").unwrap_or_default(),
+                "source_key": draft.get("source_key"),
+                "evidence": draft.get("evidence"),
+                "on_date": on_date.to_string(),
+                "units": draft.get("units"),
+                "direction": draft.get("direction"),
+            });
+            let contract = match event {
+                "intake_mapped" => {
+                    value["source_kind"] = serde_json::json!(draft.get("source_kind"));
+                    value["mapping_source"] = serde_json::json!(draft.get("mapping_source"));
+                    "people.payroll.run.intake_mapped"
+                }
+                "intake_attendance" => {
+                    value["mapping_source"] = serde_json::json!(draft.get("mapping_source"));
+                    "people.payroll.run.intake_attendance"
+                }
+                _ => "people.payroll.run.intake",
+            };
+            (contract, value)
         };
-        match event {
-            "intake_mapped" => {
-                self.core
-                    .payroll
-                    .intake_mapped(
-                        db,
-                        scope,
-                        company,
-                        run,
-                        draft.get("source_kind"),
-                        draft.get("mapping_source"),
-                        &input,
-                    )
-                    .await
-            }
-            "intake_attendance" => {
-                self.core
-                    .payroll
-                    .intake_attendance_allowance(
-                        db,
-                        scope,
-                        company,
-                        run,
-                        draft.get("mapping_source"),
-                        &input,
-                    )
-                    .await
-            }
-            _ => {
-                self.core
-                    .payroll
-                    .intake(db, scope, company, run, &input)
-                    .await
-            }
-        }
-        .map(|_| ())
+        self.core
+            .submit(db, scope, credential, PAGES, event, contract, value)
+            .await
     }
     fn field(&self, event: &str, namespace: &str, key: &str, label: &str) -> Field {
         let mut field = Field::in_form(namespace, key)
@@ -543,7 +547,10 @@ impl LiveState<Scope, Error> for RunState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));

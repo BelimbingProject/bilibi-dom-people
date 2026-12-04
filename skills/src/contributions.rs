@@ -159,7 +159,16 @@ inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, crate::reminder_w
 // PK6 mirrors Skills.Web.ActionsLive and Skills.Web.PolicyLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk6::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::pk6::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Skills action, policy, reassessment and reminder writes call the Skills facade; operation contracts await review." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &[
+            "save_policy",
+            "create_action_type",
+            "toggle_action_type",
+            "confirm",
+        ],
+        reason: "Action, policy, reassessment and reminder writes still call the Skills facade until their operation contracts are reviewed.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }
 macro_rules! pk6_page {
     ($id:literal, $path:literal, $operation:literal, $cap:expr) => {
@@ -210,7 +219,27 @@ bilibi_menu::contribute!(
 // PK4 mirrors Skills.Web.CatalogLive and Skills.Web.ProfileLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk4::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::pk4::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Skills catalog and profile writes call the authorized Skills facade; operation contracts await review." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &[
+            "create_category",
+            "create_skill",
+            "set_category_active",
+            "set_skill_active",
+            "create_scale",
+            "put_level",
+            "create_profile",
+            "scale_new_version",
+            "confirm",
+            "put_item",
+            "add_selector",
+            "move_item_up",
+            "move_item_down",
+            "new_version",
+            "move_scale",
+        ],
+        reason: "Catalog and profile writes still call the Skills facade until their operation contracts are reviewed.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }
 macro_rules! pk4_page {
     ($id:literal, $path:literal, $operation:literal) => {
@@ -239,7 +268,16 @@ bilibi_menu::contribute!(
 // PK5 mirrors Skills.Web.AssessmentsLive and Skills.Web.MySkillsLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk5::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::pk5::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Every { reason: "Skills assessment and reassessment writes call the Skills facade; operation contracts await review." },
+    pending: bilibi_module_registry::contributions::Pending::Temporary {
+        events: &[
+            "create_assessment",
+            "create_reassessment_request",
+            "perform_reassessment",
+            "confirm",
+        ],
+        reason: "Assessment and reassessment writes still call the Skills facade until their operation contracts are reviewed.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/skills.assessments", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: bilibi_module_registry::contributions::Method::Get, path: "/people/skills/assessments",

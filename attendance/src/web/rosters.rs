@@ -12,7 +12,7 @@ use bilibi_ui::{
     FlashMap, Form, Html, InputKind, ListSpec, ListState, RowMode,
 };
 use jiff::civil::Date;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -191,6 +191,7 @@ impl Rosters {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type").as_str() {
@@ -249,11 +250,45 @@ impl Rosters {
                         r.employees.iter().any(|e| e.id == employee)
                             && r.dates.contains(&day.to_string())
                     });
-                    if visible {
+                    let unchanged = self.roster.as_ref().is_some_and(|roster| {
+                        let entry = roster
+                            .entries
+                            .iter()
+                            .find(|e| e.employee_id == employee && e.on_date == day.to_string());
+                        match (value, entry) {
+                            (RosterValue::None, None) => true,
+                            (RosterValue::None, Some(entry)) => entry.kind == "none",
+                            (RosterValue::Rest, Some(entry)) => entry.kind == "rest",
+                            (RosterValue::Shift(id), Some(entry)) => {
+                                entry.kind == "shift" && entry.shift_template_id == Some(id)
+                            }
+                            _ => false,
+                        }
+                    });
+                    if visible && !unchanged {
+                        let mut input = json!({
+                            "company_id": company,
+                            "employee_id": employee,
+                            "on_date": day.to_string(),
+                            "kind": match value {
+                                RosterValue::Shift(_) => "shift",
+                                RosterValue::Rest => "rest",
+                                RosterValue::None => "none",
+                            }
+                        });
+                        if let RosterValue::Shift(id) = value {
+                            input["shift_template_id"] = json!(id);
+                        }
                         match self
                             .core
-                            .attendance
-                            .plan_roster_entry(db, scope, company, employee, day, value)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "plan",
+                                "people.attendance.roster.plan",
+                                input,
+                            )
                             .await
                         {
                             Ok(_) => {}
@@ -268,7 +303,7 @@ impl Rosters {
                                 _ => "The roster entry could not be saved.",
                             }),
                         }
-                    } else {
+                    } else if !visible {
                         self.flash.error("The roster entry could not be saved.");
                     }
                 } else {
@@ -300,14 +335,27 @@ impl Rosters {
                             .map_err(|_| Error::Invalid)?;
                         match self
                             .core
-                            .attendance
-                            .publish_roster(db, scope, company, pending.from, to)
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_publish",
+                                "people.attendance.roster.publish",
+                                json!({
+                                    "company_id": company,
+                                    "from": pending.from.to_string(),
+                                    "to": to.to_string()
+                                }),
+                            )
                             .await
                         {
-                            Ok(count) => self.flash.success(&format!(
-                                "Published {count} roster {}.",
-                                if count == 1 { "change" } else { "changes" }
-                            )),
+                            Ok(value) => {
+                                let count = value["result"]["count"].as_u64().unwrap_or(0);
+                                self.flash.success(&format!(
+                                    "Published {count} roster {}.",
+                                    if count == 1 { "change" } else { "changes" }
+                                ));
+                            }
                             Err(error) => self.flash.error(match refusal(error)? {
                                 AttendanceError::Unauthorized => NO_PERMISSION,
                                 AttendanceError::CompanyArchived => {
@@ -557,7 +605,10 @@ impl LiveState<Scope, Error> for Rosters {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.pending = None;

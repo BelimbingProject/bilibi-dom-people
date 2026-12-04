@@ -1,4 +1,5 @@
 //! People EmployeeWorkspace, mirroring Bilimbi's EmployeeWorkspace facade.
+mod agent;
 mod contributions;
 
 pub const MODULE: &str = "people/employee_workspace";
@@ -220,9 +221,33 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.put_work_profile"),
             )
             .await?;
+        let result = self
+            .update_work_profile_in(
+                &mut tx,
+                scope,
+                company_id,
+                employee_id,
+                version,
+                field,
+                value,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(crate) async fn update_work_profile_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        version: i64,
+        field: &str,
+        value: &str,
+    ) -> Result<WorkProfile> {
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
         self.workforce
-            .lock_employee(&tx, scope, company_id, employee_id)
+            .lock_employee(tx, scope, company_id, employee_id)
             .await?;
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
         let current = store::profile_record(tx.sql(), scope, company_id, employee_id).await?;
@@ -242,9 +267,7 @@ impl EmployeeWorkspace {
             }
         }
         let profile = store::validate_profile(&profile)?;
-        let result = store::put_profile(&mut tx, scope, company_id, employee_id, profile).await?;
-        tx.commit().await?;
-        Ok(result)
+        store::put_profile(tx, scope, company_id, employee_id, profile).await
     }
     pub async fn update_access(
         &self,
@@ -264,9 +287,33 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.put_access"),
             )
             .await?;
+        let result = self
+            .update_access_in(
+                &mut tx,
+                scope,
+                company_id,
+                employee_id,
+                version,
+                field,
+                value,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(crate) async fn update_access_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        version: i64,
+        field: &str,
+        value: &str,
+    ) -> Result<Access> {
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
         self.workforce
-            .lock_employee(&tx, scope, company_id, employee_id)
+            .lock_employee(tx, scope, company_id, employee_id)
             .await?;
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
         let current = store::access_record(tx.sql(), scope, company_id, employee_id).await?;
@@ -287,9 +334,7 @@ impl EmployeeWorkspace {
             }
         }
         let access = store::validate_access(&access)?;
-        let result = store::put_access(&mut tx, scope, company_id, employee_id, access).await?;
-        tx.commit().await?;
-        Ok(result)
+        store::put_access(tx, scope, company_id, employee_id, access).await
     }
     pub async fn put_work_profile(
         &self,
@@ -360,16 +405,27 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.request_change"),
             )
             .await?;
+        let result = self
+            .request_change_in(&mut tx, scope, company_id, employee_id, request)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(crate) async fn request_change_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        request: &NewChangeRequest,
+    ) -> Result<ChangeRequest> {
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
         let request = store::validate_request(request)?;
         self.workforce
-            .lock_employee(&tx, scope, company_id, employee_id)
+            .lock_employee(tx, scope, company_id, employee_id)
             .await?;
         authorization::authorize(tx.sql(), scope, company_id, MANAGE).await?;
-        let result =
-            store::insert_request(&mut tx, scope, company_id, employee_id, request).await?;
-        tx.commit().await?;
-        Ok(result)
+        store::insert_request(tx, scope, company_id, employee_id, request).await
     }
     /// Reviews a pending request once, recording the reviewer from the scope.
     /// Bilimbi allows the requester to review; no independent-review rule applies.
@@ -393,16 +449,30 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.review_change"),
             )
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
-        self.workforce
-            .lock_employee(&tx, scope, company_id, employee_id)
+        let result = self
+            .review_change_in(&mut tx, scope, company_id, employee_id, request_id, status)
             .await?;
-        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
-        let result =
-            store::review_request(&mut tx, scope, company_id, employee_id, request_id, status)
-                .await?;
         tx.commit().await?;
         Ok(result)
+    }
+    pub(crate) async fn review_change_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        request_id: i64,
+        status: &str,
+    ) -> Result<ChangeRequest> {
+        if request_id <= 0 || !["approved", "rejected"].contains(&status) {
+            return Err(WorkspaceError::InvalidReview);
+        }
+        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
+        self.workforce
+            .lock_employee(tx, scope, company_id, employee_id)
+            .await?;
+        authorization::authorize(tx.sql(), scope, company_id, REVIEW).await?;
+        store::review_request(tx, scope, company_id, employee_id, request_id, status).await
     }
     pub async fn saved_views(
         &self,
@@ -429,13 +499,22 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.save_view"),
             )
             .await?;
+        let result = self.save_view_in(&mut tx, scope, company_id, view).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(crate) async fn save_view_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        view: &NewSavedView,
+    ) -> Result<SavedView> {
         authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
         let view = store::validate_view(view)?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
-        let result = store::insert_view(&mut tx, scope, company_id, view).await?;
-        tx.commit().await?;
-        Ok(result)
+        store::insert_view(tx, scope, company_id, view).await
     }
     pub async fn delete_view(
         &self,
@@ -452,11 +531,21 @@ impl EmployeeWorkspace {
                 scope.mutation_context("people.employee_workspace.delete_view"),
             )
             .await?;
+        self.delete_view_in(&mut tx, scope, company_id, view_id)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    pub(crate) async fn delete_view_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        view_id: i64,
+    ) -> Result<()> {
         authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         authorization::authorize(tx.sql(), scope, company_id, VIEW).await?;
-        store::delete_view(&mut tx, scope, company_id, view_id).await?;
-        tx.commit().await?;
-        Ok(())
+        store::delete_view(tx, scope, company_id, view_id).await
     }
 }

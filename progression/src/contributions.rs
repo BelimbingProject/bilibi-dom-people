@@ -8,7 +8,7 @@ use bilibi_module_registry::contributions::{
 };
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
-const PAGES: &str = "people/progression.pages";
+pub(crate) const PAGES: &str = "people/progression.pages";
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use std::sync::Arc;
 
@@ -19,15 +19,20 @@ pub const CAPABILITIES: [&str; 3] = [POLICY_VIEW, POLICY_MANAGE, SELF_VIEW];
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/authz", "base/database", "base/datetime", "base/menu", "base/module_registry", "base/tenancy", "base/ui", "core/company", "people/performance", "people/settings", "people/skills", "people/workforce"],
+    dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/menu", "base/module_registry", "base/tenancy", "base/ui", "core/company", "people/performance", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-progression-001-progression", include_str!("../migrations/001-progression.sql"))],
-    services: &[Service {id: SERVICE, factory: |services| Ok(Arc::new(Progression {
-        mutations: services.get::<MutationBoundary>("base/database.mutations")?,
-        workforce: services.get(bilibi_people_workforce::SERVICE)?,
-        performance: services.get(bilibi_people_performance::SERVICE)?,
-        skills: services.get(bilibi_people_skills::SERVICE)?,
-    }))}, Service {id: PAGES, factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
+    services: &[Service {id: SERVICE, factory: |services| {
+        let facade = Arc::new(Progression {
+            mutations: services.get::<MutationBoundary>("base/database.mutations")?,
+            workforce: services.get(bilibi_people_workforce::SERVICE)?,
+            performance: services.get(bilibi_people_performance::SERVICE)?,
+            skills: services.get(bilibi_people_skills::SERVICE)?,
+        });
+        crate::agent::bind(facade.clone())?;
+        Ok(facade)
+    }}, Service {id: PAGES, factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
         services.get(SERVICE)?, services.get(bilibi_people_skills::SERVICE)?, services.get("base/datetime.display")?,
+        services.get(bilibi_agent_api::page::SERVICE)?,
     )))))}],
 }}
 inventory::submit! { Contribution::new(VOCABULARY, "people/progression.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
@@ -54,9 +59,12 @@ inventory::submit! { Contribution::new(ROUTES, "people/progression.my", provenan
     access: Access::AnyOf(&[SELF_VIEW, bilibi_people_performance::SELF_VIEW]), framed: true,
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-    service: PAGES, contracts: &[], pending: Pending::Every {
-        reason: "Progression policy writes use the authorized facade; policy contracts await review.",
-    },
+    service: PAGES,
+    contracts: &[
+        ("draft", "people.progression.policy.draft"),
+        ("confirm_publish", "people.progression.policy.publish"),
+    ],
+    pending: Pending::None,
 }) }
 bilibi_menu::contribute!(
     "people/progression",

@@ -18,13 +18,47 @@ use bilibi_ui::{
 use std::sync::Arc;
 
 pub(crate) struct Core {
-    references: ReferenceData,
+    pub(crate) references: Arc<ReferenceData>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(references: ReferenceData) -> Self {
-        Self(Arc::new(Core { references }))
+    pub(crate) fn new(
+        references: Arc<ReferenceData>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            references,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    pub(crate) async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: serde_json::Value,
+    ) -> bilibi_people_workforce::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map(|_| ())
+            .map_err(crate::agent::page_error)
     }
 }
 

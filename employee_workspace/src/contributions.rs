@@ -11,25 +11,33 @@ use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
 use std::sync::Arc;
-const PAGES: &str = "people/employee_workspace.pages";
+pub(crate) const PAGES: &str = "people/employee_workspace.pages";
 
 inventory::submit! {
     Module {
         id: MODULE, layer: Layer::Domains,
         dependencies: &[
-            "base/authz", "base/database", "base/menu", "base/module_registry",
+            "base/agent_api", "base/authz", "base/database", "base/menu", "base/module_registry",
             "base/party_ids", "base/tenancy", "base/ui", "core/affiliation",
             "core/company", "core/person", "people/settings", "people/workforce",
         ],
         migrations: &[("people-employee-workspace-001-employee-workspace", include_str!("../migrations/001-employee-workspace.sql")),
             ("people-employee-workspace-002-inline-versions", include_str!("../migrations/002-inline-versions.sql"))],
         services: &[
-            Service { id: SERVICE, factory: |s| Ok(Arc::new(EmployeeWorkspace::new(
-                s.get::<MutationBoundary>("base/database.mutations")?,
+            Service { id: SERVICE, factory: |s| {
+                let facade = Arc::new(EmployeeWorkspace::new(
+                    s.get::<MutationBoundary>("base/database.mutations")?,
+                    s.get(bilibi_people_workforce::SERVICE)?,
+                ));
+                crate::agent::bind(facade.clone())?;
+                Ok(facade)
+            } },
+            Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
+                s.get(SERVICE)?,
                 s.get(bilibi_people_workforce::SERVICE)?,
-            ))) },
-            Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new( s.get(SERVICE)?, s.get(bilibi_people_workforce::SERVICE)?,
-                s.get(bilibi_person::SERVICE)?, s.get(bilibi_affiliation::SERVICE)?,
+                s.get(bilibi_person::SERVICE)?,
+                s.get(bilibi_affiliation::SERVICE)?,
+                s.get(bilibi_agent_api::page::SERVICE)?,
             ))))) },
         ],
     }
@@ -55,7 +63,18 @@ inventory::submit! {
 }
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, Provenance { module: MODULE, source: file!(), line: line!() }, &PageWrites {
-        service: PAGES, contracts: &[], pending: Pending::Every { reason: "Employee workspace and employment writes use their owning facades; operation contracts are not yet reviewed." },
+        service: PAGES,
+        contracts: &[
+            ("create_employment", "people.workforce.employment.create"),
+            ("save_field", "people.workforce.employment.update"),
+            ("save_field", "people.employee_workspace.profile.update"),
+            ("save_field", "people.employee_workspace.access.update"),
+            ("request_change", "people.employee_workspace.change.request"),
+            ("confirm_review", "people.employee_workspace.change.review"),
+            ("save_view", "people.employee_workspace.view.save"),
+            ("confirm_delete", "people.employee_workspace.view.delete"),
+        ],
+        pending: Pending::None,
     })
 }
 bilibi_menu::contribute!(

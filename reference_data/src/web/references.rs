@@ -6,10 +6,10 @@
 //!
 //! `people.references.manage` is read again, with the company reach, before
 //! every event (Bilimbi's `:reference_access` hook), a write-shaped event is
-//! refused before the facade is called when it is gone, and the facade checks
-//! it once more inside the write.
+//! refused before the shared operation is called when it is gone, and the
+//! operation checks it once more inside the write.
 use super::{render, Core, Flash};
-use crate::{Alias, CalendarException, Entry, NewCalendarException, NewEntry, MANAGE};
+use crate::{Alias, CalendarException, Entry, MANAGE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::CompanySummary;
@@ -202,6 +202,7 @@ impl References {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<Option<String>> {
         let kind = payload
@@ -222,7 +223,7 @@ impl References {
             "select_company" => return self.select_company(db, scope, payload).await,
             "create_entry" | "add_alias" | "create_exception" => {
                 if self.company.is_some() {
-                    self.write(db, scope, kind, payload).await?;
+                    self.write(db, scope, credential, kind, payload).await?;
                 } else {
                     self.flash.error(NO_PERMISSION);
                 }
@@ -278,27 +279,36 @@ impl References {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         kind: &str,
         payload: &Value,
     ) -> Result<()> {
         let Some(company) = self.company.as_ref().map(|company| company.id) else {
             return Ok(());
         };
-        let references = &self.core.references;
         match kind {
             "create_entry" => {
                 let form = form_values(payload, "entry", &["kind", "code", "label"]);
                 let value = |key: &str| form.get(key).cloned().unwrap_or_default();
-                let result = references
-                    .create_entry(
+                let result = self
+                    .core
+                    .submit(
                         db,
                         scope,
-                        company,
-                        &NewEntry::new(value("kind"), value("code"), value("label")),
+                        credential,
+                        "create_entry",
+                        "people.reference_data.entry.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "kind": value("kind"),
+                            "code": value("code"),
+                            "label": value("label"),
+                            "active": true,
+                        }),
                     )
                     .await;
                 match result {
-                    Ok(_) => {
+                    Ok(()) => {
                         self.entry_form.clear();
                         self.flash.success("Reference added.");
                     }
@@ -316,12 +326,24 @@ impl References {
                 let value = |key: &str| form.get(key).cloned().unwrap_or_default();
                 let entry_id = params::positive_id(form.get("entry_id").map(String::as_str));
                 let result = match entry_id {
-                    Some(entry_id) => references
-                        .add_alias(db, scope, company, entry_id, &value("label"))
-                        .await
-                        .map(|_| ()),
-                    // Bilimbi passes a missing choice on and the facade
-                    // answers it with its entry refusal.
+                    Some(entry_id) => {
+                        self.core
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "add_alias",
+                                "people.reference_data.alias.add",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "entry_id": entry_id,
+                                    "label": value("label"),
+                                }),
+                            )
+                            .await
+                    }
+                    // A missing choice never reaches the contract. The facade
+                    // would answer it with its entry refusal.
                     None => Err(WorkforceError::InvalidOptions),
                 };
                 match result {
@@ -338,17 +360,24 @@ impl References {
             "create_exception" => {
                 let form = form_values(payload, "exception", &["on_date", "label"]);
                 let value = |key: &str| form.get(key).cloned().unwrap_or_default();
-                let result = match value("on_date").trim().parse::<Date>() {
-                    Ok(on_date) => references
-                        .create_calendar_exception(
+                let on_date = value("on_date");
+                let result = if on_date.trim().parse::<Date>().is_ok() {
+                    self.core
+                        .submit(
                             db,
                             scope,
-                            company,
-                            &NewCalendarException::new(on_date, value("label")),
+                            credential,
+                            "create_exception",
+                            "people.reference_data.exception.create",
+                            serde_json::json!({
+                                "company_id": company,
+                                "on_date": on_date.trim(),
+                                "label": value("label"),
+                            }),
                         )
                         .await
-                        .map(|_| ()),
-                    Err(_) => Err(WorkforceError::InvalidOptions),
+                } else {
+                    Err(WorkforceError::InvalidOptions)
                 };
                 match result {
                     Ok(()) => {
@@ -531,7 +560,9 @@ impl LiveState<Scope, Error> for References {
                     self.refresh_access(request.db, request.scope).await?
                 }
                 LiveInput::Event(payload) => {
-                    redirect = self.event(request.db, request.scope, payload).await?
+                    redirect = self
+                        .event(request.db, request.scope, request.credential, payload)
+                        .await?
                 }
             }
             self.read(request.db, request.scope).await?;

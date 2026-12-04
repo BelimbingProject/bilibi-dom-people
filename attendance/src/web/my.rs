@@ -19,18 +19,51 @@ use bilibi_ui::{
 };
 use jiff::{tz::TimeZone, Timestamp};
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/attendance.my_pages";
 const PERMISSION: &str = "You no longer have permission to use attendance self-service here.";
 struct Core {
     attendance: Arc<Attendance>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { attendance }))
+    pub(crate) fn new(
+        attendance: Arc<Attendance>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            attendance,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, AttendanceError> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::agent_errors::page_error)
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -222,6 +255,7 @@ impl MyAttendance {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -300,7 +334,18 @@ impl MyAttendance {
                     self.error("Clock event could not be recorded.");
                     return Ok(true);
                 };
-                match self.core.attendance.self_clock(db, scope, company, event_type, &self.clock_key, coordinates.0, coordinates.1).await {
+                let mut input = json!({
+                    "company_id": company,
+                    "event_type": event_type.as_str(),
+                    "event_key": self.clock_key,
+                });
+                if let Some(latitude) = &coordinates.0 {
+                    input["latitude"] = Value::String(latitude.to_string());
+                }
+                if let Some(longitude) = &coordinates.1 {
+                    input["longitude"] = Value::String(longitude.to_string());
+                }
+                match self.core.submit(db, scope, credential, "clock", "people.attendance.self.clock", input).await {
                     Ok(_) => { self.clock_key = uuid::Uuid::new_v4().to_string(); self.success("Clock event recorded."); }
                     Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self.error("A valid location is required to clock here. Try again, or request an adjustment below."),
                     Err(AttendanceError::OutsideClockingLocation) => self.error("You are outside this company's approved clocking locations. Move to an approved location and try again, or request an adjustment below."),
@@ -328,8 +373,20 @@ impl MyAttendance {
                 };
                 match self
                     .core
-                    .attendance
-                    .submit_adjustment(db, scope, company, &new)
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "request_adjustment",
+                        "people.attendance.adjustment.submit",
+                        json!({
+                            "company_id": company,
+                            "request_key": new.request_key,
+                            "event_type": new.event_type.as_str(),
+                            "local_at": new.local_at,
+                            "reason": new.reason
+                        }),
+                    )
                     .await
                 {
                     Ok(_) => {
@@ -362,8 +419,14 @@ impl MyAttendance {
                 if let Some(id) = self.pending_cancel.take() {
                     match self
                         .core
-                        .attendance
-                        .cancel_adjustment(db, scope, company, id)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "confirm_cancel",
+                            "people.attendance.adjustment.cancel",
+                            json!({"company_id": company, "id": id}),
+                        )
                         .await
                     {
                         Ok(_) => self.success("Adjustment request cancelled."),
@@ -685,7 +748,9 @@ impl LiveState<Scope, Error> for MyAttendance {
             // Re-read authority, link and rules before every event, including delayed location reports.
             self.load(r.db, r.scope, false).await?;
             let changed = match r.input {
-                LiveInput::Event(payload) => self.event(r.db, r.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(r.db, r.scope, r.credential, payload).await?
+                }
                 _ => true,
             };
             if changed {

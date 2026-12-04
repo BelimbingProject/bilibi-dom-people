@@ -4,7 +4,7 @@ use super::*;
 use crate::{Access, ChangeRequest, FactRecord, NewChangeRequest, WorkProfile, MANAGE, REVIEW};
 use bilibi_database::Db;
 use bilibi_party_ids::AffiliationId;
-use bilibi_people_workforce::{Employment, EmploymentChange, EMPLOYMENT_VIEW};
+use bilibi_people_workforce::{Employment, EMPLOYMENT_VIEW};
 use bilibi_ui::{
     page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, Fact, Facts, Form, InlineChoice,
     InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
@@ -896,7 +896,13 @@ impl Detail {
         .render()
         .map_err(|_| Error::Internal)
     }
-    async fn save_inline(&mut self, db: &mut bilibi_database::Db, scope: &Scope, payload: &Value) {
+    async fn save_inline(
+        &mut self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) {
         let key = string(payload, "field");
         let value = string(payload, "value");
         let employment = [
@@ -953,30 +959,32 @@ impl Detail {
             );
             return;
         };
-        let result = if employment {
-            match employment_change(key, value, version) {
-                Ok(change) => self
-                    .core
-                    .workforce
-                    .update_employment(db, scope, company, self.id, &change)
-                    .await
-                    .map(|_| ())
-                    .map_err(WorkspaceError::from),
-                Err(e) => Err(e.into()),
-            }
+        let input = serde_json::json!({
+            "company_id": company,
+            "employee_id": self.id,
+            "version": version,
+            "field": key,
+            "value": value,
+        });
+        let contract = if employment {
+            "people.workforce.employment.update"
         } else if profile {
-            self.core
-                .workspace
-                .update_work_profile(db, scope, company, self.id, version, key, value)
-                .await
-                .map(|_| ())
+            "people.employee_workspace.profile.update"
         } else {
-            self.core
-                .workspace
-                .update_access(db, scope, company, self.id, version, key, value)
-                .await
-                .map(|_| ())
+            "people.employee_workspace.access.update"
         };
+        let result = self
+            .core
+            .submit(db, scope, credential, "save_field", contract, input)
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                if employment {
+                    WorkspaceError::Workforce(bilibi_people_workforce::operation_error(error))
+                } else {
+                    crate::agent::page_error(error)
+                }
+            });
         match result {
             Ok(()) => {
                 self.commits.put(key, CommitStatus::Saved);
@@ -1031,6 +1039,7 @@ impl Detail {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<()> {
         let kind = string(payload, "type");
@@ -1054,7 +1063,7 @@ impl Detail {
                 }
             }
             "cancel_review" => self.pending_review = None,
-            "save_field" => self.save_inline(db, scope, payload).await,
+            "save_field" => self.save_inline(db, scope, credential, payload).await,
             "request_change" if self.can_manage && self.employee.is_some() => {
                 self.request = params::form_values_checked(payload, "request", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
@@ -1070,15 +1079,22 @@ impl Detail {
                 };
                 match self
                     .core
-                    .workspace
-                    .request_change(
+                    .submit(
                         db,
                         scope,
-                        self.company.ok_or(Error::Invalid)?,
-                        self.id,
-                        &request,
+                        credential,
+                        "request_change",
+                        "people.employee_workspace.change.request",
+                        serde_json::json!({
+                            "company_id": self.company.ok_or(Error::Invalid)?,
+                            "employee_id": self.id,
+                            "field": request.field,
+                            "proposed_value": request.proposed_value,
+                            "reason": request.reason,
+                        }),
                     )
                     .await
+                    .map_err(crate::agent::page_error)
                 {
                     Ok(_) => {
                         self.request.clear();
@@ -1111,16 +1127,21 @@ impl Detail {
                 if let Some((id, decision)) = self.pending_review.take() {
                     match self
                         .core
-                        .workspace
-                        .review_change(
+                        .submit(
                             db,
                             scope,
-                            self.company.ok_or(Error::Invalid)?,
-                            self.id,
-                            id,
-                            decision,
+                            credential,
+                            "confirm_review",
+                            "people.employee_workspace.change.review",
+                            serde_json::json!({
+                                "company_id": self.company.ok_or(Error::Invalid)?,
+                                "employee_id": self.id,
+                                "request_id": id,
+                                "status": decision,
+                            }),
                         )
                         .await
+                        .map_err(crate::agent::page_error)
                     {
                         Ok(_) => {
                             self.success("Request reviewed. Core employee details are unchanged.")
@@ -1158,7 +1179,10 @@ impl LiveState<Scope, Error> for Detail {
         Box::pin(async move {
             self.notice.clear();
             match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(query) => {
                     self.list =
                         ListState::parse(query, detail_spec()?).map_err(|_| Error::Internal)?;
@@ -1259,53 +1283,4 @@ fn card(id: &str, title: &str, description: &str, content: Html, history: Html) 
 }
 fn string<'a>(payload: &'a Value, key: &str) -> &'a str {
     payload.get(key).and_then(Value::as_str).unwrap_or("")
-}
-fn employment_change(
-    key: &str,
-    value: &str,
-    version: i64,
-) -> std::result::Result<EmploymentChange, WorkforceError> {
-    let mut change = EmploymentChange::at(version);
-    let field = match key {
-        "employee_number" => "employee_number",
-        "employment_type" => "employment_type",
-        "status" => "status",
-        "employment_start" => "employment_start",
-        "employment_end" => "employment_end",
-        "supervisor_employment_id" => "supervisor_employment_id",
-        "department_id" => "department_id",
-        _ => "field",
-    };
-    let invalid = || WorkforceError::Invalid(vec![FieldError::new(field, "is invalid")]);
-    match key {
-        "employee_number" => change.employee_number = Some(value.into()),
-        "employment_type" => change.employment_type = Some(value.into()),
-        "status" => change.status = Some(value.into()),
-        "employment_start" | "employment_end" => {
-            let date = if value.is_empty() {
-                None
-            } else {
-                Some(value.parse::<Date>().map_err(|_| invalid())?)
-            };
-            if key == "employment_start" {
-                change.employment_start = Some(date);
-            } else {
-                change.employment_end = Some(date);
-            }
-        }
-        "supervisor_employment_id" | "department_id" => {
-            let id = if value.is_empty() {
-                None
-            } else {
-                Some(params::positive_id(Some(value)).ok_or_else(invalid)?)
-            };
-            if key == "supervisor_employment_id" {
-                change.supervisor_employment_id = Some(id);
-            } else {
-                change.department_id = Some(id);
-            }
-        }
-        _ => return Err(invalid()),
-    }
-    Ok(change)
 }

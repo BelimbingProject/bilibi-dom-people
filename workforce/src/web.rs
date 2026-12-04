@@ -22,10 +22,43 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) struct Pages(Arc<Core>);
 struct Core {
     workforce: Arc<Workforce>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 impl Pages {
-    pub(crate) fn new(workforce: Arc<Workforce>) -> Self {
-        Self(Arc::new(Core { workforce }))
+    pub(crate) fn new(
+        workforce: Arc<Workforce>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            workforce,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    async fn replace_statuses(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        company_id: i64,
+        statuses: &[String],
+    ) -> crate::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: crate::contributions::PAGES,
+                    event: "save_statuses",
+                    contract: "people.workforce.working_statuses.replace",
+                },
+                serde_json::json!({"company_id": company_id, "statuses": statuses}),
+            )
+            .await
+            .map_err(crate::agent::page_error)?;
+        Ok(())
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -150,7 +183,13 @@ impl SettingsPage {
         }
         Ok(())
     }
-    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<()> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<()> {
         match payload
             .get("type")
             .and_then(Value::as_str)
@@ -202,8 +241,7 @@ impl SettingsPage {
                     .collect();
                 let outcome = self
                     .core
-                    .workforce
-                    .put_working_statuses(db, scope, id, &statuses)
+                    .replace_statuses(db, scope, credential, id, &statuses)
                     .await;
                 let (kind, message) = match outcome {
                     Ok(_) => (StatusKind::Success, "Working statuses saved."),
@@ -339,7 +377,10 @@ impl LiveState<Scope, Error> for SettingsPage {
                         params::positive_id(params.get("company_id").map(String::as_str));
                     self.load(req.db, req.scope, true).await?;
                 }
-                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(req.db, req.scope, req.credential, payload)
+                        .await?
+                }
             }
             Ok(LiveBody {
                 html: self.render()?,

@@ -18,11 +18,44 @@ use std::{collections::HashMap, sync::Arc};
 pub(crate) const PAGES: &str = "people/attendance.pages";
 struct Core {
     attendance: Arc<Attendance>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(attendance: Arc<Attendance>) -> Self {
-        Self(Arc::new(Core { attendance }))
+    pub(crate) fn new(
+        attendance: Arc<Attendance>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            attendance,
+            contracts,
+        }))
+    }
+}
+impl Core {
+    pub(super) async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &'static str,
+        contract: &'static str,
+        input: Value,
+    ) -> std::result::Result<Value, AttendanceError> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::agent_errors::page_error)
     }
 }
 impl Page<Scope, Error> for Pages {

@@ -27,7 +27,15 @@ const SOURCE: Provenance = Provenance {
     source: file!(),
     line: line!(),
 };
-inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, SOURCE, &PageWrites { service: PAGES, contracts: &[], pending: Pending::Every { reason: "Course and session catalog writes use the Training facade; operation contracts await review." } }) }
+inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, SOURCE, &PageWrites {
+    service: PAGES,
+    contracts: &[],
+    pending: Pending::Temporary {
+        events: &["create_course", "create_event", "create_session", "save_course_field", "set_active"],
+        reason: "Course and session catalog writes still call the Training facade until their operation contracts are reviewed.",
+        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
+    },
+}) }
 macro_rules! route {
     ($key:literal, $cap:expr) => { inventory::submit! { Contribution::new(ROUTES, concat!("people/training.", $key), SOURCE, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: concat!("/people/training/", $key), service: PAGES, operation: $key, access: Access::Capability($cap), framed: true }) } };
 }

@@ -14,9 +14,24 @@ impl Performance {
         input: &TargetInput,
     ) -> Result<Target> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, KPIS_SUBMIT, "propose_target")
             .await?;
+        let saved = self
+            .propose_target_in(&mut tx, scope, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn propose_target_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &TargetInput,
+    ) -> Result<Target> {
+        self.guard(tx, scope, company, KPIS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let mut value = v::clean(
             input,
             &["target", "period_start", "period_end", "effective_from"],
@@ -40,9 +55,7 @@ impl Performance {
         value["definition_version"] = json!(definition.version);
         value["status"] = json!("proposed");
         value["version"] = json!(1);
-        let saved = store::insert(&mut w, T::Target, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Target, value).await
     }
     pub async fn amend_target(
         &self,
@@ -53,9 +66,25 @@ impl Performance {
         input: &TargetAmendment,
     ) -> Result<Target> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, KPIS_SUBMIT, "amend_target")
             .await?;
+        let saved = self
+            .amend_target_in(&mut tx, scope, company, id, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn amend_target_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        input: &TargetAmendment,
+    ) -> Result<Target> {
+        self.guard(tx, scope, company, KPIS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         self.require_report(&w, scope, prior.employee_id, KPIS_SUBMIT)
             .await?;
@@ -84,9 +113,7 @@ impl Performance {
             .ok_or(PerformanceError::InvariantRefused)?);
         value["supersedes_id"] = json!(prior.id);
         value["status"] = json!("proposed");
-        let saved = store::insert(&mut w, T::Target, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Target, value).await
     }
     pub async fn review_target(
         &self,
@@ -97,9 +124,25 @@ impl Performance {
         note: &str,
     ) -> Result<Target> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, KPIS_REVIEW, "review_target")
             .await?;
+        let saved = self
+            .review_target_in(&mut tx, scope, company, id, note)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn review_target_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        note: &str,
+    ) -> Result<Target> {
+        self.guard(tx, scope, company, KPIS_REVIEW).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         if prior.status != "proposed" {
             return Err(PerformanceError::NotPending);
@@ -113,16 +156,14 @@ impl Performance {
         )
         .await?;
         let note = v::reason(note)?;
-        let saved = store::transition(
+        store::transition(
             &mut w,
             T::Target,
             id,
             prior,
             store::Transition::ReviewTarget(note),
         )
-        .await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        .await
     }
     pub async fn publish_target(
         &self,
@@ -132,9 +173,22 @@ impl Performance {
         id: i64,
     ) -> Result<Target> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, KPIS_APPROVE, "publish_target")
             .await?;
+        let saved = self.publish_target_in(&mut tx, scope, company, id).await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn publish_target_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+    ) -> Result<Target> {
+        self.guard(tx, scope, company, KPIS_APPROVE).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
         if prior.status != "reviewed" || prior.confidential {
             return Err(PerformanceError::NotPublishable);
@@ -150,16 +204,14 @@ impl Performance {
         self.workforce
             .lock_working_employee(&w.tx, scope, company, prior.employee_id)
             .await?;
-        let saved = store::transition(
+        store::transition(
             &mut w,
             T::Target,
             id,
             prior,
             store::Transition::PublishTarget,
         )
-        .await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        .await
     }
     pub async fn record_observation(
         &self,
@@ -169,9 +221,24 @@ impl Performance {
         input: &ObservationInput,
     ) -> Result<Observation> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(client, scope, company, REVIEWS_SUBMIT, "record_observation")
             .await?;
+        let saved = self
+            .record_observation_in(&mut tx, scope, company, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn record_observation_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        input: &ObservationInput,
+    ) -> Result<Observation> {
+        self.guard(tx, scope, company, REVIEWS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let value = v::clean(
             input,
             &[
@@ -188,9 +255,7 @@ impl Performance {
             &v::text(&value, "window_start"),
             &v::text(&value, "window_end"),
         )?;
-        let saved = store::insert(&mut w, T::Observation, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Observation, value).await
     }
     pub async fn correct_observation(
         &self,
@@ -201,7 +266,7 @@ impl Performance {
         input: &ObservationCorrection,
     ) -> Result<Observation> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
+        let mut tx = self
             .begin(
                 client,
                 scope,
@@ -210,6 +275,22 @@ impl Performance {
                 "correct_observation",
             )
             .await?;
+        let saved = self
+            .correct_observation_in(&mut tx, scope, company, id, input)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn correct_observation_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        input: &ObservationCorrection,
+    ) -> Result<Observation> {
+        self.guard(tx, scope, company, REVIEWS_SUBMIT).await?;
+        let mut w = crate::access::write(tx, scope, company);
         let prior: Observation = store::get(w.tx.sql(), scope, company, T::Observation, id).await?;
         if prior.actor_user_id != scope.user() {
             return Err(PerformanceError::NotAuthor);
@@ -225,8 +306,6 @@ impl Performance {
         value["window_end"] = json!(prior.window_end);
         value["source_reference"] = json!(prior.source_reference);
         value["supersedes_id"] = json!(prior.id);
-        let saved = store::insert(&mut w, T::Observation, value).await?;
-        w.tx.commit().await?;
-        Ok(saved)
+        store::insert(&mut w, T::Observation, value).await
     }
 }

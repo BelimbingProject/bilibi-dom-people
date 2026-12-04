@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+bilibi-agent-api.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
