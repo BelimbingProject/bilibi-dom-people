@@ -196,6 +196,7 @@ impl State {
                 "save_settings",
                 vec![
                         self.field("save_settings", "", "country", "Country identifier")
+                            .required()
                             .value(self.value("save_settings", "country", &data.country)),
                         self.field(
                             "save_settings",

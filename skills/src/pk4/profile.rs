@@ -694,7 +694,8 @@ impl ProfilePage {
                                 .filter(|s| s.active)
                                 .map(|s| (s.name.clone(), s.id.to_string()))
                                 .collect(),
-                        ),
+                        )
+                        .required(),
                         select(
                             "item[required_level]",
                             "Required level",
@@ -703,7 +704,8 @@ impl ProfilePage {
                                 .iter()
                                 .map(|l| (format!("{} · {}", l.level, l.name), l.level.to_string()))
                                 .collect(),
-                        ),
+                        )
+                        .required(),
                         select(
                             "item[criticality]",
                             "Criticality",
@@ -711,7 +713,8 @@ impl ProfilePage {
                                 .iter()
                                 .map(|v| (v.to_string(), v.to_string()))
                                 .collect(),
-                        ),
+                        )
+                        .required(),
                         field("item[weight_percent]", "Weight percent")
                             .attr("inputmode", "decimal")
                             .required(),
@@ -772,7 +775,7 @@ impl ProfilePage {
                 "skill-profile-selector-form",
                 "add_selector",
                 p.profile.id,
-                vec![select("selector[target]", "Target", options)],
+                vec![select("selector[target]", "Target", options).required()],
                 "Add target",
             )?);
         }

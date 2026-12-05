@@ -689,6 +689,7 @@ impl MyAttendance {
                     .wrapper_class("mb-0")
                     .label("Clock event")
                     .kind(InputKind::Select)
+                    .required()
                     .options(vec![
                         Choice::new("Clock in", "in"),
                         Choice::new("Clock out", "out"),

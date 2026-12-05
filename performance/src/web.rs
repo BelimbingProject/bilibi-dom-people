@@ -1390,7 +1390,7 @@ impl State {
                     field = field.checked(value.and_then(Value::as_str) == Some("true"));
                 }
             }
-            if matches!(*key, "note" | "response") {
+            if required_on_submit(event, key) {
                 field = field.required();
             }
             body.push(&render(&field)?);
@@ -1901,6 +1901,46 @@ fn event_id(payload: &Value) -> Option<i64> {
             .or_else(|| payload.get("id"))
             .and_then(Value::as_str),
     )
+}
+/// Keys this event's submit refuses when blank on every path that shares the control.
+fn required_on_submit(event: &str, key: &str) -> bool {
+    match event {
+        "create_description" => matches!(
+            key,
+            "code"
+                | "version"
+                | "position_id"
+                | "position_version"
+                | "effective_from"
+                | "purpose"
+                | "responsibilities"
+                | "duties"
+                | "authority"
+                | "qualifications"
+        ),
+        "create_definition" => matches!(
+            key,
+            "code"
+                | "version"
+                | "name"
+                | "purpose"
+                | "unit"
+                | "measure"
+                | "source_reference"
+                | "calculation_version"
+                | "direction"
+                | "interpretation"
+        ),
+        "create_target" => matches!(key, "target" | "effective_from"),
+        "create_observation" => matches!(key, "evidence" | "source_version"),
+        "create_review" => matches!(
+            key,
+            "description_id" | "outcome" | "rationale" | "observation_ids" | "target_ids"
+        ),
+        "review_target" => key == "note",
+        "save_response" => key == "response",
+        _ => false,
+    }
 }
 fn fields_for(event: &str) -> &'static [&'static str] {
     match event {

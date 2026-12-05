@@ -393,7 +393,7 @@ impl State {
                             .label(format!("End date for {}", r.code))
                             .wrapper_class("mb-0")
                             .kind(InputKind::Date)
-                            .attr("required", "")
+                            .required()
                             .attr("min", &r.effective_from);
                         if let Some(until) = &r.effective_until {
                             date = date.attr("max", until);
@@ -843,7 +843,7 @@ impl State {
                 .wrapper_class("mb-0")
                 .kind(kind)
                 .value(self.form.get(key).cloned().unwrap_or(default))
-                .attr("required", "")
+                .required()
         };
         if self.area == Area::Rules {
             let Some(r) = &self.rules else { return vec![] };

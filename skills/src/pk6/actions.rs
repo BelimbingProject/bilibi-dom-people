@@ -567,7 +567,8 @@ impl Actions {
                     .iter()
                     .map(|t| (t.name.clone(), t.id.to_string()))
                     .collect(),
-            ),
+            )
+            .required(),
             select("action[employee_id]", "Employee (manual)", people()),
             select(
                 "action[skill_id]",
@@ -603,8 +604,8 @@ impl Actions {
             f("expected_evidence", "Expected evidence")
                 .required()
                 .attr("maxlength", "2000"),
-            select("action[owner_employee_id]", "Owner", people()),
-            select("action[coordinator_employee_id]", "Coordinator", people()),
+            select("action[owner_employee_id]", "Owner", people()).required(),
+            select("action[coordinator_employee_id]", "Coordinator", people()).required(),
             select(
                 "action[provider_employee_id]",
                 "Trainer or coach",
@@ -725,6 +726,7 @@ impl Actions {
                                 })
                                 .collect(),
                         )
+                        .required()
                         .id(format!("reassessment-{}", a.id)),
                     ],
                     "Close against reassessment",

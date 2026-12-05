@@ -1357,6 +1357,7 @@ impl Learning {
                     .id(format!("decision-{}-action", record.id()))
                     .label("Action")
                     .kind(InputKind::Select)
+                    .required()
                     .options(
                         actions
                             .iter()

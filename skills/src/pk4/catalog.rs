@@ -842,7 +842,7 @@ impl Catalog {
                 "create_skill",
                 self.company.id.unwrap_or_default(),
                 vec![
-                        select("skill[category_id]", "Skill category", options),
+                        select("skill[category_id]", "Skill category", options).required(),
                         field("skill[code]", "Skill code")
                             .required()
                             .attr("maxlength", "80"),
@@ -939,7 +939,7 @@ impl Catalog {
                         field("profile[name]", "Profile name")
                             .required()
                             .attr("maxlength", "160"),
-                        select("profile[scale_id]", "Profile scale", options),
+                        select("profile[scale_id]", "Profile scale", options).required(),
                     ],
                 "Add profile",
             )?);
