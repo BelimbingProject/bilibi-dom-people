@@ -5,10 +5,11 @@
 {%- import "components.html" as ui -%}
 {%- import "forms.html" as forms -%}
 {%- import "feedback.html" as feedback -%}
+{%- import "dialog.html" as dialog -%}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="people-references") %}
-{% call ui::header(subtitle=subtitle) %}People references{% endcall %}
+{% call ui::header(subtitle=subtitle, actions=header_actions) %}People references{% endcall %}
 {%- if has_companies %}
 {% call forms::form(id="reference-company-picker", event="select_company", change=true, class="mt-4", actions=picker_actions) %}
 {% call forms::input(field=company_field) %}{% endcall %}
@@ -19,31 +20,38 @@
 {%- endif %}
 {%- if has_company %}
 {% call ui::card(id="reference-entries", title="Reference entries", inner_class="p-0", class="mt-5") %}{{ entries }}{% endcall %}
-{% call ui::card(id="reference-entry-editor", title="New reference", class="mt-5") %}
+{%- if entry_open %}
+{% call dialog::modal(id="reference-entry-editor", title="New reference", cancel_event="close_entry", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 {% call forms::form(id="reference-entry-form", event="create_entry", class="p-4", actions=entry_actions) %}
 <div class="grid gap-x-4 sm:grid-cols-3">
 {%- for field in entry_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
 {% endcall %}
+{% call ui::button(button_type="button", event="close_entry") %}Cancel{% endcall %}
 {% endcall %}
+{%- endif %}
 {% call ui::card(id="reference-aliases", title="Aliases", inner_class="p-0", class="mt-5") %}{{ aliases }}{% endcall %}
-{%- if !alias_fields.is_empty() %}
-{% call ui::card(id="reference-alias-editor", title="New alias", class="mt-5") %}
+{%- if alias_open %}
+{% call dialog::modal(id="reference-alias-editor", title="New alias", cancel_event="close_alias", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 {% call forms::form(id="reference-alias-form", event="add_alias", class="p-4", actions=alias_actions) %}
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in alias_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
 {% endcall %}
+{% call ui::button(button_type="button", event="close_alias") %}Cancel{% endcall %}
 {% endcall %}
 {%- endif %}
 {% call ui::card(id="reference-exceptions", title="Calendar exceptions", inner_class="p-0", class="mt-5") %}{{ exceptions }}{% endcall %}
-{% call ui::card(id="reference-exception-editor", title="New calendar exception", class="mt-5") %}
+{%- if exception_open %}
+{% call dialog::modal(id="reference-exception-editor", title="New calendar exception", cancel_event="close_exception", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 {% call forms::form(id="reference-exception-form", event="create_exception", class="p-4", actions=exception_actions) %}
 <div class="grid gap-x-4 sm:grid-cols-2">
 {%- for field in exception_fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor -%}
 </div>
 {% endcall %}
+{% call ui::button(button_type="button", event="close_exception") %}Cancel{% endcall %}
 {% endcall %}
+{%- endif %}
 {%- endif %}
 {% endcall %}
 </div>

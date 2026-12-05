@@ -18,8 +18,8 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::{
     choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, EmptyState, Field, FlashMap,
-    FlexRow, FlexTable, Html, InputKind, ListColumns, TableEmpty,
+    params, BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CreateButton, EmptyState, Field,
+    FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, TableEmpty,
 };
 use jiff::civil::Date;
 use serde_json::Value;
@@ -41,6 +41,10 @@ struct View<'a> {
     picker_actions: Html,
     state: Html,
     has_company: bool,
+    header_actions: Html,
+    entry_open: bool,
+    alias_open: bool,
+    exception_open: bool,
     entries: Html,
     entry_fields: Vec<Field>,
     entry_actions: Html,
@@ -66,6 +70,9 @@ pub(super) struct References {
     entry_form: HashMap<String, String>,
     alias_form: HashMap<String, String>,
     exception_form: HashMap<String, String>,
+    entry_open: bool,
+    alias_open: bool,
+    exception_open: bool,
     entry_columns: ListColumns,
     alias_columns: ListColumns,
     exception_columns: ListColumns,
@@ -118,6 +125,9 @@ impl References {
             entry_form: HashMap::new(),
             alias_form: HashMap::new(),
             exception_form: HashMap::new(),
+            entry_open: false,
+            alias_open: false,
+            exception_open: false,
             entry_columns: mount(
                 "reference-entries-table",
                 &[
@@ -220,6 +230,22 @@ impl References {
                 self.flash.clear(payload.get("key").and_then(Value::as_str));
                 self.rows_changed = false;
             }
+            "open_entry" | "close_entry" | "open_alias" | "close_alias" | "open_exception"
+            | "close_exception" => {
+                self.rows_changed = false;
+                if self.company.is_none() {
+                    self.entry_open = false;
+                    self.alias_open = false;
+                    self.exception_open = false;
+                    if kind.starts_with("open") {
+                        self.flash.error(NO_PERMISSION);
+                    }
+                } else {
+                    self.entry_open = kind == "open_entry";
+                    self.alias_open = kind == "open_alias";
+                    self.exception_open = kind == "open_exception";
+                }
+            }
             "select_company" => return self.select_company(db, scope, payload).await,
             "create_entry" | "add_alias" | "create_exception" => {
                 if self.company.is_some() {
@@ -309,10 +335,12 @@ impl References {
                 match result {
                     Ok(()) => {
                         self.entry_form.clear();
+                        self.entry_open = false;
                         self.flash.success("Reference added.");
                     }
                     Err(error) => {
                         self.entry_form = form;
+                        self.entry_open = true;
                         self.refused(
                             refusal(error)?,
                             "Check the reference fields and unique code.",
@@ -348,10 +376,12 @@ impl References {
                 match result {
                     Ok(()) => {
                         self.alias_form.clear();
+                        self.alias_open = false;
                         self.flash.success("Alias added.");
                     }
                     Err(error) => {
                         self.alias_form = form;
+                        self.alias_open = true;
                         self.refused(refusal(error)?, "Choose a reference and a unique alias.");
                     }
                 }
@@ -381,10 +411,12 @@ impl References {
                 match result {
                     Ok(()) => {
                         self.exception_form.clear();
+                        self.exception_open = false;
                         self.flash.success("Calendar exception added.");
                     }
                     Err(error) => {
                         self.exception_form = form;
+                        self.exception_open = true;
                         self.refused(refusal(error)?, "Check the date and label.");
                     }
                 }
@@ -456,6 +488,10 @@ impl References {
                 None => Html::EMPTY,
             },
             has_company: company.is_some(),
+            header_actions: self.header_actions(company.is_some(), !self.entries.is_empty())?,
+            entry_open: self.entry_open,
+            alias_open: self.alias_open,
+            exception_open: self.exception_open,
             entries: self.entries_table()?,
             entry_fields: entry_fields(&self.entry_form),
             entry_actions: submit("reference-entry-add", "Add reference")?,
@@ -468,6 +504,32 @@ impl References {
         }
         .render()
         .map_err(|_| Error::Internal)
+    }
+
+    fn header_actions(&self, company: bool, aliases: bool) -> Result<Html> {
+        if !company {
+            return Ok(Html::EMPTY);
+        }
+        let button = |id, noun, event| {
+            render(&CreateButton {
+                noun,
+                href: "",
+                id,
+                class: "",
+                event,
+                button_type: "button",
+            })
+        };
+        let mut actions = button("open-reference", "reference", "open_entry")?;
+        if aliases {
+            actions.push(&button("open-alias", "alias", "open_alias")?);
+        }
+        actions.push(&button(
+            "open-exception",
+            "calendar exception",
+            "open_exception",
+        )?);
+        Ok(actions)
     }
 
     fn entries_table(&self) -> Result<Html> {
