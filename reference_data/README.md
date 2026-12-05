@@ -60,7 +60,7 @@ read as text.
 | Route | Capability | Shows |
 | --- | --- | --- |
 | `/people/references` | `people.references.manage` | The authorized company chooser (`Company`, `Open references`) and, with no company chosen, its empty state; no company at all is a second empty state |
-| `/people/companies/{company_id}/references` | `people.references.manage` | The company's reference entries, aliases and calendar exceptions, each a FlexTable, with the New reference, New alias and New calendar exception forms |
+| `/people/companies/{company_id}/references` | `people.references.manage` | The company's reference entries, aliases and calendar exceptions, each a FlexTable. The New reference, New alias and New calendar exception forms open from the header |
 
 Both routes are one live page. The menu leaf is Settings › People references
 (`people.settings.references`, icon `clipboard-document-list`, order 10).
