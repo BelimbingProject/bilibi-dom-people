@@ -8,18 +8,18 @@
 //! every event (Bilimbi's `:reference_access` hook), a write-shaped event is
 //! refused before the shared operation is called when it is gone, and the
 //! operation checks it once more inside the write.
-use super::{Core, Flash, render};
+use super::{render, Core, Flash};
 use crate::{Alias, CalendarException, Entry, MANAGE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::CompanySummary;
-use bilibi_people_workforce::{WorkforceError, authorization};
+use bilibi_people_workforce::{authorization, WorkforceError};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CreateButton, EmptyState, Field,
-    FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, TableEmpty, choices,
+    choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params,
+    params, BuiltinColumn, Button, ButtonVariant, ColumnsOutcome, CreateButton, EmptyState, Field,
+    FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, TableEmpty,
 };
 use jiff::civil::Date;
 use serde_json::Value;
@@ -128,22 +128,28 @@ impl References {
             entry_open: false,
             alias_open: false,
             exception_open: false,
-            entry_columns: mount("reference-entries-table", &[
-                ("label", "Label"),
-                ("kind", "Kind"),
-                ("code", "Code"),
-                ("aliases", "Aliases"),
-                ("state", "State"),
-            ])?,
-            alias_columns: mount("reference-aliases-table", &[
-                ("alias", "Alias"),
-                ("reference", "Reference"),
-                ("kind", "Kind"),
-            ])?,
-            exception_columns: mount("reference-exceptions-table", &[
-                ("date", "Date"),
-                ("label", "Label"),
-            ])?,
+            entry_columns: mount(
+                "reference-entries-table",
+                &[
+                    ("label", "Label"),
+                    ("kind", "Kind"),
+                    ("code", "Code"),
+                    ("aliases", "Aliases"),
+                    ("state", "State"),
+                ],
+            )?,
+            alias_columns: mount(
+                "reference-aliases-table",
+                &[
+                    ("alias", "Alias"),
+                    ("reference", "Reference"),
+                    ("kind", "Kind"),
+                ],
+            )?,
+            exception_columns: mount(
+                "reference-exceptions-table",
+                &[("date", "Date"), ("label", "Label")],
+            )?,
             rows_changed: true,
             flash: Flash::default(),
         })
