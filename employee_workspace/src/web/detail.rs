@@ -696,7 +696,7 @@ impl Detail {
             } else {
                 field = field.attr("maxlength", max);
             }
-            if key == "proposed_value" {
+            if key == "field" || key == "proposed_value" {
                 field = field.required();
             }
             body.push(&render(&field)?);

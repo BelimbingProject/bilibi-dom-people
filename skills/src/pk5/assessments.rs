@@ -724,6 +724,7 @@ impl Assessments {
                         .map(|p| (p.name.clone(), p.id.to_string()))
                         .collect(),
                 )
+                .required()
                 .value(employee)
                 .id(format!(
                     "assessment-employee-company-{}-{}",
@@ -741,6 +742,7 @@ impl Assessments {
                         .map(|s| (s.name.clone(), s.id.to_string()))
                         .collect(),
                 )
+                .required()
                 .value(skill)
                 .id(format!(
                     "assessment-skill-company-{}-{}",
@@ -800,6 +802,7 @@ impl Assessments {
                         .map(|p| (p.name.clone(), p.id.to_string()))
                         .collect(),
                 )
+                .required()
                 .value(get("employee_id"))
                 .id(format!(
                     "request-employee-company-{}",
@@ -813,6 +816,7 @@ impl Assessments {
                         .map(|s| (s.name.clone(), s.id.to_string()))
                         .collect(),
                 )
+                .required()
                 .value(get("skill_id"))
                 .id(format!(
                     "request-skill-company-{}",

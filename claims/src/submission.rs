@@ -395,6 +395,7 @@ impl Submission {
             Field::in_form("claim", "claim_type_id")
                 .label("Claim type")
                 .kind(InputKind::Select)
+                .required()
                 .options(choices(&types))
                 .value(
                     self.form
@@ -415,6 +416,7 @@ impl Submission {
             Field::in_form("claim", "currency")
                 .label("Currency")
                 .kind(InputKind::Select)
+                .required()
                 .options(choices(&currencies))
                 .value(self.form.get("currency").cloned().unwrap_or_else(|| {
                     currencies.first().map(|c| c.1.clone()).unwrap_or_default()

@@ -792,6 +792,7 @@ impl Setup {
                     "Claim category",
                     InputKind::Select,
                 )
+                .required()
                 .options(
                     self.categories
                         .iter()
@@ -805,6 +806,7 @@ impl Setup {
                         "Receipt requirement",
                         InputKind::Select,
                     )
+                    .required()
                     .options(
                         crate::RECEIPT_REQUIREMENTS
                             .iter()
@@ -856,6 +858,7 @@ impl Setup {
                         "Policy claim type",
                         InputKind::Select,
                     )
+                    .required()
                     .options(
                         self.types
                             .iter()
@@ -865,6 +868,7 @@ impl Setup {
                     f("policy[effective_from]", "Effective from", InputKind::Date).required(),
                     f("policy[effective_to]", "Effective to", InputKind::Date),
                     f("policy[currency]", "Policy currency", InputKind::Select)
+                        .required()
                         .options(self.currencies.iter().map(|c| Choice::new(c, c)).collect()),
                 ];
                 for (key, label) in [

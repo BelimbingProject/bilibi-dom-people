@@ -724,6 +724,7 @@ fn alias_fields(entries: &[Entry], form: &HashMap<String, String>) -> Vec<Field>
         Field::in_form("alias", "entry_id")
             .label("Reference")
             .kind(InputKind::Select)
+            .required()
             .options(choices(&pairs))
             .value(form.get("entry_id").cloned().unwrap_or_default()),
         Field::in_form("alias", "label")

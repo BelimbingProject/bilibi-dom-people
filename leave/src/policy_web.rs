@@ -886,6 +886,7 @@ impl Policies {
                         rules.year_start_month,
                     )
                     .kind(InputKind::Select)
+                    .required()
                     .options(choices(&months))],
                 "Save leave year",
                 false,
@@ -1028,6 +1029,7 @@ impl Policies {
                         "day",
                     )
                     .kind(InputKind::Select)
+                    .required()
                     .attr("aria-label", "Leave type unit")
                     .options(choices(&[("Days", "day"), ("Hours", "hour")])),
                     Field::in_form("type", "paid")
@@ -1070,6 +1072,7 @@ impl Policies {
                             &active[0].1,
                         )
                         .kind(InputKind::Select)
+                        .required()
                         .options(choices(&active)),
                         self.field(
                             "add_policy",

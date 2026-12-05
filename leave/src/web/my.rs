@@ -473,11 +473,13 @@ impl My {
         vec![
             field("leave_type_id", "Leave type")
                 .kind(InputKind::Select)
+                .required()
                 .options(choices(&options)),
             field("starts_on", "From").kind(InputKind::Date).required(),
             field("ends_on", "To").kind(InputKind::Date),
             field("day_part", "Duration")
                 .kind(InputKind::Select)
+                .required()
                 .options(choices(&parts)),
             field("hours", "Hours")
                 .attr("inputmode", "decimal")
