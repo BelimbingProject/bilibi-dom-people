@@ -1061,6 +1061,9 @@ pub(crate) async fn run(
             )
             .await?;
     }
+    grants
+        .set_direct(db, c.admin, super::MANAGER, ASSESSMENTS_MANAGE, None)
+        .await?;
     users
         .unlink(db, c.admin, super::VIEWER)
         .await
