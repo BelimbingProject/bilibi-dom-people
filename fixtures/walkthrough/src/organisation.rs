@@ -1,8 +1,9 @@
 //! The Organisation block of the People walkthrough (port plan row PO1):
 //! positions, title versions and assignments in the fixture's Company 001,
 //! run after the Workforce block has employed the manager, Sam Staff and the
-//! contractor. The admin grants the manager the two Organisation
-//! capabilities directly (Bilimbi grants them to no system role), then the
+//! contractor. The admin denies the manager's inherited Organisation
+//! capabilities first to show the pre-grant refusal, then grants them
+//! directly (Bilimbi grants them to no system role), and the
 //! manager builds a small structure and the walkthrough shows every refusal
 //! beside the write: the viewer without the grant, a duplicate or blank
 //! code, a parent of another company, a cycle, an overlapping or repeated

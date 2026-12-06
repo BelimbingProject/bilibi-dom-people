@@ -147,7 +147,7 @@ turn one on.
 
 The repository's `fixtures/walkthrough` (see the root README) ends with the
 Skills block: the admin grants the manager the two catalog keys directly and
-keeps publish and policy; the manager builds the category `technical`, the
+denies publish and policy for the proof; the manager builds the category `technical`, the
 skills `welding` and `forklift`, the scale `proficiency` (two versions) and
 the profile `operator`, meeting every refusal on the way (a bad code, a
 duplicate code, a level gap, duplicate level names, a level the scale lacks,
