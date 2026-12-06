@@ -60,10 +60,13 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
         )
         .await
         .map_err(|_| Error::Invalid)?;
+    let binder = authentication
+        .authenticate(&**client, TENANT, 6, "walkthrough".into())
+        .await?;
     crate::give_staff_desk(
         db,
         &users,
-        &admin,
+        &binder,
         ADMIN,
         person.id,
         OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,

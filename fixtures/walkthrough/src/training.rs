@@ -8,7 +8,7 @@
 //! `Asia/Kuala_Lumpur`) with its bounds and its window refusals, shows how
 //! `day_start` resolves a midnight gap and a midnight overlap, and ends with
 //! PostgreSQL refusing what the facade never attempts.
-use crate::{describe, refused, COMPANY, MANAGER, OTHER_TENANT_COMPANY};
+use crate::{describe, refused, COMPANY, MANAGER, MANAGER_PERSON, OTHER_TENANT_COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
 use bilibi_database::{Error, MutationBoundary, Result};
@@ -119,6 +119,7 @@ pub(crate) async fn run(
     // Other slices may archive the shared second company. Own this cross-company
     // fixture so the catalog proof stays independent of their final state.
     let companies = services.get::<CompanyService>(bilibi_company::SERVICE)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let other_company = match companies
         .create_company(
             db,
@@ -137,6 +138,9 @@ pub(crate) async fn run(
             return Err(Error::Internal);
         }
     };
+    users
+        .set_desk(db, admin, other_company, MANAGER_PERSON, true)
+        .await?;
 
     // Courses, and the refusals a form shows.
     let safety = show(

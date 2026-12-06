@@ -93,9 +93,19 @@ async fn main() -> Result<()> {
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let admin = auth.authenticate(&**client, 1, 4, "pk5".into()).await?;
     let manager = auth.authenticate(&**client, 1, 1, "pk5".into()).await?;
-    let viewer = auth.authenticate(&**client, 1, 2, "pk5".into()).await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let viewer = bilibi_people_walkthrough::seat_account(
+        db,
+        &services,
+        &client,
+        &admin,
+        2,
+        "PK5 restricted viewer",
+        1,
+        "pk5",
+    )
+    .await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let skills = services.get::<Skills>(bilibi_people_skills::SERVICE)?;
     let employee: i64 = client.query_one("SELECT id FROM people_workforce_employments WHERE tenant_id=1 AND company_id=1 AND employee_number='E-002'", &[]).await?.get(0);
@@ -169,17 +179,6 @@ async fn main() -> Result<()> {
             )
             .await?;
     }
-    grants
-        .set_direct(
-            db,
-            &admin,
-            2,
-            bilibi_company::TENANT_WIDE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
     grants
         .set_direct(
             db,

@@ -183,8 +183,19 @@ pub(crate) async fn run(
     let today = utc_today();
 
     println!("\n== Organisation (PO1)");
-    // Bilimbi grants the Organisation keys to no system role: the admin
-    // grants them to the manager directly.
+    // Manager holds Tenant Owner from Workforce setup; deny the Organisation
+    // keys first so this step shows the pre-grant refusal before restoring them.
+    for key in [VIEW, MANAGE] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager_user,
+                key,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+    }
     show(
         "viewer creates the position CEO before any grant",
         organisation

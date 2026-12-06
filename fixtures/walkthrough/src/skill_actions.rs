@@ -19,7 +19,6 @@ use tokio_postgres::Client;
 pub(crate) struct Context<'a> {
     pub admin: &'a Scope,
     pub manager: &'a Scope,
-    pub viewer: &'a Scope,
     pub manager_employee: i64,
     pub staff_employee: i64,
 }
@@ -186,6 +185,17 @@ pub(crate) async fn run(
     )
     .await
     .map_err(|_| Error::Internal)?;
+    let viewer = crate::seat_account(
+        db,
+        services,
+        client,
+        c.admin,
+        super::VIEWER,
+        "PK3 out-of-reach viewer",
+        company,
+        "walkthrough",
+    )
+    .await?;
     let staff = auth
         .authenticate(client, super::TENANT, super::STAFF, "walkthrough".into())
         .await?;
@@ -228,7 +238,7 @@ pub(crate) async fn run(
             )
             .await,
     )?;
-    let types = saved(skills.list_action_types(db, c.viewer, company).await)?;
+    let types = saved(skills.list_action_types(db, &viewer, company).await)?;
     check(
         "action types read as company data",
         types.iter().any(|t| t.id == kind.id),
@@ -660,7 +670,7 @@ pub(crate) async fn run(
     refuses(
         "perform requires submit too",
         skills
-            .perform_reassessment(db, c.viewer, company, request.id, &base)
+            .perform_reassessment(db, &viewer, company, request.id, &base)
             .await,
         |e| matches!(e, SkillsError::Unauthorized),
     )?;
@@ -679,7 +689,7 @@ pub(crate) async fn run(
         skills
             .perform_reassessment(
                 db,
-                c.viewer,
+                &viewer,
                 company,
                 request.id,
                 &AssessmentInput {
@@ -844,7 +854,7 @@ pub(crate) async fn run(
         "unlinked viewer sees no out-of-reach actions",
         saved(
             skills
-                .list_actions(db, c.viewer, company, ActionGroup::Open)
+                .list_actions(db, &viewer, company, ActionGroup::Open)
                 .await,
         )?
         .is_empty(),
@@ -852,7 +862,7 @@ pub(crate) async fn run(
     refuses(
         "viewer cannot read out-of-reach events",
         skills
-            .action_events(db, c.viewer, company, manual_action.id)
+            .action_events(db, &viewer, company, manual_action.id)
             .await,
         |e| matches!(e, SkillsError::NotFound),
     )?;
@@ -940,13 +950,13 @@ pub(crate) async fn run(
     )?;
     saved(
         skills
-            .cancel_reassessment(db, c.viewer, company, request.id)
+            .cancel_reassessment(db, &viewer, company, request.id)
             .await,
     )?;
     refuses(
         "cancelled request cannot perform",
         skills
-            .perform_reassessment(db, c.viewer, company, request.id, &base)
+            .perform_reassessment(db, &viewer, company, request.id, &base)
             .await,
         |e| matches!(e, SkillsError::NotPending),
     )?;
@@ -1051,6 +1061,10 @@ pub(crate) async fn run(
             )
             .await?;
     }
+    users
+        .unlink(db, c.admin, super::VIEWER)
+        .await
+        .map_err(|_| Error::Internal)?;
     println!(
         "PK3 walkthrough complete: requests, actions, independent approval, automatic closure, reach, revocation, unlink and database guards proved."
     );
@@ -1071,7 +1085,6 @@ walkthrough_step!(
             crate::skill_actions::Context {
                 admin: &ctx.admin,
                 manager: &ctx.manager,
-                viewer: &ctx.viewer,
                 manager_employee: ctx.manager_employment.id,
                 staff_employee: ctx.staff_employment.id,
             },

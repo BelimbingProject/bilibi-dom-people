@@ -383,19 +383,19 @@ async fn employee_workspace_proof(
             )),
         )
         .await?;
-    // The fixture viewer has no affiliation (hence no own-company axis).
-    // Give explicit company reach while keeping every People write denied.
-    grants
-        .set_direct(
-            db,
-            admin,
-            VIEWER,
-            "admin.company.tenant-wide.manage",
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
+    // Give the viewer an explicit workplace desk at Company 001 while keeping
+    // every People write denied.
+    let viewer = &crate::seat_account(
+        db,
+        services,
+        client,
+        admin,
+        VIEWER,
+        "PE1 read-only viewer",
+        COMPANY,
+        "walkthrough",
+    )
+    .await?;
     prove(
         !success(workspace.employees(db, viewer, COMPANY).await)?.is_empty(),
         "reader can list employees after a view grant",

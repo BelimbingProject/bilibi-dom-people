@@ -15,7 +15,7 @@ use super::*;
 use bilibi_people_skills::{
     CategoryRevision, Direction, ItemInput, Level, NewCategory, NewProfile, NewScale, NewSkill,
     PolicyChanges, ProfileChanges, SkillRevision, Skills, SkillsError, Target, CATALOG_MANAGE,
-    CATALOG_VIEW, SERVICE as SKILLS_SERVICE,
+    CATALOG_VIEW, POLICY_MANAGE, PROFILES_PUBLISH, SERVICE as SKILLS_SERVICE,
 };
 use rust_decimal::Decimal;
 
@@ -96,6 +96,17 @@ async fn skills_catalog(
                 Some(bilibi_authz::grants::Direct::Allow(
                     bilibi_authz::Reach::All,
                 )),
+            )
+            .await?;
+    }
+    for key in [POLICY_MANAGE, PROFILES_PUBLISH] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                MANAGER,
+                key,
+                Some(bilibi_authz::grants::Direct::Deny),
             )
             .await?;
     }
@@ -1056,6 +1067,9 @@ async fn skills_catalog(
         ),
     ] {
         refused(client, step, sql, id).await;
+    }
+    for key in [POLICY_MANAGE, PROFILES_PUBLISH] {
+        grants.set_direct(db, admin, MANAGER, key, None).await?;
     }
     Ok(())
 }
