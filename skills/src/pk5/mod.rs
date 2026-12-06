@@ -15,15 +15,52 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+use bilibi_agent_api::page::{Call, PageContracts};
+
 pub(crate) const PAGES: &str = "people/skills.assessment-pages";
 struct Core {
     skills: Arc<Skills>,
     instances: Arc<bilibi_system::Instances>,
+    contracts: Arc<PageContracts>,
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> crate::Result<Value> {
+        self.contracts
+            .submit(
+                db,
+                &Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map_err(crate::agent::page_error)
+    }
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(skills: Arc<Skills>, instances: Arc<bilibi_system::Instances>) -> Self {
-        Self(Arc::new(Core { skills, instances }))
+    pub(crate) fn new(
+        skills: Arc<Skills>,
+        instances: Arc<bilibi_system::Instances>,
+        contracts: Arc<PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            skills,
+            instances,
+            contracts,
+        }))
     }
 }
 impl Page<Scope, Error> for Pages {

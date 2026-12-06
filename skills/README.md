@@ -163,7 +163,7 @@ or profile.
 
 ## Dependencies
 
-`base/authz`, `base/database`, `base/menu`, `base/module_registry`, `base/notifications`, `base/party_ids`, `base/queue`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `core/company`, `core/user`, `people/settings` and `people/workforce`. The Cargo manifest and descriptor declare the same edges. Queue delivers reminders as the operator; System supplies the installation banner in confirmations.
+`base/agent_api`, `base/authz`, `base/database`, `base/menu`, `base/module_registry`, `base/notifications`, `base/party_ids`, `base/ports`, `base/queue`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `core/company`, `core/user`, `people/settings` and `people/workforce`. The Cargo manifest and descriptor declare the same edges. Queue delivers reminders as the operator; System supplies the installation banner in confirmations.
 
 ## Assessments and standing (PK2)
 
@@ -358,6 +358,6 @@ The submission form requires an employee within reach, an active skill, an asses
 
 `/people/skills/my` requires `people.skills.self.view`. When a company is available, every refresh and table event calls `Skills::standing` to resolve the signed-in employee again. Missing or nonworking links show no scores. Changing an account link may also end its session or remove access to the company; a fresh unlinked scope therefore sees the account-link message or the no-company state. The page never accepts an employee ID from a form or URL.
 
-The page services mirror Bilimbi `Skills.Web.AssessmentsLive` and `Skills.Web.MySkillsLive` in `src/pk5/`. They call the existing Skills facade and declare the temporary page-write allowance used by the other People pages. They add no schema or production records.
+The page services mirror Bilimbi `Skills.Web.AssessmentsLive` and `Skills.Web.MySkillsLive` in `src/pk5/`. They read through the Skills facade and submit writes through shared `people.skills.*` operation contracts (`PageWrites` with `Pending::None`, matching PK4 and PK6). They add no schema or production records.
 
 For a disposable browser proof, run the default People walkthrough, then `cargo run -p bilibi-people-walkthrough --bin assessment-pages`. It creates independent review work and proves the page events, including a revoked grant between opening and confirming, long evidence, correction, and account unlinking while My skills stays mounted. Its `browser-records` command adds an approved action and a pending reassessment for My skills. Its `revoke-review`, `restore-review`, `unlink-staff` and `relink-staff` commands support the same two-session checks in Chrome.

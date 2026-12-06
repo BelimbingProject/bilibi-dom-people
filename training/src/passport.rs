@@ -110,6 +110,16 @@ pub struct Passport {
     pub page: TrainingPage<PassportRow>,
 }
 
+fn passport_subject_error(audience: PassportAudience, error: WorkforceError) -> TrainingError {
+    match error {
+        WorkforceError::NotLinked => match audience {
+            PassportAudience::SelfService => TrainingError::AttendanceEmployeeUnavailable,
+            PassportAudience::Team => TrainingError::OutsideDirectTeam,
+        },
+        other => other.into(),
+    }
+}
+
 impl Training {
     /// Own working employee, or current direct reports (never the manager themself).
     /// Native Workforce is current; retain freshness for the self-only stale read contract.
@@ -196,6 +206,75 @@ impl Training {
             page,
         })
     }
+    pub(crate) async fn preview_passport(
+        &self,
+        client: &dyn bilibi_agent_api::OperationClient,
+        scope: &Scope,
+        company: i64,
+        audience: PassportAudience,
+        employee: i64,
+    ) -> Result<()> {
+        if company <= 0 || employee <= 0 {
+            return Err(TrainingError::NotFound);
+        }
+        authorization::authorize_company_proof(client, scope, company, audience.capability())
+            .await?;
+        authorization::authorize_company_proof(client, scope, company, PASSPORT_GENERATE)
+            .await
+            .map_err(|error| match TrainingError::from(error) {
+                TrainingError::Unauthorized => TrainingError::DocumentForbidden,
+                other => other,
+            })?;
+        self.workforce
+            .prove_self_or_direct_report(
+                client,
+                scope,
+                company,
+                employee,
+                matches!(audience, PassportAudience::Team),
+            )
+            .await
+            .map_err(|error| passport_subject_error(audience, error))?;
+        Ok(())
+    }
+
+    pub(crate) async fn prove_passport_in(
+        &self,
+        tx: &bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        audience: PassportAudience,
+        employee: i64,
+    ) -> Result<()> {
+        writable(tx.sql(), scope, company).await?;
+        self.authorize(tx.sql(), scope, company, PASSPORT_GENERATE)
+            .await
+            .map_err(|error| match error {
+                TrainingError::Unauthorized => TrainingError::DocumentForbidden,
+                other => other,
+            })?;
+        self.authorize(tx.sql(), scope, company, audience.capability())
+            .await?;
+        self.workforce
+            .lock_self_employee(tx, scope, company, audience.capability())
+            .await
+            .map_err(|error| match error {
+                WorkforceError::NotLinked => TrainingError::Unauthorized,
+                other => other.into(),
+            })?;
+        self.workforce
+            .prove_self_or_direct_report(
+                tx.sql(),
+                scope,
+                company,
+                employee,
+                audience == PassportAudience::Team,
+            )
+            .await
+            .map_err(|error| passport_subject_error(audience, error))?;
+        Ok(())
+    }
+
     /// Complete snapshot, never a partial PDF. Artifacts reauthorizes Create before
     /// rendering, reservation and publication; the owner holds the employment proof.
     pub async fn generate_passport(

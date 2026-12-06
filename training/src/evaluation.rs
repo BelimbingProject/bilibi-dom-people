@@ -210,6 +210,26 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.training.put_evaluation_settings"),
+            )
+            .await?;
+        let saved = self
+            .put_evaluation_settings_in(&mut tx, scope, company, settings)
+            .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+    pub(crate) async fn put_evaluation_settings_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        settings: &EvaluationSettings,
+    ) -> Result<EvaluationSettings> {
         let days_valid = |d: Option<i32>| d.is_some_and(|d| (0..=3650).contains(&d));
         if !days_valid(settings.evaluation_days)
             || !days_valid(settings.reminder_days)
@@ -227,13 +247,6 @@ impl Training {
         {
             return Err(TrainingError::InvalidEvaluationSettings);
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("people.training.put_evaluation_settings"),
-            )
-            .await?;
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
@@ -243,7 +256,7 @@ impl Training {
             let suffix = key.rsplit('.').next().unwrap_or(key);
             self.settings
                 .put(
-                    &mut tx,
+                    tx,
                     scope,
                     Target::Company(OrganisationId::new(company)?),
                     key,
@@ -251,7 +264,6 @@ impl Training {
                 )
                 .await?;
         }
-        tx.commit().await?;
         Ok(settings.clone())
     }
     pub async fn evaluation_policies(
@@ -284,6 +296,26 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.training.publish_evaluation_policy"),
+            )
+            .await?;
+        let policy = self
+            .publish_evaluation_policy_in(&mut tx, scope, company, new)
+            .await?;
+        tx.commit().await?;
+        Ok(policy)
+    }
+    pub(crate) async fn publish_evaluation_policy_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewEvaluationPolicy,
+    ) -> Result<EvaluationPolicy> {
         let effective_from = date(&new.effective_from)?;
         let effective_to = date(&new.effective_to)?;
         if effective_to < effective_from {
@@ -295,13 +327,6 @@ impl Training {
         if !criteria_valid(&new.criteria) || !criteria_valid(&new.effectiveness_criteria) {
             return Err(TrainingError::InvalidCriteria);
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("people.training.publish_evaluation_policy"),
-            )
-            .await?;
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, EVALUATION_POLICY_MANAGE)
             .await?;
@@ -331,9 +356,7 @@ impl Training {
             return Err(TrainingError::EvaluationPolicyOverlap);
         }
         let version = policies.first().map_or(1, |p| p.version + 1);
-        let policy=store::insert(&mut tx,scope,company,Table::Policy,json!({"version":version,"effective_from":new.effective_from,"effective_to":new.effective_to,"criteria":{"items":new.criteria},"effectiveness_criteria":{"items":new.effectiveness_criteria},"evaluation_days":due,"checkpoints":{"days":checkpoints},"reminder_days":lead,"reason":new.reason.trim()})).await?;
-        tx.commit().await?;
-        Ok(policy)
+        store::insert(tx,scope,company,Table::Policy,json!({"version":version,"effective_from":new.effective_from,"effective_to":new.effective_to,"criteria":{"items":new.criteria},"effectiveness_criteria":{"items":new.effectiveness_criteria},"evaluation_days":due,"checkpoints":{"days":checkpoints},"reminder_days":lead,"reason":new.reason.trim()})).await
     }
     async fn evaluation_employees(
         &self,
@@ -377,6 +400,25 @@ impl Training {
                 scope.mutation_context("people.training.prepare_evaluation_reviews"),
             )
             .await?;
+        let (result, changed) = self
+            .prepare_evaluation_reviews_in(&mut tx, scope, company, session_id, now)
+            .await?;
+        // A no-op returns without committing an empty mutation.
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(result)
+    }
+    pub(crate) async fn prepare_evaluation_reviews_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        session_id: i64,
+        now: Timestamp,
+    ) -> Result<(PreparedEvaluationReviews, bool)> {
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
@@ -431,16 +473,12 @@ impl Training {
                     review
                 } else {
                     changed = true;
-                    store::insert(&mut tx,scope,company,Table::Review,json!({"policy_id":policy.id,"fact_id":fact_id,"kind":kind,"checkpoint_days":days,"due_on":shift_days(finished,offset)?.to_string()})).await?
+                    store::insert(tx,scope,company,Table::Review,json!({"policy_id":policy.id,"fact_id":fact_id,"kind":kind,"checkpoint_days":days,"due_on":shift_days(finished,offset)?.to_string()})).await?
                 };
                 result.reviews.push(review);
             }
         }
-        // A no-op returns without committing an empty mutation.
-        if changed {
-            tx.commit().await?;
-        }
-        Ok(result)
+        Ok((result, changed))
     }
     async fn evaluation_task_auth(
         &self,
@@ -512,14 +550,34 @@ impl Training {
                 scope.mutation_context("people.training.answer_evaluation"),
             )
             .await?;
+        let answer = self
+            .answer_evaluation_in(&mut tx, scope, company, review_id, values, reason, None)
+            .await?;
+        tx.commit().await?;
+        Ok(answer)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn answer_evaluation_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        review_id: i64,
+        values: &Value,
+        reason: &str,
+        expected_kind: Option<EvaluationKind>,
+    ) -> Result<EvaluationAnswer> {
         writable(tx.sql(), scope, company).await?;
         let review: EvaluationReview =
             store::fetch(tx.sql(), scope, company, Table::Review, review_id).await?;
+        if expected_kind.is_some_and(|kind| kind != review.kind) {
+            return Err(TrainingError::NotFound);
+        }
         self.evaluation_task_auth(tx.sql(), scope, company, review.kind)
             .await?;
         let me = self
             .workforce
-            .lock_self_employee(&tx, scope, company, task_caps(review.kind)[1])
+            .lock_self_employee(tx, scope, company, task_caps(review.kind)[1])
             .await
             .map_err(evaluation_employee_error)?
             .employee_id;
@@ -558,16 +616,14 @@ impl Training {
         if !reason_valid(reason) {
             return Err(TrainingError::EvaluationReasonRequired);
         }
-        let answer = store::insert(
-            &mut tx,
+        store::insert(
+            tx,
             scope,
             company,
             Table::Answer,
             json!({"review_id":review_id,"values":values,"reason":reason.trim()}),
         )
-        .await?;
-        tx.commit().await?;
-        Ok(answer)
+        .await
     }
     /// On-screen worklist, once per review; no mail or unattended delivery.
     pub async fn evaluation_reminders(
@@ -587,9 +643,30 @@ impl Training {
                 scope.mutation_context("people.training.evaluation_reminders"),
             )
             .await?;
+        let result = self
+            .evaluation_reminders_in(&mut tx, scope, company, Some(today))
+            .await?;
+        if result.created > 0 {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(result)
+    }
+    pub(crate) async fn evaluation_reminders_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        today: Option<Date>,
+    ) -> Result<EvaluationReminders> {
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
+        let today = match today {
+            Some(day) => day,
+            None => self.company_today(tx.sql(), scope, company).await?,
+        };
         let employees = self.evaluation_employees(tx.sql(), scope, company).await?;
         let mut result = EvaluationReminders::default();
         for task in store::tasks(
@@ -610,14 +687,11 @@ impl Training {
                 })
                 .filter(|id| employees.contains_key(id));
             if let Some(recipient) = recipient {
-                store::insert::<Value>(&mut tx,scope,company,Table::Reminder,json!({"review_id":task.review.id,"recipient_employee_id":recipient,"available_on":today.to_string()})).await?;
+                store::insert::<Value>(tx,scope,company,Table::Reminder,json!({"review_id":task.review.id,"recipient_employee_id":recipient,"available_on":today.to_string()})).await?;
                 result.created += 1;
             } else {
                 result.unknown += 1;
             }
-        }
-        if result.created > 0 {
-            tx.commit().await?;
         }
         Ok(result)
     }
@@ -675,9 +749,30 @@ impl Training {
                 scope.mutation_context("people.training.freeze_effectiveness_summaries"),
             )
             .await?;
+        let result = self
+            .freeze_effectiveness_summaries_in(&mut tx, scope, company, Some(today))
+            .await?;
+        if result.frozen > 0 {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(result)
+    }
+    pub(crate) async fn freeze_effectiveness_summaries_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        today: Option<Date>,
+    ) -> Result<FrozenEffectivenessSummaries> {
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, EVALUATION_REMINDERS_MANAGE)
             .await?;
+        let today = match today {
+            Some(day) => day,
+            None => self.company_today(tx.sql(), scope, company).await?,
+        };
         let settings = self
             .evaluation_settings_on(tx.sql(), scope, company)
             .await?;
@@ -738,12 +833,22 @@ impl Training {
             } else {
                 vec![]
             };
-            store::insert::<EffectivenessSummary>(&mut tx,scope,company,Table::Summary,json!({"period_start":start.to_string(),"period_end":end.to_string(),"minimum_cohort":minimum,"status":if disclosed {"current"} else {"suppressed"},"groups":{"items":groups}})).await?;
-        }
-        if frozen > 0 {
-            tx.commit().await?;
+            store::insert::<EffectivenessSummary>(tx,scope,company,Table::Summary,json!({"period_start":start.to_string(),"period_end":end.to_string(),"minimum_cohort":minimum,"status":if disclosed {"current"} else {"suppressed"},"groups":{"items":groups}})).await?;
         }
         Ok(FrozenEffectivenessSummaries { frozen })
+    }
+    async fn company_today(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Date> {
+        let zone = self.zone(client, scope, company).await?;
+        Ok(Timestamp::now()
+            .to_zoned(
+                jiff::tz::TimeZone::get(&zone).map_err(|_| TrainingError::InvalidTimeZoneOrTime)?,
+            )
+            .date())
     }
 }
 fn evaluation_employee_error(error: WorkforceError) -> TrainingError {

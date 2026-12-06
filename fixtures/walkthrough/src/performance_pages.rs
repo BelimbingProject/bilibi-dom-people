@@ -3,10 +3,38 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_performance::{self as pm, Performance};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Deref};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 type Mounted = Box<dyn LiveState<Scope, Error>>;
 fn require(ok: bool, message: &str) -> Result<()> {
@@ -47,14 +75,14 @@ async fn mount(
 async fn event(
     db: &mut bilibi_database::Db,
     state: &mut Mounted,
-    scope: &Scope,
+    actor: &Session,
     payload: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "walkthrough",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&payload),
         })
         .await
@@ -62,13 +90,13 @@ async fn event(
 async fn refresh(
     db: &mut bilibi_database::Db,
     state: &mut Mounted,
-    scope: &Scope,
+    actor: &Session,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "walkthrough",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Refresh,
         })
         .await
@@ -76,10 +104,10 @@ async fn refresh(
 async fn confirm(
     db: &mut bilibi_database::Db,
     state: &mut Mounted,
-    scope: &Scope,
+    actor: &Session,
 ) -> Result<LiveBody> {
     // Forged record/company values must never replace the server's selection.
-    event(db, state, scope, json!({"type":"confirm_publication","value":"99999999","company_id":"100","record[target]":"tampered"})).await
+    event(db, state, actor, json!({"type":"confirm_publication","value":"99999999","company_id":"100","record[target]":"tampered"})).await
 }
 fn form(event_name: &str, pairs: &[(&str, String)]) -> Value {
     let mut value = json!({"type":event_name});
@@ -93,17 +121,10 @@ pub async fn run(url: &str) -> Result<()> {
     super::performance::run_with_pages(url, true).await
 }
 pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) -> Result<()> {
-    let client = bilibi_walkthrough_fixture::checking().await?;
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let manager = auth
-        .authenticate(&**client, 1, 1, "walkthrough".into())
-        .await?;
-    let admin = auth
-        .authenticate(&**client, 1, 4, "walkthrough".into())
-        .await?;
-    let staff = auth
-        .authenticate(&**client, 1, 3, "walkthrough".into())
-        .await?;
+    let _client = bilibi_walkthrough_fixture::checking().await?;
+    let manager = sign_in(db, services, "manager@example.test").await?;
+    let admin = sign_in(db, services, "admin@example.test").await?;
+    let staff = sign_in(db, services, "staff@example.test").await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let performance = services.get::<Performance>(pm::SERVICE)?;
     let page = services.get::<PageService<Scope, Error>>("people/performance.pages")?;
@@ -715,9 +736,7 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
             )),
         )
         .await?;
-    let viewer = auth
-        .authenticate(&**client, 1, 2, "walkthrough".into())
-        .await?;
+    let viewer = sign_in(db, services, "viewer@example.test").await?;
     let mut readonly = mount(db, &page, &viewer, "reviews", &query).await?;
     let body = refresh(db, &mut readonly, &viewer).await?;
     require(

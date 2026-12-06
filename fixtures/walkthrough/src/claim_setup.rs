@@ -8,7 +8,35 @@ use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use jiff::civil::date;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 fn require(ok: bool, detail: &str) -> Result<()> {
     if ok {
@@ -28,13 +56,13 @@ fn saved<T>(value: std::result::Result<T, ClaimsError>) -> Result<T> {
 async fn event(
     db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     payload: Value,
 ) -> Result<LiveBody> {
     page.update(LiveRequest {
         db,
-        scope,
-        credential: "pc4-proof",
+        scope: &actor.scope,
+        credential: &actor.token,
         input: LiveInput::Event(&payload),
     })
     .await
@@ -59,9 +87,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let admin = auth
         .authenticate(&**client, 1, 4, "pc4-proof".into())
         .await?;
-    let manager = auth
-        .authenticate(&**client, 1, 1, "pc4-proof".into())
-        .await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
     let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
     if matches!(action, "revoke" | "restore") {
         grants
@@ -236,8 +262,8 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     let first = page
         .update(LiveRequest {
             db,
-            scope: &manager,
-            credential: "pc4-proof",
+            scope: &manager.scope,
+            credential: &manager.token,
             input: LiveInput::Refresh,
         })
         .await?;

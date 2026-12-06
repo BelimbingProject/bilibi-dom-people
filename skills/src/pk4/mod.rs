@@ -15,6 +15,8 @@ use bilibi_ui::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
+use bilibi_agent_api::page::{Call, PageContracts};
+
 pub(crate) const PAGES: &str = "people/skills.catalog-profile-pages";
 const FORBIDDEN: &str = "You cannot change this company's skills.";
 const MISSING: &str = "That record is not available to you.";
@@ -22,11 +24,47 @@ const PUBLISH_FORBIDDEN: &str = "You cannot publish or retire this company's pro
 struct Core {
     skills: Arc<Skills>,
     instances: Arc<bilibi_system::Instances>,
+    contracts: Arc<PageContracts>,
+}
+impl Core {
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        input: Value,
+    ) -> crate::Result<Value> {
+        self.contracts
+            .submit(
+                db,
+                &Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                input,
+            )
+            .await
+            .map(|envelope| envelope.get("result").cloned().unwrap_or(envelope))
+            .map_err(crate::agent::page_error)
+    }
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(skills: Arc<Skills>, instances: Arc<bilibi_system::Instances>) -> Self {
-        Self(Arc::new(Core { skills, instances }))
+    pub(crate) fn new(
+        skills: Arc<Skills>,
+        instances: Arc<bilibi_system::Instances>,
+        contracts: Arc<PageContracts>,
+    ) -> Self {
+        Self(Arc::new(Core {
+            skills,
+            instances,
+            contracts,
+        }))
     }
     fn state(&self, request: &PageRequest<'_, Scope>) -> Result<Box<dyn LiveState<Scope, Error>>> {
         match request.operation {

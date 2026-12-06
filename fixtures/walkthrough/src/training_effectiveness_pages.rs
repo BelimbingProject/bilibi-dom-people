@@ -1,15 +1,43 @@
 //! PT9 mounted-page proof and browser records, on a disposable walkthrough database.
-use crate::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
+use crate::{COMPANY, MANAGER, STAFF, VIEWER};
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_training::*;
 use bilibi_people_workforce::Workforce;
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 type Mounted = Box<dyn LiveState<Scope, Error>>;
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Scope {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    Ok(Session {
+        scope: users
+            .sessions
+            .check(&**db.get().await?, &login.token)
+            .await?,
+        token: login.token,
+    })
+}
 fn proof(ok: bool, message: &str) -> Result<()> {
     if !ok {
         eprintln!("PT9 FAILED: {message}");
@@ -47,14 +75,14 @@ async fn mount(
 async fn event(
     db: &mut bilibi_database::Db,
     state: &mut Mounted,
-    scope: &Scope,
+    actor: &Session,
     value: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "walkthrough",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&value),
         })
         .await
@@ -62,13 +90,13 @@ async fn event(
 async fn refresh(
     db: &mut bilibi_database::Db,
     state: &mut Mounted,
-    scope: &Scope,
+    actor: &Session,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "walkthrough",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Refresh,
         })
         .await
@@ -105,24 +133,15 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .set_enforced(false);
     }
     let client = bilibi_walkthrough_fixture::checking().await?;
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let admin = auth
-        .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
-        .await?;
-    let manager = auth
-        .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
-        .await?;
-    let viewer = auth
-        .authenticate(&**client, TENANT, VIEWER, "walkthrough".into())
-        .await?;
+    let mut admin = sign_in(db, &services, "admin@example.test").await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
     let training = services.get::<Training>(SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     if action == "setup" {
-        setup(db, &services, &admin, &manager).await?;
+        setup(db, &services, &mut admin, &manager).await?;
     }
-    let staff = auth
-        .authenticate(&**client, TENANT, STAFF, "walkthrough".into())
-        .await?;
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
+    let staff = sign_in(db, &services, "staff@example.test").await?;
     if action == "deny-answer" || action == "allow-answer" {
         grants
             .set_direct(
@@ -667,7 +686,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
 async fn setup(
     db: &mut bilibi_database::Db,
     services: &Services,
-    admin: &Scope,
+    admin: &mut Session,
     manager: &Scope,
 ) -> Result<()> {
     use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates};
@@ -694,6 +713,35 @@ async fn setup(
             )
             .await?;
     }
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
+    let company_org = OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?;
+    for (user, name) in [
+        (crate::ADMIN, "Training effectiveness proof administrator"),
+        (VIEWER, "Training effectiveness proof viewer"),
+    ] {
+        let seat_person = persons
+            .create(
+                db,
+                admin,
+                &PersonInput {
+                    name: name.into(),
+                    kind: PersonKind::Human,
+                    email: None,
+                    phone: None,
+                },
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+        crate::give_staff_desk(db, &users, admin, user, seat_person.id, company_org)
+            .await
+            .map_err(|_| Error::Internal)?;
+    }
+    *admin = sign_in(db, services, "admin@example.test").await?;
+    users
+        .set_desk(db, admin, 3, crate::MANAGER_PERSON, true)
+        .await
+        .map_err(|_| Error::Internal)?;
     services
         .get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?
         .create_entry(
@@ -743,7 +791,6 @@ async fn setup(
             },
         )
         .await?;
-    let users = services.get::<UserService>("core/user.accounts")?;
     users
         .link_person(db, admin, STAFF, person.id)
         .await

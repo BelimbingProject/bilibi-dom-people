@@ -54,14 +54,33 @@ impl Skills {
         reason: &str,
     ) -> Result<ReassessmentRequest> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company,
                 REASSESSMENTS_SUBMIT,
                 "request_reassessment",
             )
+            .await?;
+        let row = self
+            .request_reassessment_in(&mut tx, scope, company, employee, skill, reason)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    pub(crate) async fn request_reassessment_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        employee: i64,
+        skill: i64,
+        reason: &str,
+    ) -> Result<ReassessmentRequest> {
+        let w = self
+            .guard_in(tx, scope, company, REASSESSMENTS_SUBMIT)
             .await?;
         let reason = if reason.trim().is_empty() {
             return Err(SkillsError::ReasonRequired);
@@ -72,7 +91,7 @@ impl Skills {
             return Err(SkillsError::InvalidAssessment);
         }
         self.workforce
-            .lock_working_employee(&w.tx, scope, company, employee)
+            .lock_working_employee(&*w.tx, scope, company, employee)
             .await?;
         self.workforce
             .employee(w.sql(), scope, company, employee)
@@ -107,13 +126,11 @@ impl Skills {
             .map_err(|_| SkillsError::InvalidDate)?
             .to_string();
         let (tenant, actor) = (w.tenant, w.actor);
-        let row=w.tx.mutate(move |sql|Box::pin(async move {
+        Ok(w.tx.mutate(move |sql|Box::pin(async move {
             let r=sql.query_one(&format!("INSERT INTO people_skill_reassessment_requests (tenant_id,company_id,employee_id,skill_id,reason,requested_by_user_id,due_on,status) VALUES ($1,$2,$3,$4,$5,$6,$7::text::date,'pending') RETURNING {}",columns()), &[&tenant,&company,&employee,&skill,&reason,&actor,&due]).await?;
             let row=request(&r)?;
             Ok((row.clone(),vec![rows::created("people_skill_reassessment_request",row.id,&row)]))
-        })).await?;
-        w.tx.commit().await?;
-        Ok(row)
+        })).await?)
     }
 
     /// Oldest due requests, at most 200. Performers see every pending request;
@@ -182,21 +199,33 @@ impl Skills {
         } else {
             REASSESSMENTS_SUBMIT
         };
-        let mut w = self
-            .begin(client, scope, company, cap, "cancel_reassessment")
+        let mut tx = self
+            .begin_tx(client, scope, company, cap, "cancel_reassessment")
             .await?;
+        let row = self
+            .cancel_reassessment_in(&mut tx, scope, company, cap, id)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    pub(crate) async fn cancel_reassessment_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        cap: &'static str,
+        id: i64,
+    ) -> Result<ReassessmentRequest> {
+        let mut w = self.guard_in(tx, scope, company, cap).await?;
         let old = get(w.sql(), w.tenant, company, id, true).await?;
         if old.status != "pending" {
             return Err(SkillsError::NotPending);
         }
-        if old.requested_by_user_id != scope.user()
-            && !authorization::allowed(w.sql(), scope, company, REASSESSMENTS_EXECUTE).await
-        {
+        if cap != REASSESSMENTS_EXECUTE && old.requested_by_user_id != scope.user() {
             return Err(SkillsError::NotFound);
         }
-        let row = finish(&mut w, old, None).await?;
-        w.tx.commit().await?;
-        Ok(row)
+        finish(&mut w, old, None).await
     }
 
     /// Requires execute and assessment-submit, with company-wide execution
@@ -211,8 +240,8 @@ impl Skills {
         input: &AssessmentInput,
     ) -> Result<PerformedReassessment> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company,
@@ -220,13 +249,31 @@ impl Skills {
                 "perform_reassessment",
             )
             .await?;
+        let performed = self
+            .perform_reassessment_in(&mut tx, scope, company, id, input)
+            .await?;
+        tx.commit().await?;
+        Ok(performed)
+    }
+
+    pub(crate) async fn perform_reassessment_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        input: &AssessmentInput,
+    ) -> Result<PerformedReassessment> {
+        let mut w = self
+            .guard_in(tx, scope, company, REASSESSMENTS_EXECUTE)
+            .await?;
         authorization::authorize(w.sql(), scope, company, ASSESSMENTS_SUBMIT).await?;
         let peek = get(w.sql(), w.tenant, company, id, false).await?;
         if peek.status != "pending" {
             return Err(SkillsError::NotPending);
         }
         self.workforce
-            .lock_working_employee(&w.tx, scope, company, peek.employee_id)
+            .lock_working_employee(&*w.tx, scope, company, peek.employee_id)
             .await?;
         self.workforce
             .employee(w.sql(), scope, company, peek.employee_id)
@@ -256,7 +303,6 @@ impl Skills {
             None => assessments::insert(self, &mut w, scope, &input).await?,
         };
         let request = finish(&mut w, old, Some(assessment.id)).await?;
-        w.tx.commit().await?;
         Ok(PerformedReassessment {
             request,
             assessment,
@@ -265,7 +311,7 @@ impl Skills {
 }
 
 async fn finish(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     old: ReassessmentRequest,
     assessment: Option<i64>,
 ) -> Result<ReassessmentRequest> {

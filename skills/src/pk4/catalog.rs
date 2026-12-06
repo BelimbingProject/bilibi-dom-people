@@ -1,13 +1,11 @@
 //! Mirrors Bilimbi Skills.Web.CatalogLive: four catalog sections and scale levels.
 use super::*;
-use crate::{
-    Category, Level, NewCategory, NewProfile, NewScale, NewSkill, Profile, Scale, Skill,
-    CATALOG_MANAGE,
-};
+use crate::{Category, Profile, Scale, Skill, CATALOG_MANAGE};
 use bilibi_ui::{
     lists::RecordLink,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest},
 };
+use serde_json::json;
 
 enum Command {
     Publish(i64),
@@ -208,6 +206,7 @@ impl Catalog {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         p: &Value,
     ) -> Result<bool> {
         let event = text(p, "type");
@@ -278,7 +277,7 @@ impl Catalog {
             }
         }
         let c = self.company.id.unwrap_or_default();
-        let s = &self.core.skills;
+        let core = &self.core;
         match event {
             "create_category" => {
                 let f = "skill-category-form";
@@ -286,20 +285,10 @@ impl Catalog {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.create_category(
-                        db,
-                        scope,
-                        c,
-                        &NewCategory {
-                            code: text(p, "category[code]").into(),
-                            name: text(p, "category[name]").into(),
-                            description: bilibi_ui::params::blank_to_none(Some(text(
-                                p,
-                                "category[description]",
-                            ))),
-                        },
-                    )
-                    .await,
+                    core.submit(
+                        db, scope, credential, event, "people.skills.category.create",
+                        json!({"company_id":c,"code":text(p,"category[code]"),"name":text(p,"category[name]"),"description":bilibi_ui::params::blank_to_none(Some(text(p,"category[description]")))}),
+                    ).await,
                     "Category added.",
                     "Enter a unique lowercase code and a name.",
                 );
@@ -309,33 +298,25 @@ impl Catalog {
                 self.drafts.remember(f, p);
                 let months =
                     bilibi_ui::params::blank_to_none(Some(text(p, "skill[reassessment_months]")));
-                let new = NewSkill {
-                    category_id: id(p, "skill[category_id]").unwrap_or_default(),
-                    code: text(p, "skill[code]").into(),
-                    name: text(p, "skill[name]").into(),
-                    definition: text(p, "skill[definition]").into(),
-                    evidence_guide: bilibi_ui::params::blank_to_none(Some(text(
-                        p,
-                        "skill[evidence_guide]",
-                    ))),
-                    critical: text(p, "skill[critical]") == "true",
-                    reassessment_months: months.map(|v| v.parse().unwrap_or(-1)),
-                };
+                let res = core.submit(
+                    db, scope, credential, event, "people.skills.skill.create",
+                    json!({"company_id":c,"category_id":id(p,"skill[category_id]").unwrap_or_default(),"code":text(p,"skill[code]"),"name":text(p,"skill[name]"),"definition":text(p,"skill[definition]"),"evidence_guide":bilibi_ui::params::blank_to_none(Some(text(p,"skill[evidence_guide]"))),"critical":text(p,"skill[critical]")=="true","reassessment_months":months.map(|v|v.parse::<i32>().unwrap_or(-1))}),
+                ).await;
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.create_skill(db, scope, c, &new).await,
+                    res,
                     "Skill added.",
                     "Choose an active category and enter a unique code, a name and a definition.",
                 );
             }
             "set_category_active" => {
                 if let Some(category) = self.categories.iter().find(|r| Some(r.id) == id(p, "id")) {
+                    let res = core.submit(db, scope, credential, event, "people.skills.category.set_active", json!({"company_id":c,"category_id":category.id,"active":!category.active})).await;
                     self.drafts.result(
                         "",
                         &mut self.flash,
-                        s.set_category_active(db, scope, c, category.id, !category.active)
-                            .await,
+                        res,
                         "Category updated.",
                         "Deactivate the category's active skills first.",
                     );
@@ -343,8 +324,15 @@ impl Catalog {
             }
             "set_skill_active" => {
                 if let Some(skill) = self.skills.iter().find(|r| Some(r.id) == id(p, "id")) {
-                    let result = s
-                        .set_skill_active(db, scope, c, skill.id, !skill.active)
+                    let result = core
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            event,
+                            "people.skills.skill.set_active",
+                            json!({"company_id":c,"skill_id":skill.id,"active":!skill.active}),
+                        )
                         .await;
                     if matches!(result, Err(SkillsError::CategoryUnavailable)) {
                         self.flash.error("Reactivate the skill's category first.");
@@ -365,16 +353,7 @@ impl Catalog {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.create_scale(
-                        db,
-                        scope,
-                        c,
-                        &NewScale {
-                            code: text(p, "scale[code]").into(),
-                            name: text(p, "scale[name]").into(),
-                        },
-                    )
-                    .await,
+                    core.submit(db, scope, credential, event, "people.skills.scale.create", json!({"company_id":c,"code":text(p,"scale[code]"),"name":text(p,"scale[name]")})).await,
                     "Scale draft added.",
                     "Enter a new lowercase code and a name.",
                 );
@@ -383,16 +362,10 @@ impl Catalog {
                 let scale = id(p, "level[scale_id]").unwrap_or_default();
                 let f = format!("skill-level-form-{scale}");
                 self.drafts.remember(&f, p);
-                let level = Level {
-                    level: integer(p, "level[level]"),
-                    name: text(p, "level[name]").into(),
-                    anchor: text(p, "level[anchor]").into(),
-                    authority: text(p, "level[authority]").into(),
-                };
                 self.drafts.result(
                     &f,
                     &mut self.flash,
-                    s.put_scale_level(db, scope, c, scale, &level).await,
+                    core.submit(db, scope, credential, event, "people.skills.scale.level.put", json!({"company_id":c,"scale_id":scale,"level":integer(p,"level[level]"),"name":text(p,"level[name]"),"anchor":text(p,"level[anchor]"),"authority":text(p,"level[authority]")})).await,
                     "Level saved.",
                     "Enter a level from 0 to 20 with a name, observable anchor and authority.",
                 );
@@ -403,17 +376,7 @@ impl Catalog {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.create_profile(
-                        db,
-                        scope,
-                        c,
-                        &NewProfile {
-                            code: text(p, "profile[code]").into(),
-                            name: text(p, "profile[name]").into(),
-                            scale_id: id(p, "profile[scale_id]").unwrap_or_default(),
-                        },
-                    )
-                    .await,
+                    core.submit(db, scope, credential, event, "people.skills.profile.create", json!({"company_id":c,"code":text(p,"profile[code]"),"name":text(p,"profile[name]"),"scale_id":id(p,"profile[scale_id]").unwrap_or_default()})).await,
                     "Requirement profile draft added.",
                     "Enter a new lowercase code, a name and a published scale.",
                 );
@@ -424,7 +387,16 @@ impl Catalog {
                     .iter()
                     .find(|r| Some(r.id) == id(p, "id") && r.status == "published")
                 {
-                    let result = s.new_scale_version(db, scope, c, scale.id).await;
+                    let result = core
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            event,
+                            "people.skills.scale.new_version",
+                            json!({"company_id":c,"scale_id":scale.id}),
+                        )
+                        .await;
                     self.scale_result(result, "New scale draft added.");
                 }
             }
@@ -475,19 +447,55 @@ impl Catalog {
                 if let Some(pending) = self.pending.take().filter(|p| p.company == c) {
                     match pending.command {
                         Command::Publish(id) => {
-                            let r = s.publish_scale(db, scope, c, id).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "publish_scale",
+                                    "people.skills.scale.publish",
+                                    json!({"company_id":c,"scale_id":id}),
+                                )
+                                .await;
                             self.scale_result(r, "Scale published.");
                         }
                         Command::Retire(id) => {
-                            let r = s.retire_scale(db, scope, c, id).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "retire_scale",
+                                    "people.skills.scale.retire",
+                                    json!({"company_id":c,"scale_id":id}),
+                                )
+                                .await;
                             self.scale_result(r, "Scale retired.");
                         }
                         Command::Discard(id) => {
-                            let r = s.discard_scale(db, scope, c, id).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "discard_scale",
+                                    "people.skills.scale.discard",
+                                    json!({"company_id":c,"scale_id":id}),
+                                )
+                                .await;
                             self.scale_result(r, "Scale draft discarded.");
                         }
                         Command::DeleteLevel(id, level) => {
-                            let r = s.delete_scale_level(db, scope, c, id, level).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "delete_level",
+                                    "people.skills.scale.level.delete",
+                                    json!({"company_id":c,"scale_id":id,"level":level}),
+                                )
+                                .await;
                             self.scale_result(r, "Level removed.");
                         }
                     }
@@ -961,7 +969,10 @@ impl LiveState<Scope, Error> for Catalog {
                     self.company.id = company;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             };
             self.load(request.db, request.scope, changed).await?;
             Ok(LiveBody {

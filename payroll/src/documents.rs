@@ -203,6 +203,84 @@ impl From<artifacts::Error> for PayrollError {
     }
 }
 impl Payroll {
+    pub(crate) async fn preview_document(
+        &self,
+        client: &dyn bilibi_tenancy::ReadClient,
+        scope: &Scope,
+        company: i64,
+        run: i64,
+        kind: &str,
+        employee: Option<i64>,
+    ) -> Result<()> {
+        let company_id = OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?;
+        let owner = DocumentOwner {};
+        let reference = Reference {
+            subject: run.to_string(),
+            kind: kind.into(),
+        };
+        owner
+            .frozen(client, scope, company_id, &reference, employee)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn prepare_document(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        run: i64,
+        kind: &str,
+        employee: Option<i64>,
+    ) -> Result<String> {
+        let company_id = OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?;
+        let owner = DocumentOwner {};
+        let reference = Reference {
+            subject: run.to_string(),
+            kind: kind.into(),
+        };
+        {
+            let c = db.get().await.map_err(Error::from)?;
+            self.authorize(&**c, scope, company, MANAGE).await?;
+            // Refuse invalid selections before reserving or writing any bytes.
+            owner
+                .frozen(&**c, scope, company_id, &reference, employee)
+                .await?;
+        }
+        let metadata = self
+            .artifacts
+            .for_owner(scope, company_id, &owner)
+            .generate_pdf(db, reference, &json!({"employee_id": employee}))
+            .await?;
+        Ok(metadata.id)
+    }
+
+    pub(crate) async fn record_document_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: i64,
+        kind: &str,
+        employee: Option<i64>,
+        artifact_id: &str,
+    ) -> Result<Document> {
+        self.guard(tx, scope, company, MANAGE).await?;
+        self.authorize(tx.sql(), scope, company, VIEW).await?;
+        store::run_for_update(tx.sql(), scope, company, run).await?;
+        if tx.sql().query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome='approved'", &[&scope.tenant(), &company, &run]).await?.is_none() {
+            return Err(PayrollError::NotFound);
+        }
+        store::insert(
+            tx,
+            scope,
+            company,
+            Kind::Document,
+            json!({"run_id": run, "employee_id": employee, "artifact_id": artifact_id, "kind": kind}),
+        )
+        .await
+    }
+
     /// Artifacts reserves and publishes outside the business transaction. A
     /// failed provenance link leaves tracked bytes for expiry/recovery.
     pub async fn generate_document(
@@ -214,22 +292,8 @@ impl Payroll {
         kind: &str,
         employee: Option<i64>,
     ) -> Result<Document> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        self.authorize(&**c, scope, company, MANAGE).await?;
-        let company_id = OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?;
-        let owner = DocumentOwner {};
-        let reference = Reference {
-            subject: run.to_string(),
-            kind: kind.into(),
-        };
-        // Refuse invalid selections before reserving or writing any bytes.
-        owner
-            .frozen(&**c, scope, company_id, &reference, employee)
-            .await?;
-        let metadata = self
-            .artifacts
-            .for_owner(scope, company_id, &owner)
-            .generate_pdf(db, reference, &json!({"employee_id": employee}))
+        let artifact_id = self
+            .prepare_document(db, scope, company, run, kind, employee)
             .await?;
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -241,16 +305,9 @@ impl Payroll {
                 "people.payroll.generate_document",
             )
             .await?;
-        store::run_for_update(tx.sql(), scope, company, run).await?;
-        if tx.sql().query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome='approved'", &[&scope.tenant(), &company, &run]).await?.is_none() { return Err(PayrollError::NotFound); }
-        let document = store::insert(
-            &mut tx,
-            scope,
-            company,
-            Kind::Document,
-            json!({"run_id": run,"employee_id": employee,"artifact_id": metadata.id,"kind": kind}),
-        )
-        .await?;
+        let document = self
+            .record_document_in(&mut tx, scope, company, run, kind, employee, &artifact_id)
+            .await?;
         tx.commit().await?;
         Ok(document)
     }

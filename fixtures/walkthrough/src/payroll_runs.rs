@@ -13,11 +13,77 @@ use bilibi_people_payroll::{
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
 use bilibi_people_workforce::{NewEmployment, Workforce};
 use bilibi_settings::{Settings, Target};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use jiff::civil::date;
 use serde_json::{json, Value};
-use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc};
+use std::{collections::HashMap, ops::Deref, os::unix::fs::PermissionsExt, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
+async fn ensure_desk(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    authority: &Scope,
+    user: i64,
+    email: &str,
+    name: &str,
+    session: Session,
+) -> Result<Session> {
+    if session.actor().person().is_some() {
+        return Ok(session);
+    }
+    let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let person = persons
+        .create(
+            db,
+            authority,
+            &bilibi_person::PersonInput {
+                name: name.into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        authority,
+        user,
+        person.id,
+        bilibi_party_ids::OrganisationId::new(crate::COMPANY).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
+    sign_in(db, services, email).await
+}
 fn prove(label: &str, yes: bool) -> Result<()> {
     if !yes {
         eprintln!("FAILED: {label}");
@@ -35,14 +101,14 @@ fn must<T>(result: bilibi_people_payroll::Result<T>) -> Result<T> {
 async fn send(
     db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     event: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
             db,
-            scope,
-            credential: "PY5 proof",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&event),
         })
         .await?
@@ -51,7 +117,7 @@ async fn send(
 async fn mount(
     db: &mut bilibi_database::Db,
     pages: &PageService<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     run: i64,
 ) -> Result<Box<dyn LiveState<Scope, Error>>> {
     let query = HashMap::from([
@@ -63,7 +129,7 @@ async fn mount(
         .mount(PageRequest {
             db,
             operation: "runs",
-            scope: Some(scope),
+            scope: Some(&actor.scope),
             path: &HashMap::new(),
             query: &query,
             body: &[],
@@ -73,8 +139,8 @@ async fn mount(
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
         db,
-        scope,
-        credential: "PY5 proof",
+        scope: &actor.scope,
+        credential: &actor.token,
         input: LiveInput::Refresh,
     })
     .await?;
@@ -98,13 +164,32 @@ pub(super) async fn run(url: &str) -> Result<()> {
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
-    let c = db.get().await?;
-    let manager = auth.authenticate(&**c, 1, 1, "PY5 proof".into()).await?;
-    let viewer = auth.authenticate(&**c, 1, 2, "PY5 proof".into()).await?;
-    let admin = auth.authenticate(&**c, 1, 4, "PY5 proof".into()).await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
+    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let admin_scope = admin.scope.clone();
+    let admin = ensure_desk(
+        db,
+        &services,
+        &admin_scope,
+        crate::ADMIN,
+        "admin@example.test",
+        "Payroll proof administrator",
+        admin,
+    )
+    .await?;
+    let viewer = ensure_desk(
+        db,
+        &services,
+        &admin,
+        crate::VIEWER,
+        "viewer@example.test",
+        "Payroll proof viewer",
+        viewer,
+    )
+    .await?;
     for key in [
         VIEW,
         MANAGE,

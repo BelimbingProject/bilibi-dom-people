@@ -21,12 +21,15 @@ const PROVENANCE: Provenance = Provenance {
 inventory::submit! {Contribution::new(ROUTES,"people/training.effectiveness",PROVENANCE,&Route{ company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,method:Method::Get,path:"/people/training/effectiveness",service:PAGES,operation:"effectiveness",access:Access::Capability(EFFECTIVENESS_VIEW),framed:true})}
 inventory::submit! {Contribution::new(PAGE_WRITES,PAGES,PROVENANCE,&PageWrites{
     service: PAGES,
-    contracts: &[],
-    pending: Pending::Temporary {
-        events: &["save_settings", "confirm_policy", "confirm_maintenance", "confirm_answer"],
-        reason: "Evaluation policy, reviews, reminders and frozen periods still call the Training facade until their operation contracts are reviewed.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    contracts: &[
+        ("save_settings", "people.training.evaluation.settings.replace"),
+        ("confirm_policy", "people.training.evaluation.policy.publish"),
+        ("confirm_maintenance", "people.training.evaluation.reviews.prepare"),
+        ("confirm_maintenance", "people.training.evaluation.reminders.refresh"),
+        ("confirm_maintenance", "people.training.effectiveness.freeze"),
+        ("confirm_answer", "people.training.effectiveness.answer"),
+    ],
+    pending: Pending::None,
 })}
 bilibi_menu::contribute!(
     "people/training",
@@ -40,14 +43,17 @@ bilibi_menu::contribute!(
     .requires(Requirement::Capability(EFFECTIVENESS_VIEW))
     .order(90)
 );
-pub(crate) struct Pages(pub Arc<Training>);
+pub(crate) struct Pages(
+    pub Arc<Training>,
+    pub Arc<bilibi_agent_api::page::PageContracts>,
+);
 impl Page<Scope, Error> for Pages {
     fn title(&self, _: &str) -> Option<&'static str> {
         Some("Effectiveness")
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let mut state = Effectiveness::new(self.0.clone(), req.query)?;
+            let mut state = Effectiveness::new(self.0.clone(), self.1.clone(), req.query)?;
             state
                 .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
@@ -60,10 +66,11 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            Ok(Some(
-                Box::new(Effectiveness::new(self.0.clone(), req.query)?)
-                    as Box<dyn LiveState<Scope, Error>>,
-            ))
+            Ok(Some(Box::new(Effectiveness::new(
+                self.0.clone(),
+                self.1.clone(),
+                req.query,
+            )?) as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
@@ -75,6 +82,7 @@ enum PendingAction {
 }
 struct Effectiveness {
     training: Arc<Training>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     list: ListState,
     company: Option<i64>,
     companies: Vec<bilibi_people_workforce::CompanySummary>,
@@ -97,9 +105,14 @@ struct Effectiveness {
     flash: Option<(StatusKind, String)>,
 }
 impl Effectiveness {
-    fn new(training: Arc<Training>, query: &HashMap<String, String>) -> DbResult<Self> {
+    fn new(
+        training: Arc<Training>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+        query: &HashMap<String, String>,
+    ) -> DbResult<Self> {
         Ok(Self {
             training,
+            contracts,
             list: ListState::parse(query, spec(&["company_id"], "")?)
                 .map_err(|_| Error::Invalid)?,
             company: None,
@@ -267,19 +280,35 @@ impl Effectiveness {
         self.reviews.load(db, &self.training, scope, company).await;
         Ok(())
     }
-    async fn today(&self, db: &Db, scope: &Scope, company: i64) -> crate::Result<Date> {
-        let client = db.get().await.map_err(Error::from)?;
-        let zone = self.training.zone(&**client, scope, company).await?;
-        Ok(Timestamp::now()
-            .to_zoned(
-                jiff::tz::TimeZone::get(&zone).map_err(|_| TrainingError::InvalidTimeZoneOrTime)?,
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        value: Value,
+    ) -> crate::Result<Value> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                value,
             )
-            .date())
+            .await
+            .map_err(crate::learning_agent::page_error)
     }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> DbResult<()> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -296,7 +325,15 @@ impl Effectiveness {
         if self.reviews.handles(event) {
             if let Some(message) = self
                 .reviews
-                .event(db, &self.training, scope, payload)
+                .event(
+                    db,
+                    &self.contracts,
+                    PAGES,
+                    &self.training,
+                    scope,
+                    credential,
+                    payload,
+                )
                 .await?
             {
                 self.flash = Some(message);
@@ -396,9 +433,35 @@ impl Effectiveness {
                     report_months: number("report_months"),
                     report_grace_days: number("report_grace_days"),
                 };
+                let mut body =
+                    serde_json::Map::from_iter([("company_id".into(), serde_json::json!(company))]);
+                if let Some(v) = settings.evaluation_days {
+                    body.insert("evaluation_days".into(), serde_json::json!(v));
+                }
+                if let Some(v) = &settings.checkpoints {
+                    body.insert("checkpoints".into(), serde_json::json!(v));
+                }
+                if let Some(v) = settings.reminder_days {
+                    body.insert("reminder_days".into(), serde_json::json!(v));
+                }
+                if let Some(v) = settings.minimum_cohort {
+                    body.insert("minimum_cohort".into(), serde_json::json!(v));
+                }
+                if let Some(v) = settings.report_months {
+                    body.insert("report_months".into(), serde_json::json!(v));
+                }
+                if let Some(v) = settings.report_grace_days {
+                    body.insert("report_grace_days".into(), serde_json::json!(v));
+                }
                 let result = self
-                    .training
-                    .put_evaluation_settings(db, scope, company, &settings)
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "save_settings",
+                        "people.training.evaluation.settings.replace",
+                        Value::Object(body),
+                    )
                     .await;
                 if self.finish(result, "Evaluation settings saved.") {
                     self.settings_draft.clear();
@@ -431,8 +494,21 @@ impl Effectiveness {
             "confirm_policy" => {
                 if let Some(PendingAction::Policy(policy)) = self.pending.take() {
                     let result = self
-                        .training
-                        .publish_evaluation_policy(db, scope, company, &policy)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "confirm_policy",
+                            "people.training.evaluation.policy.publish",
+                            serde_json::json!({
+                                "company_id": company,
+                                "effective_from": policy.effective_from,
+                                "effective_to": policy.effective_to,
+                                "criteria": policy.criteria,
+                                "effectiveness_criteria": policy.effectiveness_criteria,
+                                "reason": policy.reason,
+                            }),
+                        )
                         .await;
                     if !self.finish(result, "Policy version published.") {
                         self.policy_open = true;
@@ -459,44 +535,57 @@ impl Effectiveness {
                 match pending {
                     PendingAction::Prepare(session) => {
                         let result = self
-                            .training
-                            .prepare_evaluation_reviews(
+                            .submit(
                                 db,
                                 scope,
-                                company,
-                                session,
-                                Timestamp::now(),
+                                credential,
+                                "confirm_maintenance",
+                                "people.training.evaluation.reviews.prepare",
+                                serde_json::json!({
+                                    "company_id": company,
+                                    "session_id": session,
+                                }),
                             )
                             .await;
                         let message = match &result {
-                            Ok(r) if r.unknown > 0 => format!(
-                                "Session reviews prepared. {} attendee(s) are no longer current employees and were skipped.",
-                                r.unknown
-                            ),
-                            _ => "Session reviews prepared.".into(),
+                            Ok(envelope) => {
+                                let unknown = envelope["result"]["unknown"].as_u64().unwrap_or(0);
+                                if unknown > 0 {
+                                    format!(
+                                        "Session reviews prepared. {unknown} attendee(s) are no longer current employees and were skipped."
+                                    )
+                                } else {
+                                    "Session reviews prepared.".into()
+                                }
+                            }
+                            Err(_) => "Session reviews prepared.".into(),
                         };
                         self.finish(result, &message);
                     }
                     PendingAction::Reminders => {
-                        let result = match self.today(db, scope, company).await {
-                            Ok(today) => {
-                                self.training
-                                    .evaluation_reminders(db, scope, company, today)
-                                    .await
-                            }
-                            Err(e) => Err(e),
-                        };
+                        let result = self
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_maintenance",
+                                "people.training.evaluation.reminders.refresh",
+                                serde_json::json!({ "company_id": company }),
+                            )
+                            .await;
                         self.finish(result, "Due reminder worklist refreshed.");
                     }
                     PendingAction::Freeze => {
-                        let result = match self.today(db, scope, company).await {
-                            Ok(today) => {
-                                self.training
-                                    .freeze_effectiveness_summaries(db, scope, company, today)
-                                    .await
-                            }
-                            Err(e) => Err(e),
-                        };
+                        let result = self
+                            .submit(
+                                db,
+                                scope,
+                                credential,
+                                "confirm_maintenance",
+                                "people.training.effectiveness.freeze",
+                                serde_json::json!({ "company_id": company }),
+                            )
+                            .await;
                         self.finish(result, "Closed reporting periods frozen.");
                     }
                     PendingAction::Policy(policy) => {
@@ -941,7 +1030,10 @@ impl LiveState<Scope, Error> for Effectiveness {
                     self.reviews = Reviews::new(EvaluationKind::Effectiveness, query)?;
                     self.reset();
                 }
-                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(req.db, req.scope, req.credential, payload)
+                        .await?
+                }
             }
             self.load(req.db, req.scope).await?;
             let mut query = self.list.to_params();

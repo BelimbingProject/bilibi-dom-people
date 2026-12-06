@@ -142,7 +142,11 @@ impl Attendance {
                 &mut tx, scope, company_id, event_type, key, latitude, longitude,
             )
             .await?;
-        tx.commit().await?;
+        if saved.changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(saved.event)
     }
     pub(crate) async fn self_clock_in(
@@ -190,7 +194,7 @@ impl Attendance {
             rules.location_required,
         )
         .await?;
-        clock::write(
+        clock::write_with(
             tx,
             scope,
             company_id,
@@ -198,6 +202,7 @@ impl Attendance {
             event,
             location,
             rules.max_shift_hours,
+            clock::Replay::KeepStoredInstant,
         )
         .await
     }

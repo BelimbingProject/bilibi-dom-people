@@ -9,20 +9,47 @@ use bilibi_people_training::{
 use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::{collections::HashMap, ops::Deref, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 async fn send(
     db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     event: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "walkthrough",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&event),
         })
         .await
@@ -39,8 +66,9 @@ pub(crate) async fn run(
     db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
-    manager: &Scope,
+    _manager: &Scope,
 ) -> Result<()> {
+    let manager = &sign_in(db, services, "manager@example.test").await?;
     let training = services.get::<Training>(bilibi_people_training::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("people/training.catalog_pages")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -297,8 +325,8 @@ pub(crate) async fn run(
     let calendar = sessions
         .update(LiveRequest {
             db,
-            scope: manager,
-            credential: "walkthrough",
+            scope: &manager.scope,
+            credential: &manager.token,
             input: LiveInput::Refresh,
         })
         .await?;

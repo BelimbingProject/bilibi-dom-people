@@ -121,7 +121,7 @@ pub(crate) async fn get(
     let r=client.query_opt(&format!("SELECT {} FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND id=$3",action_columns()), &[&tenant,&company,&id]).await.map_err(Error::from)?.ok_or(SkillsError::NotFound)?;
     Ok(action(&r)?)
 }
-pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Action> {
+pub(crate) async fn lock(w: &Write<'_, '_>, id: i64) -> Result<Action> {
     let r=w.sql().query_opt(&format!("SELECT {} FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",action_columns()), &[&w.tenant,&w.company_id,&id]).await.map_err(Error::from)?.ok_or(SkillsError::NotFound)?;
     Ok(action(&r)?)
 }
@@ -141,7 +141,7 @@ impl<'a> Event<'a> {
     }
 }
 
-pub(crate) async fn insert(w: &mut Write<'_>, new: Action, key: String) -> Result<Action> {
+pub(crate) async fn insert(w: &mut Write<'_, '_>, new: Action, key: String) -> Result<Action> {
     let (tenant, company, actor) = (w.tenant, w.company_id, w.actor);
     Ok(w.tx.mutate(move |sql| Box::pin(async move {
         let start_on=new.start_on.map(|d|d.to_string());
@@ -159,7 +159,7 @@ pub(crate) async fn insert(w: &mut Write<'_>, new: Action, key: String) -> Resul
 }
 
 pub(crate) async fn save(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     old: Action,
     new: Action,
     event: Event<'_>,
@@ -182,7 +182,7 @@ pub(crate) async fn save(
 // One fact per call, including comments on a terminal action. A comment never
 // rewrites the immutable action, but is itself a captured mutation.
 pub(crate) async fn comment(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     row: &Action,
     comment: String,
     evidence: Option<String>,

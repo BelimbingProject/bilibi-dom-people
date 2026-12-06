@@ -2,11 +2,11 @@
 use super::*;
 use crate::{
     AssessableEmployee, AssessmentFilters, AssessmentInput, AssessmentQueue, AssessmentView,
-    Coverage, ReassessmentView, ReviewDecision, ScoreView, Skill, ASSESSMENTS_APPROVE,
-    ASSESSMENTS_REVIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW, REASSESSMENTS_EXECUTE,
-    REASSESSMENTS_SUBMIT,
+    Coverage, ReassessmentView, ScoreView, Skill, ASSESSMENTS_APPROVE, ASSESSMENTS_REVIEW,
+    ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
 };
 use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest};
+use serde_json::json;
 
 struct Pending {
     company: i64,
@@ -317,6 +317,7 @@ impl Assessments {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         p: &Value,
     ) -> Result<()> {
         let event = text(p, "type");
@@ -359,7 +360,7 @@ impl Assessments {
                 self.draft.clear();
                 self.request_key = key();
             }
-            "confirm" => self.commit(db, scope).await,
+            "confirm" => self.commit(db, scope, credential).await,
             "start_correction" => {
                 if self.allowed(db, scope, ASSESSMENTS_SUBMIT).await {
                     self.correcting = self
@@ -384,8 +385,14 @@ impl Assessments {
                     let result = match (self.company.id, input) {
                         (Some(c), Ok(input)) => {
                             self.core
-                                .skills
-                                .submit_assessment(db, scope, c, &input)
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    event,
+                                    "people.skills.assessment.submit",
+                                    assessment_json(c, &input),
+                                )
                                 .await
                         }
                         (_, Err(e)) => Err(e),
@@ -470,14 +477,9 @@ impl Assessments {
                     let skill = params::positive_id(Some(get("skill_id"))).unwrap_or_default();
                     let result = self
                         .core
-                        .skills
-                        .request_reassessment(
-                            db,
-                            scope,
-                            self.company.id.unwrap_or_default(),
-                            employee,
-                            skill,
-                            get("reason"),
+                        .submit(
+                            db, scope, credential, event, "people.skills.reassessment.request",
+                            json!({"company_id": self.company.id.unwrap_or_default(), "employee_id": employee, "skill_id": skill, "reason": get("reason")}),
                         )
                         .await;
                     if self.flash.result(result, "Reassessment requested.") {
@@ -504,8 +506,10 @@ impl Assessments {
                     let result = match (self.performing, self.company.id, input) {
                         (Some(r), Some(c), Ok(input)) => {
                             self.core
-                                .skills
-                                .perform_reassessment(db, scope, c, r, &input)
+                                .submit(
+                                    db, scope, credential, event, "people.skills.reassessment.perform",
+                                    json!({"company_id": c, "request_id": r, "assessed_level": input.assessed_level, "evidence": input.evidence, "assessed_on": input.assessed_on.map(|d| d.to_string()), "valid_until": input.valid_until.map(|d| d.to_string()), "method": input.method, "notes": input.notes}),
+                                )
                                 .await
                         }
                         (_, _, Err(e)) => Err(e),
@@ -549,7 +553,7 @@ impl Assessments {
         }
         Ok(())
     }
-    async fn commit(&mut self, db: &mut bilibi_database::Db, scope: &Scope) {
+    async fn commit(&mut self, db: &mut bilibi_database::Db, scope: &Scope, credential: &str) {
         let Some(p) = self.pending.take() else {
             return;
         };
@@ -576,39 +580,38 @@ impl Assessments {
             return;
         }
         let success = p.command.success();
-        let result = match p.command {
-            Command::Verify(id) => self
-                .core
-                .skills
-                .review_assessment(db, scope, p.company, id, ReviewDecision::Verify, None)
-                .await
-                .map(|_| ()),
-            Command::Return(id, note) => self
-                .core
-                .skills
-                .review_assessment(
-                    db,
-                    scope,
-                    p.company,
-                    id,
-                    ReviewDecision::Return,
-                    Some(&note),
-                )
-                .await
-                .map(|_| ()),
-            Command::Finalize(id) => self
-                .core
-                .skills
-                .finalize_assessment(db, scope, p.company, id)
-                .await
-                .map(|_| ()),
-            Command::Cancel(id) => self
-                .core
-                .skills
-                .cancel_reassessment(db, scope, p.company, id)
-                .await
-                .map(|_| ()),
+        let (page_event, contract, body) = match p.command {
+            Command::Verify(id) => (
+                "verify_assessment",
+                "people.skills.assessment.verify",
+                json!({"company_id": p.company, "assessment_id": id}),
+            ),
+            Command::Return(id, note) => (
+                "return_assessment",
+                "people.skills.assessment.return",
+                json!({"company_id": p.company, "assessment_id": id, "note": note}),
+            ),
+            Command::Finalize(id) => (
+                "finalize_assessment",
+                "people.skills.assessment.finalize",
+                json!({"company_id": p.company, "assessment_id": id}),
+            ),
+            Command::Cancel(id) => {
+                let (ev, op) = if cap == REASSESSMENTS_EXECUTE {
+                    (
+                        "cancel_reassessment_managed",
+                        "people.skills.reassessment.cancel_managed",
+                    )
+                } else {
+                    ("cancel_reassessment", "people.skills.reassessment.cancel")
+                };
+                (ev, op, json!({"company_id": p.company, "request_id": id}))
+            }
         };
+        let result = self
+            .core
+            .submit(db, scope, credential, page_event, contract, body)
+            .await;
         self.flash.result(result, success);
     }
     fn query(&self) -> HashMap<String, String> {
@@ -1202,7 +1205,10 @@ impl LiveState<Scope, Error> for Assessments {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
                 LiveInput::Params(q) => {
                     let company = params::positive_id(q.get("company_id").map(String::as_str));
                     if self.company.id != company {
@@ -1242,6 +1248,22 @@ fn form_values(payload: &Value, namespace: &str) -> HashMap<String, String> {
         })
         .take(32)
         .collect()
+}
+
+fn assessment_json(company: i64, a: &AssessmentInput) -> Value {
+    json!({
+        "company_id": company,
+        "employee_id": a.employee_id,
+        "skill_id": a.skill_id,
+        "assessed_level": a.assessed_level,
+        "evidence": a.evidence,
+        "assessed_on": a.assessed_on.map(|d| d.to_string()),
+        "valid_until": a.valid_until.map(|d| d.to_string()),
+        "method": a.method,
+        "notes": a.notes,
+        "request_key": a.request_key,
+        "supersedes_assessment_id": a.supersedes_assessment_id,
+    })
 }
 
 #[derive(askama::Template)]

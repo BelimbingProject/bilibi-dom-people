@@ -7,10 +7,38 @@ use bilibi_people_workforce::{
     EmploymentChange, NewEmployment, Workforce, DIRECTORY_PORT, EMPLOYMENT_VIEW, SETTINGS_MANAGE,
 };
 use bilibi_ports::{PortError, Ports};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 fn prove(ok: bool, label: &str) -> Result<()> {
     if !ok {
@@ -29,14 +57,14 @@ fn saved<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<T
 async fn event(
     db: &mut bilibi_database::Db,
     state: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     payload: Value,
 ) -> Result<LiveBody> {
     state
         .update(LiveRequest {
             db,
-            scope,
-            credential: "PW2 fixture",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&payload),
         })
         .await
@@ -64,17 +92,10 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
-    let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let c = bilibi_walkthrough_fixture::checking().await?;
-    let admin = authentication
-        .authenticate(&**c, 1, 4, "PW2 fixture".into())
-        .await?;
-    let manager = authentication
-        .authenticate(&**c, 1, 1, "PW2 fixture".into())
-        .await?;
-    let viewer = authentication
-        .authenticate(&**c, 1, 2, "PW2 fixture".into())
-        .await?;
+    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     match action {
         "revoke" | "restore" => {

@@ -2,12 +2,12 @@
 //! The brief also exposes the pending reassessments and delivery ledger here.
 use super::*;
 use crate::{
-    AssessmentInput, DueReminder, NewActionType, PolicyChanges, ReassessmentView, Reminder,
-    ASSESSMENTS_SUBMIT, CATALOG_MANAGE, POLICY_MANAGE, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
-    REMINDERS_SEND,
+    AssessmentInput, DueReminder, PolicyChanges, ReassessmentView, Reminder, ASSESSMENTS_SUBMIT,
+    CATALOG_MANAGE, POLICY_MANAGE, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT, REMINDERS_SEND,
 };
 use askama::Template;
 use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest};
+use serde_json::json;
 
 struct Pending {
     company: i64,
@@ -260,6 +260,7 @@ impl PolicyPage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         match text(payload, "type") {
@@ -298,13 +299,15 @@ impl PolicyPage {
                             .collect(),
                     );
                 }
-                let values = self.policy_changes();
-                let result = match values {
-                    Ok(c) => {
-                        self.core
-                            .skills
-                            .put_policy(db, scope, self.company.id.unwrap_or_default(), &c)
-                            .await
+                let c = self.company.id.unwrap_or_default();
+                let result = match self.policy_changes() {
+                    Ok(v) => {
+                        self.core.submit(db, scope, credential, "save_policy", "people.skills.policy.update", json!({
+                            "company_id": c, "reassessment_due_days": v.reassessment_due_days,
+                            "default_reassessment_months": v.default_reassessment_months, "reminder_window_days": v.reminder_window_days,
+                            "backup_minimum": v.backup_minimum, "multiplier_critical": v.multiplier_critical,
+                            "multiplier_essential": v.multiplier_essential, "multiplier_development": v.multiplier_development,
+                        })).await
                     }
                     Err(e) => Err(e),
                 };
@@ -331,16 +334,23 @@ impl PolicyPage {
                         text(payload, "type[requires_provider]").into(),
                     ),
                 ]);
-                let input = NewActionType {
-                    code: self.type_draft["code"].clone(),
-                    name: self.type_draft["name"].clone(),
-                    requires_provider: self.type_draft["requires_provider"] == "true",
-                };
+                let body = json!({
+                    "company_id": self.company.id.unwrap_or_default(),
+                    "code": self.type_draft["code"],
+                    "name": self.type_draft["name"],
+                    "requires_provider": self.type_draft["requires_provider"] == "true",
+                });
                 if policy_result(
                     &mut self.flash,
                     self.core
-                        .skills
-                        .create_action_type(db, scope, self.company.id.unwrap_or_default(), &input)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "create_action_type",
+                            "people.skills.action_type.create",
+                            body,
+                        )
                         .await,
                     "Action type added.",
                 ) {
@@ -367,16 +377,10 @@ impl PolicyPage {
                 };
                 policy_result(
                     &mut self.flash,
-                    self.core
-                        .skills
-                        .set_action_type_active(
-                            db,
-                            scope,
-                            self.company.id.unwrap_or_default(),
-                            t.id,
-                            active,
-                        )
-                        .await,
+                    self.core.submit(
+                        db, scope, credential, "toggle_action_type", "people.skills.action_type.set_active",
+                        json!({"company_id": self.company.id.unwrap_or_default(), "action_type_id": t.id, "active": active}),
+                    ).await,
                     "Action type updated.",
                 );
                 return Ok(true);
@@ -462,22 +466,51 @@ impl PolicyPage {
                     }
                     match p.command {
                         Command::Cancel(id) => {
+                            let (ev, op) = if self
+                                .company
+                                .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
+                                .await
+                            {
+                                (
+                                    "cancel_reassessment_managed",
+                                    "people.skills.reassessment.cancel_managed",
+                                )
+                            } else {
+                                ("cancel_reassessment", "people.skills.reassessment.cancel")
+                            };
                             policy_result(
                                 &mut self.flash,
                                 self.core
-                                    .skills
-                                    .cancel_reassessment(db, scope, p.company, id)
+                                    .submit(
+                                        db,
+                                        scope,
+                                        credential,
+                                        ev,
+                                        op,
+                                        json!({"company_id": p.company, "request_id": id}),
+                                    )
                                     .await,
                                 "Reassessment request cancelled.",
                             );
                         }
                         Command::Perform(id, input) => {
                             if self.authorize(db, scope, ASSESSMENTS_SUBMIT).await {
+                                let body = json!({
+                                    "company_id": p.company, "request_id": id, "assessed_level": input.assessed_level,
+                                    "evidence": input.evidence, "assessed_on": input.assessed_on.map(|d| d.to_string()),
+                                    "valid_until": input.valid_until.map(|d| d.to_string()), "method": input.method, "notes": input.notes,
+                                });
                                 policy_result(
                                     &mut self.flash,
                                     self.core
-                                        .skills
-                                        .perform_reassessment(db, scope, p.company, id, &input)
+                                        .submit(
+                                            db,
+                                            scope,
+                                            credential,
+                                            "perform_reassessment",
+                                            "people.skills.reassessment.perform",
+                                            body,
+                                        )
                                         .await,
                                     "Reassessment submitted.",
                                 );
@@ -487,8 +520,14 @@ impl PolicyPage {
                             policy_result(
                                 &mut self.flash,
                                 self.core
-                                    .skills
-                                    .enqueue_reminders(db, scope, p.company)
+                                    .submit(
+                                        db,
+                                        scope,
+                                        credential,
+                                        "run_reminders",
+                                        "people.skills.reminders.enqueue",
+                                        json!({"company_id": p.company}),
+                                    )
                                     .await,
                                 "Reminders queued.",
                             );
@@ -497,8 +536,14 @@ impl PolicyPage {
                             policy_result(
                                 &mut self.flash,
                                 self.core
-                                    .skills
-                                    .retry_reminders(db, scope, p.company, None)
+                                    .submit(
+                                        db,
+                                        scope,
+                                        credential,
+                                        "retry_reminders",
+                                        "people.skills.reminders.retry",
+                                        json!({"company_id": p.company}),
+                                    )
                                     .await,
                                 "Failed reminders retried.",
                             );
@@ -887,7 +932,10 @@ impl LiveState<Scope, Error> for PolicyPage {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
                 LiveInput::Params(q) => {
                     self.company.id = params::positive_id(q.get("company_id").map(String::as_str));
                     self.pending = None;

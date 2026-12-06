@@ -39,22 +39,20 @@ inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, PROVENANCE, &PageWrites {
         service: PAGES, contracts: &[
             ("save_entry","people.training.request.create"),
+            ("save_plan_entry","people.training.plan.create"),
+            ("save_plan_entry","people.training.plan.amend"),
+            ("save_budget_entry","people.training.budget.create"),
+            ("save_budget_entry","people.training.budget.supersede"),
+            ("save_currencies","people.training.learning.currencies.replace"),
             ("confirm_decision","people.training.request.submit"), ("confirm_decision","people.training.request.cancel"),
             ("confirm_decision","people.training.request.recommend"), ("confirm_decision","people.training.request.review"),
             ("confirm_decision","people.training.request.approve"), ("confirm_decision","people.training.request.reject_recommendation"),
             ("confirm_decision","people.training.request.reject_review"), ("confirm_decision","people.training.request.reject_approval"),
+            ("confirm_plan_decision","people.training.plan.submit"), ("confirm_plan_decision","people.training.plan.cancel"),
+            ("confirm_plan_decision","people.training.plan.approve"), ("confirm_plan_decision","people.training.plan.reject"),
+            ("confirm_evaluation","people.training.evaluation.answer"),
         ],
-        pending: Pending::Temporary {
-            events: &[
-                "save_plan_entry",
-                "save_budget_entry",
-                "save_currencies",
-                "confirm_plan_decision",
-                "confirm_evaluation",
-            ],
-            reason: "Plan, budget and evaluation writes still call the Training facade until their operation contracts are reviewed.",
-            issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-        },
+        pending: Pending::None,
     })
 }
 macro_rules! route {
@@ -855,7 +853,15 @@ impl Learning {
         if self.task == Task::My && self.evaluations.handles(event) {
             if let Some(message) = self
                 .evaluations
-                .event(db, &self.training, scope, payload)
+                .event(
+                    db,
+                    &self.contracts,
+                    PAGES,
+                    &self.training,
+                    scope,
+                    credential,
+                    payload,
+                )
                 .await?
             {
                 self.flash = Some(message);
@@ -931,7 +937,7 @@ impl Learning {
                         if self.task != Task::Budgets || !self.training.allowed(db, scope, company, BUDGETS_MANAGE).await { self.fail(NO_WRITE); return Ok(()); }
                         let raw=posted(payload,"currencies[values]");
                         let codes:Vec<String>=raw.split(|c:char|c.is_whitespace()||c==',').filter(|s|!s.is_empty()).map(str::to_owned).collect();
-                        let result=self.training.put_learning_currencies(db, scope, company, &codes).await;
+                        let result=self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"save_currencies",contract:"people.training.learning.currencies.replace"}, serde_json::json!({"company_id":company,"currencies":codes})).await.map(|_|()).map_err(crate::learning_agent::page_error);
                         self.finish(result,"Currencies saved.");
                     },
                     "save_entry"|"save_plan_entry"|"save_budget_entry"=> {
@@ -962,7 +968,17 @@ impl Learning {
             "confirm_decision"|"confirm_plan_decision"=> {
                 let Some(pending)=self.pending.take() else { return Ok(()); };
                 if !self.training.allowed(db, scope, company, pending.capability).await { self.fail(NO_WRITE); return Ok(()); }
-                let result=if self.task.kind()=="request" { self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_decision",contract:crate::learning_agent::decision_key(&pending.action,pending.capability)}, serde_json::json!({"company_id":company,"request_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error) } else { self.training.decide_learning_plan(db, scope,company,pending.id,&pending.action,&pending.reason).await.map(|_|()) };
+                let result=if self.task.kind()=="request" {
+                    self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_decision",contract:crate::learning_agent::decision_key(&pending.action,pending.capability)}, serde_json::json!({"company_id":company,"request_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error)
+                } else {
+                    let contract = match pending.action.as_str() {
+                        "submit" => "people.training.plan.submit",
+                        "cancel" => "people.training.plan.cancel",
+                        "approve" => "people.training.plan.approve",
+                        _ => "people.training.plan.reject",
+                    };
+                    self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_plan_decision",contract}, serde_json::json!({"company_id":company,"plan_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error)
+                };
                 self.finish(result,"Decision recorded.");
             },
             _=>self.fail("That action is unavailable in the record's current state. Refresh and review it again."),
@@ -1010,23 +1026,46 @@ impl Learning {
                     .map_err(crate::learning_agent::page_error)
             }
             Task::Budgets => {
-                let input = NewBudgetPolicy {
-                    currency: self.value("currency"),
-                    effective_from: self.value("effective_from"),
-                    effective_to: self.value("effective_to"),
-                    amount: self.value("amount"),
-                    reason: self.value("reason"),
-                };
-                if let Some(id) = self.prior_id {
-                    self.training
-                        .supersede_budget_policy(db, scope, company, id, &input)
-                        .await
+                let (contract, body) = if let Some(id) = self.prior_id {
+                    (
+                        "people.training.budget.supersede",
+                        serde_json::json!({
+                            "company_id": company,
+                            "budget_id": id,
+                            "effective_from": self.value("effective_from"),
+                            "effective_to": self.value("effective_to"),
+                            "amount": self.value("amount"),
+                            "reason": self.value("reason"),
+                        }),
+                    )
                 } else {
-                    self.training
-                        .create_budget_policy(db, scope, company, &input)
-                        .await
-                }
-                .map(|_| ())
+                    (
+                        "people.training.budget.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "currency": self.value("currency"),
+                            "effective_from": self.value("effective_from"),
+                            "effective_to": self.value("effective_to"),
+                            "amount": self.value("amount"),
+                            "reason": self.value("reason"),
+                        }),
+                    )
+                };
+                self.contracts
+                    .submit(
+                        db,
+                        &bilibi_agent_api::page::Call {
+                            scope,
+                            credential,
+                            service: PAGES,
+                            event: "save_budget_entry",
+                            contract,
+                        },
+                        body,
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(crate::learning_agent::page_error)
             }
             Task::Plans => {
                 let input = NewLearningPlan {
@@ -1054,16 +1093,41 @@ impl Learning {
                         }
                     })
                     .collect::<Vec<_>>();
-                if let Some(id) = self.prior_id {
-                    self.training
-                        .amend_learning_plan(db, scope, company, id, &input, &items)
-                        .await
+                let (contract, body) = if let Some(id) = self.prior_id {
+                    (
+                        "people.training.plan.amend",
+                        serde_json::json!({
+                            "company_id": company,
+                            "plan_id": id,
+                            "plan": input,
+                            "items": items,
+                        }),
+                    )
                 } else {
-                    self.training
-                        .create_learning_plan(db, scope, company, &input, &items)
-                        .await
-                }
-                .map(|_| ())
+                    (
+                        "people.training.plan.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "plan": input,
+                            "items": items,
+                        }),
+                    )
+                };
+                self.contracts
+                    .submit(
+                        db,
+                        &bilibi_agent_api::page::Call {
+                            scope,
+                            credential,
+                            service: PAGES,
+                            event: "save_plan_entry",
+                            contract,
+                        },
+                        body,
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(crate::learning_agent::page_error)
             }
             _ => Err(TrainingError::Unauthorized),
         }

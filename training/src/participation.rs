@@ -109,13 +109,29 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, RECORDS_MANAGE)
             .await?;
-        if input.session_id <= 0 || input.employee_id <= 0 {
-            return Err(TrainingError::InvalidRecord);
-        }
         let mut tx = self
             .mutations
             .begin(client, scope.mutation_context("people.training.record"))
             .await?;
+        let (saved, changed) = self.record_in(&mut tx, scope, company_id, input).await?;
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        Ok(saved)
+    }
+
+    pub(crate) async fn record_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        input: &NewAttendance,
+    ) -> Result<(AttendanceFact, bool)> {
+        if input.session_id <= 0 || input.employee_id <= 0 {
+            return Err(TrainingError::InvalidRecord);
+        }
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
             .authorize(tx.sql(), scope, company_id, RECORDS_MANAGE)
@@ -131,7 +147,7 @@ impl Training {
                 && previous.status == input.status
                 && previous.reason == input.reason.trim()
             {
-                Ok(previous)
+                Ok((previous, false))
             } else {
                 Err(TrainingError::ImportConflict)
             };
@@ -179,9 +195,8 @@ impl Training {
         if !errors.is_empty() {
             return Err(TrainingError::Invalid(errors));
         }
-        let saved = insert_fact(&mut tx, scope, company_id, actor, input, reason, revision).await?;
-        tx.commit().await?;
-        Ok(saved)
+        let saved = insert_fact(tx, scope, company_id, actor, input, reason, revision).await?;
+        Ok((saved, true))
     }
 
     /// At most 500 sessions, newest first, for the training records workspace.

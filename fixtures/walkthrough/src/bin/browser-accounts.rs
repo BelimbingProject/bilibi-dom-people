@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
     ] {
         if client
             .query_opt(
-                "SELECT id FROM users WHERE tenant_id=1 AND id=$1 AND email=$2",
+                "SELECT u.id FROM users u JOIN user_identities i ON i.id = u.identity_id WHERE u.tenant_id = 1 AND u.id = $1 AND i.email = $2",
                 &[&id, &email],
             )
             .await?

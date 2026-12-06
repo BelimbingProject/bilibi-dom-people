@@ -3,10 +3,25 @@
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
+
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<(Scope, String)> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok((scope, login.token))
+}
 
 fn prove(ok: bool, label: &str) -> Result<()> {
     if !ok {
@@ -31,7 +46,7 @@ async fn main() -> Result<()> {
     prove(
         client
             .query_opt(
-                "SELECT 1 FROM users WHERE tenant_id=1 AND id=1 AND email='manager@example.test'",
+                "SELECT 1 FROM users u JOIN user_identities i ON i.id = u.identity_id WHERE u.tenant_id = 1 AND u.id = 1 AND i.email = 'manager@example.test'",
                 &[],
             )
             .await?
@@ -46,13 +61,8 @@ async fn main() -> Result<()> {
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let admin = auth
-        .authenticate(&**client, 1, 4, "PV1 proof".into())
-        .await?;
-    let manager = auth
-        .authenticate(&**client, 1, 1, "PV1 proof".into())
-        .await?;
+    let (admin, _) = sign_in(db, &services, "admin@example.test").await?;
+    let (manager, manager_token) = sign_in(db, &services, "manager@example.test").await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let cases: &[(&str, &str, &str, Value)] = &[
         (
@@ -199,7 +209,7 @@ async fn main() -> Result<()> {
             .update(LiveRequest {
                 db,
                 scope: &manager,
-                credential: "PV1 proof",
+                credential: &manager_token,
                 input: LiveInput::Refresh,
             })
             .await?;
@@ -213,7 +223,7 @@ async fn main() -> Result<()> {
                 .update(LiveRequest {
                     db,
                     scope: &manager,
-                    credential: "PV1 proof",
+                    credential: &manager_token,
                     input: LiveInput::Event(&open),
                 })
                 .await?;
@@ -235,7 +245,7 @@ async fn main() -> Result<()> {
             .update(LiveRequest {
                 db,
                 scope: &manager,
-                credential: "PV1 proof",
+                credential: &manager_token,
                 input: LiveInput::Event(payload),
             })
             .await;
@@ -279,7 +289,7 @@ async fn main() -> Result<()> {
             .update(LiveRequest {
                 db,
                 scope: &manager,
-                credential: "PV1 proof",
+                credential: &manager_token,
                 input: LiveInput::Refresh,
             })
             .await?;
