@@ -250,6 +250,11 @@ impl Attendance {
                 return Err(Refusal::ShiftUnavailable);
             }
         }
+        if let Some(existing) = old.as_ref().filter(|entry| {
+            entry["kind"] == kind && entry["shift_template_id"].as_i64() == template
+        }) {
+            return Ok(Applied::Unchanged(Some(decode(existing.clone())?)));
+        }
         let delete = kind == "none" && old.as_ref().is_some_and(|v| v["published_kind"].is_null());
         let tenant = scope.tenant();
         let actor = scope.user();

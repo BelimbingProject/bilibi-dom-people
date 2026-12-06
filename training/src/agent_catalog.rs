@@ -409,7 +409,12 @@ impl WriteHandler for PassportWrite {
                 .prove_passport_in(tx, scope, input.company_id, audience, input.employee_id)
                 .await
                 .map_err(refusal)?;
-            Ok(staged.clone().into())
+            let mut out = match staged.clone() {
+                Value::Object(map) => map,
+                _ => return Err(Error::Internal.into()),
+            };
+            out.insert("changed".into(), json!(false));
+            Ok(Value::Object(out).into())
         })
     }
 }
