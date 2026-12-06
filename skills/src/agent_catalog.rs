@@ -770,8 +770,8 @@ fn update_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "profile_id":{"type":"integer","minimum":1},
-        "name":{"type":"string","maxLength":160},
-        "scale_id":{"type":"integer","minimum":1}
+        "name":{"type":"string","maxLength":160,"nullable":true},
+        "scale_id":{"type":"integer","minimum":1,"nullable":true}
     }})
 }
 fn profile_id_schema() -> Value {
