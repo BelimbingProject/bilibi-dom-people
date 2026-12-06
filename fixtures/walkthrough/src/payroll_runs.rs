@@ -46,6 +46,44 @@ async fn sign_in(
         token: login.token,
     })
 }
+async fn ensure_desk(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    authority: &Scope,
+    user: i64,
+    email: &str,
+    name: &str,
+    session: Session,
+) -> Result<Session> {
+    if session.actor().person().is_some() {
+        return Ok(session);
+    }
+    let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let person = persons
+        .create(
+            db,
+            authority,
+            &bilibi_person::PersonInput {
+                name: name.into(),
+                kind: bilibi_person::PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        authority,
+        user,
+        person.id,
+        bilibi_party_ids::OrganisationId::new(crate::COMPANY).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
+    sign_in(db, services, email).await
+}
 fn prove(label: &str, yes: bool) -> Result<()> {
     if !yes {
         eprintln!("FAILED: {label}");
@@ -131,6 +169,27 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let manager = sign_in(db, &services, "manager@example.test").await?;
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let admin = sign_in(db, &services, "admin@example.test").await?;
+    let admin_scope = admin.scope.clone();
+    let admin = ensure_desk(
+        db,
+        &services,
+        &admin_scope,
+        crate::ADMIN,
+        "admin@example.test",
+        "Payroll proof administrator",
+        admin,
+    )
+    .await?;
+    let viewer = ensure_desk(
+        db,
+        &services,
+        &admin,
+        crate::VIEWER,
+        "viewer@example.test",
+        "Payroll proof viewer",
+        viewer,
+    )
+    .await?;
     for key in [
         VIEW,
         MANAGE,

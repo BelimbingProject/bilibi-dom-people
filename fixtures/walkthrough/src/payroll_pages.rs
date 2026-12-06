@@ -88,6 +88,45 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let admin = sign_in(db, &services, "admin@example.test").await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(
+            db,
+            &admin,
+            crate::OTHER_COMPANY,
+            crate::MANAGER_PERSON,
+            true,
+        )
+        .await?;
+    let viewer = if viewer.actor().person().is_none() {
+        let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;
+        let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+        let person = persons
+            .create(
+                db,
+                &admin,
+                &bilibi_person::PersonInput {
+                    name: "Payroll page proof viewer".into(),
+                    kind: bilibi_person::PersonKind::Human,
+                    email: None,
+                    phone: None,
+                },
+            )
+            .await
+            .map_err(|_| Error::Invalid)?;
+        crate::give_staff_desk(
+            db,
+            &users,
+            &admin,
+            crate::VIEWER,
+            person.id,
+            bilibi_party_ids::OrganisationId::new(crate::COMPANY).map_err(|_| Error::Invalid)?,
+        )
+        .await?;
+        sign_in(db, &services, "viewer@example.test").await?
+    } else {
+        viewer
+    };
     for key in [
         VIEW,
         MANAGE,

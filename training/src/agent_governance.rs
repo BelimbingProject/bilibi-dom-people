@@ -535,7 +535,7 @@ fn answer_schema() -> Value {
     json!({"type":"object","required":["company_id","review_id","values","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "review_id":{"type":"integer","minimum":1},
-        "values":{"type":"object"},
+        "values":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true},
         "reason":{"type":"string","maxLength":4000}
     }})
 }

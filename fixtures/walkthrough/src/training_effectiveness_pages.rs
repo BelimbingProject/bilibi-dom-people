@@ -133,14 +133,14 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
             .set_enforced(false);
     }
     let client = bilibi_walkthrough_fixture::checking().await?;
-    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let mut admin = sign_in(db, &services, "admin@example.test").await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
-    let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let training = services.get::<Training>(SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     if action == "setup" {
-        setup(db, &services, &admin, &manager).await?;
+        setup(db, &services, &mut admin, &manager).await?;
     }
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let staff = sign_in(db, &services, "staff@example.test").await?;
     if action == "deny-answer" || action == "allow-answer" {
         grants
@@ -686,7 +686,7 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
 async fn setup(
     db: &mut bilibi_database::Db,
     services: &Services,
-    admin: &Scope,
+    admin: &mut Session,
     manager: &Scope,
 ) -> Result<()> {
     use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates};
@@ -713,6 +713,35 @@ async fn setup(
             )
             .await?;
     }
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
+    let company_org = OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?;
+    for (user, name) in [
+        (crate::ADMIN, "Training effectiveness proof administrator"),
+        (VIEWER, "Training effectiveness proof viewer"),
+    ] {
+        let seat_person = persons
+            .create(
+                db,
+                admin,
+                &PersonInput {
+                    name: name.into(),
+                    kind: PersonKind::Human,
+                    email: None,
+                    phone: None,
+                },
+            )
+            .await
+            .map_err(|_| Error::Internal)?;
+        crate::give_staff_desk(db, &users, admin, user, seat_person.id, company_org)
+            .await
+            .map_err(|_| Error::Internal)?;
+    }
+    *admin = sign_in(db, services, "admin@example.test").await?;
+    users
+        .set_desk(db, admin, 3, crate::MANAGER_PERSON, true)
+        .await
+        .map_err(|_| Error::Internal)?;
     services
         .get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?
         .create_entry(
@@ -762,7 +791,6 @@ async fn setup(
             },
         )
         .await?;
-    let users = services.get::<UserService>("core/user.accounts")?;
     users
         .link_person(db, admin, STAFF, person.id)
         .await
