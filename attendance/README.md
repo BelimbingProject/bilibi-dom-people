@@ -102,7 +102,7 @@ The first binary creates the employments. The second proves attendance: the rule
 
 ## Roster planning and publication
 
-Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage` and a working employee. A new or changed shift requires an active template. Resubmitting the stored value or clearing an empty day makes no change. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
+Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage` and a working employee. Any shift submission requires an active template. Resubmitting an unchanged active entry or clearing an empty day makes no change. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
 
 `publish_roster(scope, company, from, to)` publishes every pending entry in the inclusive period, which must span 1 to 31 days. It returns the count, increments an existing publication's revision, applies removals and records `people.attendance.roster_published`, including when the count is zero. Publication does not require an employee or shift to remain active: it publishes the planner's stored values, as Bilimbi does.
 
@@ -122,7 +122,7 @@ Approval proves the employee is still working and ingests the proposed instant t
 
 `self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
 
-`self_clock(scope, company, type, key, latitude, longitude)` accepts only `In` or `Out`. It requires a linked working employee, `people.attendance.self.view` and enabled self-clocking. It accepts interactive browser, API and AI Connect calls and refuses impersonation and background jobs. It uses source `web` and the server's current instant; its coordinates follow normal clock ingestion and the company's location rule. As with `record_clock`, replaying a key with a different instant refuses rather than changing the earlier fact.
+`self_clock(scope, company, type, key, latitude, longitude)` accepts only `In` or `Out`. It requires a linked working employee, `people.attendance.self.view` and enabled self-clocking. It accepts interactive browser, API and AI Connect calls and refuses impersonation and background jobs. It uses source `web` and the server's current instant; its coordinates follow normal clock ingestion and the company's location rule. Replaying a key re-proves the signed-in employee and returns the recorded event with its original instant when the employee, type and actor match; different facts refuse rather than changing the earlier event.
 
 ## Allowance rules
 

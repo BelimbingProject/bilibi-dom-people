@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
     prove(
         client
             .query_opt(
-                "SELECT 1 FROM users WHERE tenant_id=1 AND id=1 AND email='manager@example.test'",
+                "SELECT 1 FROM users u JOIN user_identities i ON i.id = u.identity_id WHERE u.tenant_id = 1 AND u.id = 1 AND i.email = 'manager@example.test'",
                 &[],
             )
             .await?

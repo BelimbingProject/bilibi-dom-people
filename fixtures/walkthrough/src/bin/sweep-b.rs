@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
         "only an installed disposable walkthrough is used",
         client
             .query_opt(
-                "SELECT id FROM users WHERE tenant_id=1 AND id=1 AND email='manager@example.test'",
+                "SELECT u.id FROM users u JOIN user_identities i ON i.id = u.identity_id WHERE u.tenant_id = 1 AND u.id = 1 AND i.email = 'manager@example.test'",
                 &[],
             )
             .await?
