@@ -75,6 +75,20 @@ pub(super) async fn visible(
     }
 }
 
+pub(super) async fn visible_changed(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    view_capability: &str,
+    row: impl serde::Serialize,
+    receipt: Value,
+    changed: bool,
+) -> bilibi_agent_api::Result<Value> {
+    let mut out = visible(tx, scope, company_id, view_capability, row, receipt).await?;
+    out["changed"] = json!(changed);
+    Ok(out)
+}
+
 pub(super) fn refusal(e: SkillsError) -> bilibi_agent_api::Error {
     match e {
         SkillsError::Unauthorized => bilibi_agent_api::Error::Forbidden,

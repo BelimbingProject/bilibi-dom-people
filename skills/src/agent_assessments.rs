@@ -1,5 +1,5 @@
 //! Shared assessment and reassessment write operations for PK5 and PK6.
-use crate::agent::{allow, facade, parse, parse_opt_date, refusal, visible};
+use crate::agent::{allow, facade, parse, parse_opt_date, refusal, visible, visible_changed};
 use crate::{
     actions, assessments, AssessmentInput, ReviewDecision, SkillsError, ASSESSMENTS_APPROVE,
     ASSESSMENTS_MANAGE, ASSESSMENTS_REVIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW, MODULE,
@@ -201,11 +201,20 @@ impl WriteHandler for AssessmentWrite {
                         .submit_assessment_in(tx, scope, company_id, &input)
                         .await
                         .map_err(refusal)?;
-                    let outcome = if replay { "unchanged" } else { "saved" };
+                    let changed = !replay;
+                    let outcome = if changed { "saved" } else { "unchanged" };
                     let receipt = json!({"id": row.id, "status": row.status, "outcome": outcome});
-                    visible(tx, scope, company_id, ASSESSMENTS_VIEW, row, receipt)
-                        .await
-                        .map(Into::into)
+                    visible_changed(
+                        tx,
+                        scope,
+                        company_id,
+                        ASSESSMENTS_VIEW,
+                        row,
+                        receipt,
+                        changed,
+                    )
+                    .await
+                    .map(Into::into)
                 }
                 "verify_assessment" => {
                     let i: AssessmentIdInput = parse(value)?;

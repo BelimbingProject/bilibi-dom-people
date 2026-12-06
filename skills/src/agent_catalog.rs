@@ -1,5 +1,5 @@
 //! Shared catalog, proficiency-scale and requirement-profile write operations.
-use crate::agent::{allow, facade, parse, parse_date, refusal, visible};
+use crate::agent::{allow, facade, parse, parse_date, refusal, visible, visible_changed};
 use crate::{
     validate, Direction, ItemInput, Level, NewCategory, NewProfile, NewScale, NewSkill,
     ProfileChanges, SkillsError, Target, CATALOG_MANAGE, CATALOG_VIEW, MODULE, PROFILES_PUBLISH,
@@ -378,7 +378,7 @@ impl WriteHandler for CatalogWrite {
                         .map_err(refusal)?;
                     let outcome = if changed { "saved" } else { "unchanged" };
                     let receipt = json!({"id": row.id, "active": row.active, "outcome": outcome});
-                    visible(tx, scope, i.company_id, CATALOG_VIEW, row, receipt)
+                    visible_changed(tx, scope, i.company_id, CATALOG_VIEW, row, receipt, changed)
                         .await
                         .map(Into::into)
                 }
@@ -414,7 +414,7 @@ impl WriteHandler for CatalogWrite {
                         .map_err(refusal)?;
                     let outcome = if changed { "saved" } else { "unchanged" };
                     let receipt = json!({"id": row.id, "active": row.active, "outcome": outcome});
-                    visible(tx, scope, i.company_id, CATALOG_VIEW, row, receipt)
+                    visible_changed(tx, scope, i.company_id, CATALOG_VIEW, row, receipt, changed)
                         .await
                         .map(Into::into)
                 }
@@ -549,7 +549,7 @@ impl WriteHandler for CatalogWrite {
                         .map_err(refusal)?;
                     let outcome = if changed { "saved" } else { "unchanged" };
                     let receipt = json!({"id": row.id, "outcome": outcome});
-                    visible(tx, scope, i.company_id, CATALOG_VIEW, row, receipt)
+                    visible_changed(tx, scope, i.company_id, CATALOG_VIEW, row, receipt, changed)
                         .await
                         .map(Into::into)
                 }
@@ -621,7 +621,13 @@ impl WriteHandler for CatalogWrite {
                         .await
                         .map_err(refusal)?;
                     let outcome = if changed { "saved" } else { "unchanged" };
-                    Ok(json!({"profile_id": i.profile_id, "item_id": i.item_id, "outcome": outcome}).into())
+                    Ok(json!({
+                        "profile_id": i.profile_id,
+                        "item_id": i.item_id,
+                        "changed": changed,
+                        "outcome": outcome,
+                    })
+                    .into())
                 }
                 "add_selector" => {
                     let i: AddSelectorInput = parse(value)?;
@@ -711,7 +717,7 @@ fn create_skill_schema() -> Value {
         "name":{"type":"string","maxLength":160},
         "definition":{"type":"string","maxLength":4000},
         "evidence_guide":{"type":"string","maxLength":4000,"nullable":true},
-        "critical":{"type":"boolean","nullable":true},
+        "critical":{"type":"boolean"},
         "reassessment_months":{"type":"integer","nullable":true}
     }})
 }
@@ -756,16 +762,16 @@ fn create_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","code","name","scale_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "code":{"type":"string","maxLength":64},
-        "name":{"type":"string","maxLength":160,"nullable":true},
-        "scale_id":{"type":"integer","minimum":1,"nullable":true}
+        "name":{"type":"string","maxLength":160},
+        "scale_id":{"type":"integer","minimum":1}
     }})
 }
 fn update_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "profile_id":{"type":"integer","minimum":1},
-        "name":{"type":"string","maxLength":160,"nullable":true},
-        "scale_id":{"type":"integer","minimum":1,"nullable":true}
+        "name":{"type":"string","maxLength":160},
+        "scale_id":{"type":"integer","minimum":1}
     }})
 }
 fn profile_id_schema() -> Value {
@@ -782,7 +788,7 @@ fn put_item_schema() -> Value {
         "required_level":{"type":"integer","minimum":0,"maximum":20},
         "criticality":{"type":"string","enum":["critical","essential","development"]},
         "weight_percent":{"type":"string","maxLength":40},
-        "mandatory":{"type":"boolean","nullable":true},
+        "mandatory":{"type":"boolean"},
         "evidence_standard":{"type":"string","maxLength":2000,"nullable":true}
     }})
 }

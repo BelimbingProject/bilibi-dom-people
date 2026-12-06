@@ -1,6 +1,8 @@
 //! Shared development-action, policy and reminder write operations for PK6.
 use crate::actions::Progress;
-use crate::agent::{allow, facade, parse, parse_date, parse_opt_date, refusal, visible};
+use crate::agent::{
+    allow, facade, parse, parse_date, parse_opt_date, refusal, visible, visible_changed,
+};
 use crate::{
     policy, ActionInput, ActionPlan, ActionSource, NewActionType, PolicyChanges, SkillsError,
     ACTIONS_APPROVE, ACTIONS_MANAGE, ACTIONS_UPDATE, ACTIONS_VIEW, CATALOG_MANAGE, MODULE,
@@ -303,7 +305,7 @@ impl WriteHandler for ActionPolicyWrite {
                 }
                 "set_action_type_active" => {
                     let i: SetActionTypeActiveInput = parse(value)?;
-                    let (row, _changed) = skills
+                    let (row, changed) = skills
                         .set_action_type_active_in(
                             tx,
                             scope,
@@ -313,7 +315,9 @@ impl WriteHandler for ActionPolicyWrite {
                         )
                         .await
                         .map_err(refusal)?;
-                    Ok(json!(row).into())
+                    let mut out = json!(row);
+                    out["changed"] = json!(changed);
+                    Ok(out.into())
                 }
                 "propose_action" => {
                     let i: ProposeActionInput = parse(value)?;
@@ -323,9 +327,10 @@ impl WriteHandler for ActionPolicyWrite {
                         .propose_action_in(tx, scope, company_id, &input)
                         .await
                         .map_err(refusal)?;
-                    let outcome = if replay { "unchanged" } else { "saved" };
+                    let changed = !replay;
+                    let outcome = if changed { "saved" } else { "unchanged" };
                     let receipt = json!({"id": row.id, "status": row.status, "outcome": outcome});
-                    visible(tx, scope, company_id, ACTIONS_VIEW, row, receipt)
+                    visible_changed(tx, scope, company_id, ACTIONS_VIEW, row, receipt, changed)
                         .await
                         .map(Into::into)
                 }
@@ -439,10 +444,15 @@ impl WriteHandler for ActionPolicyWrite {
                         .retry_reminders_in(tx, scope, i.company_id, as_of)
                         .await
                         .map_err(refusal)?;
-                    Ok(
-                        json!({"sent": counts.sent, "failed": counts.failed, "outcome": "saved"})
-                            .into(),
-                    )
+                    let changed = counts.sent > 0 || counts.failed > 0;
+                    let outcome = if changed { "saved" } else { "unchanged" };
+                    Ok(json!({
+                        "sent": counts.sent,
+                        "failed": counts.failed,
+                        "changed": changed,
+                        "outcome": outcome,
+                    })
+                    .into())
                 }
                 _ => Err(Error::Invalid.into()),
             }
@@ -460,7 +470,7 @@ fn create_action_type_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "code":{"type":"string","maxLength":80},
         "name":{"type":"string","maxLength":160},
-        "requires_provider":{"type":"boolean","nullable":true}
+        "requires_provider":{"type":"boolean"}
     }})
 }
 fn set_action_type_active_schema() -> Value {

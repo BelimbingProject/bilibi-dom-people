@@ -110,6 +110,16 @@ pub struct Passport {
     pub page: TrainingPage<PassportRow>,
 }
 
+fn passport_subject_error(audience: PassportAudience, error: WorkforceError) -> TrainingError {
+    match error {
+        WorkforceError::NotLinked => match audience {
+            PassportAudience::SelfService => TrainingError::AttendanceEmployeeUnavailable,
+            PassportAudience::Team => TrainingError::OutsideDirectTeam,
+        },
+        other => other.into(),
+    }
+}
+
 impl Training {
     /// Own working employee, or current direct reports (never the manager themself).
     /// Native Workforce is current; retain freshness for the self-only stale read contract.
@@ -224,13 +234,7 @@ impl Training {
                 matches!(audience, PassportAudience::Team),
             )
             .await
-            .map_err(|error| match error {
-                WorkforceError::NotLinked => match audience {
-                    PassportAudience::SelfService => TrainingError::AttendanceEmployeeUnavailable,
-                    PassportAudience::Team => TrainingError::OutsideDirectTeam,
-                },
-                other => other.into(),
-            })?;
+            .map_err(|error| passport_subject_error(audience, error))?;
         Ok(())
     }
 
@@ -267,11 +271,7 @@ impl Training {
                 audience == PassportAudience::Team,
             )
             .await
-            .map_err(|error| match error {
-                WorkforceError::Unauthorized => TrainingError::Unauthorized,
-                WorkforceError::NotFound => TrainingError::OutsideDirectTeam,
-                other => other.into(),
-            })?;
+            .map_err(|error| passport_subject_error(audience, error))?;
         Ok(())
     }
 

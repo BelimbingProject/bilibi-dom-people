@@ -286,6 +286,14 @@ fn notice(row: &Reminder, skill: &str) -> Result<Notice> {
         .url(url))
 }
 
+fn notify_failure(error: &Error) -> &'static str {
+    if matches!(error, Error::NotFound) {
+        "recipient not found"
+    } else {
+        "notification could not be created"
+    }
+}
+
 pub(super) async fn deliver_in(
     w: &mut Write<'_, '_>,
     skills: &Skills,
@@ -294,6 +302,7 @@ pub(super) async fn deliver_in(
     id: i64,
     retry_as_of: Option<Date>,
 ) -> Result<Delivery> {
+    const NOTIFY_SAVEPOINT: &str = "people_skills_reminder_notify";
     let row = locked(w, id).await?;
     let eligible = match retry_as_of {
         Some(day) => retryable(w, id, day).await?,
@@ -328,12 +337,34 @@ pub(super) async fn deliver_in(
         .map_err(Error::from)?
         .map(|r| r.get(0));
     let notice = notice(&row, skill.as_deref().unwrap_or("A skill"))?;
-    skills
+    w.sql()
+        .batch_execute(&format!("SAVEPOINT {NOTIFY_SAVEPOINT}"))
+        .await
+        .map_err(Error::from)?;
+    let notified = skills
         .notifications
         .notify(w.tx, scope, &[row.recipient_user_id], &notice)
-        .await?;
-    state(w, row, None).await?;
-    Ok(Delivery::Sent)
+        .await;
+    match notified {
+        Ok(()) => {
+            w.sql()
+                .batch_execute(&format!("RELEASE SAVEPOINT {NOTIFY_SAVEPOINT}"))
+                .await
+                .map_err(Error::from)?;
+            state(w, row, None).await?;
+            Ok(Delivery::Sent)
+        }
+        Err(error) => {
+            w.sql()
+                .batch_execute(&format!(
+                    "ROLLBACK TO SAVEPOINT {NOTIFY_SAVEPOINT}; RELEASE SAVEPOINT {NOTIFY_SAVEPOINT}"
+                ))
+                .await
+                .map_err(Error::from)?;
+            state(w, row, Some(notify_failure(&error))).await?;
+            Ok(Delivery::Failed)
+        }
+    }
 }
 
 pub(super) async fn deliver(
@@ -403,11 +434,7 @@ pub(super) async fn deliver(
             Err(error) => {
                 // A failed notify may poison its transaction. Roll it back before
                 // leaving this scope and opening failure recovery on the client.
-                let failure = if matches!(error, Error::NotFound) {
-                    "recipient not found"
-                } else {
-                    "notification could not be created"
-                };
+                let failure = notify_failure(&error);
                 tx.rollback().await?;
                 failure
             }
