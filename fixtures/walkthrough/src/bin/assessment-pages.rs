@@ -5,10 +5,38 @@ use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_skills::*;
 use bilibi_people_workforce::Workforce;
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 fn must<T>(result: bilibi_people_skills::Result<T>) -> Result<T> {
     result.map_err(|e| {
@@ -27,7 +55,7 @@ fn check(ok: bool, message: &str) -> Result<()> {
 async fn mount(
     db: &mut bilibi_database::Db,
     services: &Services,
-    scope: &Scope,
+    actor: &Session,
     operation: &'static str,
 ) -> Result<Box<dyn LiveState<Scope, Error>>> {
     let pages = services.get::<PageService<Scope, Error>>("people/skills.assessment-pages")?;
@@ -38,7 +66,7 @@ async fn mount(
         .mount(PageRequest {
             db,
             operation,
-            scope: Some(scope),
+            scope: Some(&actor.scope),
             path: &path,
             query: &query,
             body: &[],
@@ -48,8 +76,8 @@ async fn mount(
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
         db,
-        scope,
-        credential: "pk5",
+        scope: &actor.scope,
+        credential: &actor.token,
         input: LiveInput::Refresh,
     })
     .await?;
@@ -58,14 +86,14 @@ async fn mount(
 async fn event(
     db: &mut bilibi_database::Db,
     page: &mut Box<dyn LiveState<Scope, Error>>,
-    scope: &Scope,
+    actor: &Session,
     payload: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
             db,
-            scope,
-            credential: "pk5",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&payload),
         })
         .await?
@@ -90,9 +118,8 @@ async fn main() -> Result<()> {
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let client = bilibi_walkthrough_fixture::checking().await?;
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let admin = auth.authenticate(&**client, 1, 4, "pk5".into()).await?;
-    let manager = auth.authenticate(&**client, 1, 1, "pk5".into()).await?;
+    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
@@ -140,7 +167,7 @@ async fn main() -> Result<()> {
     if mode == "relink-staff" {
         return Ok(());
     }
-    let viewer = bilibi_people_walkthrough::seat_account(
+    let _ = bilibi_people_walkthrough::seat_account(
         db,
         &services,
         &client,
@@ -151,6 +178,7 @@ async fn main() -> Result<()> {
         "pk5",
     )
     .await?;
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
     for cap in CAPABILITIES {
         grants
             .set_direct(
@@ -190,7 +218,7 @@ async fn main() -> Result<()> {
             )),
         )
         .await?;
-    let staff = auth.authenticate(&**client, 1, 3, "pk5".into()).await?;
+    let staff = sign_in(db, &services, "staff@example.test").await?;
     let skill = must(skills.list_skills(db, &admin, 1).await)?
         .into_iter()
         .find(|s| s.code == "welding")

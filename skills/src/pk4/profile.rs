@@ -1,12 +1,10 @@
 //! Mirrors Bilimbi Skills.Web.ProfileLive: a requirement profile version.
 use super::*;
-use crate::{
-    Direction, ItemInput, ProfileChanges, ProfileDetail, Scale, Skill, Target, CATALOG_MANAGE,
-    PROFILES_PUBLISH,
-};
+use crate::{ProfileDetail, Scale, Skill, CATALOG_MANAGE, PROFILES_PUBLISH};
 use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
+use serde_json::json;
 
 enum Command {
     Publish(Date),
@@ -171,6 +169,7 @@ impl ProfilePage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         p: &Value,
     ) -> Result<bool> {
         let event = text(p, "type");
@@ -224,31 +223,17 @@ impl ProfilePage {
             "{} ({}) v{}",
             detail.profile.name, detail.profile.code, detail.profile.version
         );
-        let s = &self.core.skills;
+        let core = &self.core;
         match event {
             "put_item" => {
                 let f = "skill-profile-item-form";
                 self.drafts.remember(f, p);
                 let result = match text(p, "item[weight_percent]").trim().parse::<Decimal>() {
                     Ok(weight) => {
-                        s.put_item(
-                            db,
-                            scope,
-                            c,
-                            id,
-                            &ItemInput {
-                                skill_id: super::id(p, "item[skill_id]").unwrap_or_default(),
-                                required_level: integer(p, "item[required_level]"),
-                                criticality: text(p, "item[criticality]").into(),
-                                weight_percent: weight,
-                                mandatory: text(p, "item[mandatory]") == "true",
-                                evidence_standard: bilibi_ui::params::blank_to_none(Some(text(
-                                    p,
-                                    "item[evidence_standard]",
-                                ))),
-                            },
-                        )
-                        .await
+                        core.submit(
+                            db, scope, credential, event, "people.skills.profile.item.put",
+                            json!({"company_id":c,"profile_id":id,"skill_id":super::id(p,"item[skill_id]").unwrap_or_default(),"required_level":integer(p,"item[required_level]"),"criticality":text(p,"item[criticality]"),"weight_percent":weight.to_string(),"mandatory":text(p,"item[mandatory]")=="true","evidence_standard":bilibi_ui::params::blank_to_none(Some(text(p,"item[evidence_standard]")))}),
+                        ).await
                     }
                     Err(_) => Err(SkillsError::Invalid(vec![crate::FieldError::new(
                         "weight_percent",
@@ -266,15 +251,23 @@ impl ProfilePage {
             "add_selector" => {
                 let f = "skill-profile-selector-form";
                 self.drafts.remember(f, p);
-                let target = if text(p, "selector[target]") == "company" {
-                    Target::Company
+                let input = if text(p, "selector[target]") == "company" {
+                    json!({"company_id":c,"profile_id":id,"target_type":"company"})
                 } else {
-                    Target::Position(super::id(p, "selector[target]").unwrap_or_default())
+                    json!({"company_id":c,"profile_id":id,"target_type":"position","position_id":super::id(p,"selector[target]").unwrap_or_default()})
                 };
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.add_selector(db, scope, c, id, target).await,
+                    core.submit(
+                        db,
+                        scope,
+                        credential,
+                        event,
+                        "people.skills.profile.selector.add",
+                        input,
+                    )
+                    .await,
                     "Target added.",
                     "The requirement profile could not be changed.",
                 );
@@ -285,12 +278,12 @@ impl ProfilePage {
                     .iter()
                     .find(|r| Some(r.id) == super::id(p, "id"))
                 {
-                    let direction = if event == "move_item_up" {
-                        Direction::Up
+                    let dir = if event == "move_item_up" {
+                        "up"
                     } else {
-                        Direction::Down
+                        "down"
                     };
-                    let result = s.move_item(db, scope, c, id, item.id, direction).await;
+                    let result = core.submit(db, scope, credential, event, "people.skills.profile.item.move", json!({"company_id":c,"profile_id":id,"item_id":item.id,"direction":dir})).await;
                     self.respond(result, "Requirement moved.");
                 }
             }
@@ -324,7 +317,7 @@ impl ProfilePage {
                 return Ok(false);
             }
             "new_version" => {
-                self.new_version(db, scope, c, id).await;
+                self.new_version(db, scope, credential, c, id).await;
             }
             "discard" => {
                 self.decision(Command::Discard, label);
@@ -336,15 +329,13 @@ impl ProfilePage {
                 self.drafts.result(
                     f,
                     &mut self.flash,
-                    s.update_profile(
+                    core.submit(
                         db,
                         scope,
-                        c,
-                        id,
-                        &ProfileChanges {
-                            name: None,
-                            scale_id: super::id(p, "scale_id"),
-                        },
+                        credential,
+                        event,
+                        "people.skills.profile.update",
+                        json!({"company_id":c,"profile_id":id,"scale_id":super::id(p,"scale_id")}),
                     )
                     .await,
                     "Scale changed.",
@@ -388,25 +379,52 @@ impl ProfilePage {
                 {
                     match pending.command {
                         Command::Publish(date) => {
-                            let r = s.publish_profile(db, scope, c, id, date).await;
+                            let r = core.submit(db, scope, credential, "publish_profile", "people.skills.profile.publish", json!({"company_id":c,"profile_id":id,"effective_from":date.to_string()})).await;
                             self.respond(r, "Profile published.");
                         }
                         Command::Retire(date) => {
-                            let r = s.retire_profile(db, scope, c, id, date).await;
+                            let r = core.submit(db, scope, credential, "retire_profile", "people.skills.profile.retire", json!({"company_id":c,"profile_id":id,"effective_to":date.to_string()})).await;
                             self.respond(r, "Profile retired.");
                         }
                         Command::Discard => {
-                            let r = s.discard_profile(db, scope, c, id).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "discard_profile",
+                                    "people.skills.profile.discard",
+                                    json!({"company_id":c,"profile_id":id}),
+                                )
+                                .await;
                             if self.respond(r, "Draft discarded.") {
                                 self.redirect = Some(format!("/people/skills?company_id={c}"));
                             }
                         }
                         Command::RemoveItem(item) => {
-                            let r = s.remove_item(db, scope, c, id, item).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "remove_item",
+                                    "people.skills.profile.item.remove",
+                                    json!({"company_id":c,"profile_id":id,"item_id":item}),
+                                )
+                                .await;
                             self.respond(r, "Requirement removed.");
                         }
                         Command::RemoveSelector(selector) => {
-                            let r = s.remove_selector(db, scope, c, id, selector).await;
+                            let r = core
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "remove_selector",
+                                    "people.skills.profile.selector.remove",
+                                    json!({"company_id":c,"profile_id":id,"selector_id":selector}),
+                                )
+                                .await;
                             self.respond(r, "Target removed.");
                         }
                     }
@@ -438,21 +456,39 @@ impl ProfilePage {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         company: i64,
         id: i64,
     ) {
         match self
             .core
-            .skills
-            .new_profile_version(db, scope, company, id)
+            .submit(
+                db,
+                scope,
+                credential,
+                "new_version",
+                "people.skills.profile.new_version",
+                json!({"company_id":company,"profile_id":id}),
+            )
             .await
         {
             Ok(new) => {
-                self.id = Some(new.profile.profile.id);
+                self.id = new
+                    .get("id")
+                    .or_else(|| {
+                        new.get("profile")
+                            .and_then(|p| p.get("profile"))
+                            .and_then(|p| p.get("id"))
+                    })
+                    .and_then(Value::as_i64);
                 self.drafts = Drafts::default();
                 self.flash.success("New draft version added.");
-                if !new.missing_levels.is_empty() {
-                    self.flash.error(&format!("The current scale version lacks required levels {}; the draft keeps its previous scale until those requirements change.",new.missing_levels.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")));
+                let missing: Vec<i32> = new
+                    .get("missing_levels")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                if !missing.is_empty() {
+                    self.flash.error(&format!("The current scale version lacks required levels {}; the draft keeps its previous scale until those requirements change.",missing.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")));
                 }
             }
             Err(e) => {
@@ -851,7 +887,10 @@ impl LiveState<Scope, Error> for ProfilePage {
                     self.id = id;
                     true
                 }
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
             };
             self.load(request.db, request.scope, changed).await?;
             let redirect = self.redirect.take();

@@ -18,27 +18,132 @@ pub(super) fn bind(facade: Arc<Training>) -> bilibi_module_registry::Result<()> 
         )
     })
 }
-fn facade() -> bilibi_agent_api::Result<&'static Training> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static Training> {
     FACADE.get().map(Arc::as_ref).ok_or(Error::Internal.into())
 }
-fn refusal(e: TrainingError) -> bilibi_agent_api::Error {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> bilibi_agent_api::Result<T> {
+    serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
+}
+pub(super) async fn allow(
+    client: &dyn OperationClient,
+    scope: &Scope,
+    company_id: i64,
+    capability: &str,
+) -> bilibi_agent_api::Result<()> {
+    authorization::authorize_company_proof(client, scope, company_id, capability)
+        .await
+        .map_err(TrainingError::from)
+        .map_err(refusal)?;
+    Ok(())
+}
+pub(super) async fn visible(
+    tx: &MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    view_capability: &str,
+    row: impl serde::Serialize,
+    receipt: Value,
+) -> bilibi_agent_api::Result<Value> {
+    if authorization::allowed(tx.sql(), scope, company_id, view_capability).await {
+        Ok(json!(row))
+    } else {
+        Ok(receipt)
+    }
+}
+pub(super) fn refusal(e: TrainingError) -> bilibi_agent_api::Error {
     match e {
         TrainingError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         TrainingError::NotFound => bilibi_agent_api::Error::NotFound,
+        TrainingError::CompanyUnavailable => bilibi_agent_api::Error::Backend(Error::Conflict),
         TrainingError::Failed(e) => e.into(),
+        TrainingError::Invalid(errors) => {
+            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for error in errors {
+                fields
+                    .entry(error.field.to_owned())
+                    .or_default()
+                    .push(error.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(fields)
+        }
+        TrainingError::WorkforceNotCurrent(freshness) => {
+            let msg = TrainingError::WorkforceNotCurrent(freshness).to_string();
+            bilibi_agent_api::Error::InvalidInput(BTreeMap::from([("workforce".into(), vec![msg])]))
+        }
         other => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
-            "request".into(),
+            "training".into(),
             vec![other.to_string()],
         )])),
+    }
+}
+fn field_name(key: &str) -> &'static str {
+    match key {
+        "code" => "code",
+        "name" => "name",
+        "description" => "description",
+        "capacity" => "capacity",
+        "course_id" => "course_id",
+        "event_id" => "event_id",
+        "time_zone" => "time_zone",
+        "starts_local" => "starts_local",
+        "ends_local" => "ends_local",
+        "reason" => "reason",
+        "import_key" => "import_key",
+        "session_id" => "session_id",
+        "employee_id" => "employee_id",
+        "status" => "status",
+        _ => "training",
     }
 }
 pub(super) fn page_error(e: bilibi_agent_api::Error) -> TrainingError {
     match e {
         bilibi_agent_api::Error::Forbidden => TrainingError::Unauthorized,
         bilibi_agent_api::Error::NotFound => TrainingError::NotFound,
+        bilibi_agent_api::Error::Backend(Error::Conflict) => TrainingError::CompanyUnavailable,
+        bilibi_agent_api::Error::Backend(Error::NotFound) => TrainingError::NotFound,
+        bilibi_agent_api::Error::Backend(Error::Forbidden | Error::Unauthorized) => {
+            TrainingError::Unauthorized
+        }
+        bilibi_agent_api::Error::Backend(error) => TrainingError::Failed(error),
         bilibi_agent_api::Error::InvalidInput(fields) => {
+            if let Some(messages) = fields.get("workforce") {
+                if let Some(msg) = messages.first() {
+                    if let Some(ts) = msg
+                        .strip_prefix("Workforce data is stale; last confirmed ")
+                        .and_then(|s| s.split('.').next())
+                        .and_then(|raw| raw.trim().parse::<jiff::Timestamp>().ok())
+                    {
+                        return TrainingError::WorkforceNotCurrent(Freshness::Stale(ts));
+                    }
+                    return TrainingError::WorkforceNotCurrent(Freshness::Unavailable(msg.clone()));
+                }
+            }
             for candidate in [
+                TrainingError::DocumentForbidden,
+                TrainingError::PassportTooLarge,
+                TrainingError::UnsupportedPassportText,
+                TrainingError::ReportPeriodUnavailable,
+                TrainingError::ReportNotConfigured,
+                TrainingError::EvaluationPolicyNotConfigured,
+                TrainingError::EffectivenessReportNotConfigured,
+                TrainingError::InvalidCheckpoints,
+                TrainingError::InvalidEvaluationSettings,
+                TrainingError::InvalidCriteria,
+                TrainingError::InvalidAnswers,
+                TrainingError::EvaluationPolicyOverlap,
+                TrainingError::InvalidEvaluationPeriod,
+                TrainingError::EvaluationReasonRequired,
+                TrainingError::SessionNotFinished,
+                TrainingError::EvaluationPolicyUnavailable,
+                TrainingError::AttendanceUnavailable,
+                TrainingError::AlreadyAnswered,
+                TrainingError::OutsideDirectTeam,
+                TrainingError::InvalidCurrencies,
                 TrainingError::CurrencyUnavailable,
+                TrainingError::OverlappingPolicy,
+                TrainingError::SupersededBudget,
+                TrainingError::BudgetBelowCommitments,
+                TrainingError::CommitmentsOutsidePeriod,
                 TrainingError::BudgetUnavailable,
                 TrainingError::BudgetExceeded,
                 TrainingError::OutsideTeam,
@@ -46,10 +151,30 @@ pub(super) fn page_error(e: bilibi_agent_api::Error) -> TrainingError {
                 TrainingError::SelfApproval,
                 TrainingError::NotOwner,
                 TrainingError::ReasonRequired,
+                TrainingError::ItemsRequired,
                 TrainingError::InvalidTransition,
+                TrainingError::SupersededPlan,
+                TrainingError::InvalidPeriod,
+                TrainingError::RequestUnapproved,
                 TrainingError::InvalidLearningValues,
+                TrainingError::Unauthorized,
+                TrainingError::NotFound,
                 TrainingError::CompanyUnavailable,
                 TrainingError::CourseUnavailable,
+                TrainingError::EventUnavailable,
+                TrainingError::CapacityExceeded,
+                TrainingError::SessionUnavailable,
+                TrainingError::AttendanceEmployeeUnavailable,
+                TrainingError::ImportConflict,
+                TrainingError::InvalidRecord,
+                TrainingError::AttendanceCapacityExceeded,
+                TrainingError::InvalidPdf,
+                TrainingError::ArtifactPolicy,
+                TrainingError::AmbiguousTime,
+                TrainingError::NonexistentTime,
+                TrainingError::InvalidTimeZoneOrTime,
+                TrainingError::InvalidTimeRange,
+                TrainingError::CourseChanged,
             ] {
                 if fields
                     .values()
@@ -59,7 +184,19 @@ pub(super) fn page_error(e: bilibi_agent_api::Error) -> TrainingError {
                     return candidate;
                 }
             }
-            TrainingError::InvalidLearningValues
+            let list: Vec<FieldError> = fields
+                .into_iter()
+                .flat_map(|(field, messages)| {
+                    messages
+                        .into_iter()
+                        .map(move |message| FieldError::new(field_name(&field), message))
+                })
+                .collect();
+            if list.is_empty() {
+                TrainingError::InvalidLearningValues
+            } else {
+                TrainingError::Invalid(list)
+            }
         }
         _ => TrainingError::InvalidLearningValues,
     }

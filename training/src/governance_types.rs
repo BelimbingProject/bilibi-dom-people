@@ -47,6 +47,7 @@ pub struct NewLearningPlan {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NewLearningPlanItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<i64>,
     pub need: String,
     pub expected_result: String,

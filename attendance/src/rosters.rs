@@ -239,11 +239,6 @@ impl Attendance {
         if old.is_none() && kind == "none" {
             return Ok(Applied::Unchanged(None));
         }
-        if let Some(existing) = old.as_ref().filter(|entry| {
-            entry["kind"] == kind && entry["shift_template_id"].as_i64() == template
-        }) {
-            return Ok(Applied::Unchanged(Some(decode(existing.clone())?)));
-        }
         if let Some(id) = template {
             if tx
                 .sql()

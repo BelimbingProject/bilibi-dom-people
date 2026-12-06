@@ -6,8 +6,7 @@ use crate::{
     ASSESSMENTS_MANAGE, ASSESSMENTS_REVIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW,
     REASSESSMENTS_SUBMIT, SELF_VIEW,
 };
-use bilibi_database::Db;
-use bilibi_database::Error;
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -24,9 +23,8 @@ impl Skills {
         input: &AssessmentInput,
     ) -> Result<Assessment> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let input = assessments::normalize(input)?;
-        let mut w = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -34,10 +32,32 @@ impl Skills {
                 "submit_assessment",
             )
             .await?;
+        let (row, replay) = self
+            .submit_assessment_in(&mut tx, scope, company_id, input)
+            .await?;
+        if replay {
+            tx.rollback().await?;
+        } else {
+            tx.commit().await?;
+        }
+        Ok(row)
+    }
+
+    pub(crate) async fn submit_assessment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        input: &AssessmentInput,
+    ) -> Result<(Assessment, bool)> {
+        let input = assessments::normalize(input)?;
+        let mut w = self
+            .guard_in(tx, scope, company_id, ASSESSMENTS_SUBMIT)
+            .await?;
         // Company -> employment -> assessment. This also fences account
         // relinking (which takes the company lock) while we prove this is not self.
         self.workforce
-            .lock_working_employee(&w.tx, scope, company_id, input.employee_id)
+            .lock_working_employee(&*w.tx, scope, company_id, input.employee_id)
             .await?;
         self.workforce
             .employee(w.sql(), scope, company_id, input.employee_id)
@@ -56,12 +76,10 @@ impl Skills {
             return Err(SkillsError::OutOfReach);
         }
         if let Some(row) = assessments::replay(&w, &input).await? {
-            w.tx.rollback().await?;
-            return Ok(row);
+            return Ok((row, true));
         }
         let row = assessments::insert(self, &mut w, scope, &input).await?;
-        w.tx.commit().await?;
-        Ok(row)
+        Ok((row, false))
     }
 
     /// Verifies or returns pending work within reach. Both the assessor and
@@ -76,8 +94,8 @@ impl Skills {
         note: Option<&str>,
     ) -> Result<Assessment> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -85,10 +103,29 @@ impl Skills {
                 "review_assessment",
             )
             .await?;
+        let row = self
+            .review_assessment_in(&mut tx, scope, company_id, assessment_id, decision, note)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    pub(crate) async fn review_assessment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        assessment_id: i64,
+        decision: ReviewDecision,
+        note: Option<&str>,
+    ) -> Result<Assessment> {
+        let mut w = self
+            .guard_in(tx, scope, company_id, ASSESSMENTS_REVIEW)
+            .await?;
         let note = assessments::note(note, decision)?;
         let subject = assessments::get(w.sql(), w.tenant, company_id, assessment_id).await?;
         self.workforce
-            .lock_employee_subject(&w.tx, scope, company_id, subject.employee_id)
+            .lock_employee_subject(&*w.tx, scope, company_id, subject.employee_id)
             .await?;
         let row = assessments::lock(&w, assessment_id).await?;
         if row.status != "pending_review" {
@@ -111,9 +148,7 @@ impl Skills {
             ReviewDecision::Verify => "verified",
             ReviewDecision::Return => "returned",
         };
-        let row = assessments::decide(&mut w, row, kind, note).await?;
-        w.tx.commit().await?;
-        Ok(row)
+        assessments::decide(&mut w, row, kind, note).await
     }
 
     /// Finalizes verified work with the independent approve capability.
@@ -127,8 +162,8 @@ impl Skills {
         assessment_id: i64,
     ) -> Result<Assessment> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -136,9 +171,26 @@ impl Skills {
                 "finalize_assessment",
             )
             .await?;
+        let row = self
+            .finalize_assessment_in(&mut tx, scope, company_id, assessment_id)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
+    pub(crate) async fn finalize_assessment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        assessment_id: i64,
+    ) -> Result<Assessment> {
+        let mut w = self
+            .guard_in(tx, scope, company_id, ASSESSMENTS_APPROVE)
+            .await?;
         let subject = assessments::get(w.sql(), w.tenant, company_id, assessment_id).await?;
         self.workforce
-            .lock_employee_subject(&w.tx, scope, company_id, subject.employee_id)
+            .lock_employee_subject(&*w.tx, scope, company_id, subject.employee_id)
             .await?;
         let row = assessments::lock(&w, assessment_id).await?;
         if row.status != "verified" {
@@ -156,7 +208,6 @@ impl Skills {
         let row = assessments::decide(&mut w, row, "finalized", None).await?;
         assessments::refresh_score(&mut w, &row).await?;
         crate::actions::close_after_finalization(&mut w, &row).await?;
-        w.tx.commit().await?;
         Ok(row)
     }
 

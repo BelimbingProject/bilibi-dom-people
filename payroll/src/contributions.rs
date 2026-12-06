@@ -179,12 +179,10 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("intake", "people.payroll.run.intake"),
         ("intake_mapped", "people.payroll.run.intake_mapped"),
         ("intake_attendance", "people.payroll.run.intake_attendance"),
+        ("generate_report", "people.payroll.report.generate"),
+        ("generate_payslip", "people.payroll.payslip.generate"),
     ],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &["generate_report", "generate_payslip"],
-        reason: "Payroll report and payslip PDFs are reserved through Artifacts, which takes its own database connection outside a contract commit.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/payroll.runs", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: bilibi_module_registry::contributions::Method::Get, path: "/people/payroll/runs", service: crate::web::RUN_PAGES, operation: "runs",

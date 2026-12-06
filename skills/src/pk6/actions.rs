@@ -11,6 +11,7 @@ use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest},
     Tab, Tabs,
 };
+use serde_json::json;
 
 struct Pending {
     company: i64,
@@ -282,6 +283,7 @@ impl Actions {
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> Result<bool> {
         let event = text(payload, "type");
@@ -323,26 +325,101 @@ impl Actions {
                     {
                         return Ok(true);
                     }
-                    let s = &self.core.skills;
-                    let result = match &p.command {
-                        Command::Propose(a) => s.propose_action(db, scope, p.company, a).await,
-                        Command::Approve(id) => s.approve_action(db, scope, p.company, *id).await,
-                        Command::Start(id) => s.start_action(db, scope, p.company, *id).await,
+                    let managed = self
+                        .company
+                        .allowed(db, &self.core, scope, ACTIONS_MANAGE)
+                        .await;
+                    let (ev, contract, body) = match &p.command {
+                        Command::Propose(a) => (
+                            "propose_action",
+                            "people.skills.action.propose",
+                            action_json(p.company, a),
+                        ),
+                        Command::Approve(id) => (
+                            "approve_action",
+                            "people.skills.action.approve",
+                            json!({"company_id": p.company, "action_id": id}),
+                        ),
+                        Command::Start(id) => {
+                            if managed {
+                                (
+                                    "start_action_managed",
+                                    "people.skills.action.start_managed",
+                                    json!({"company_id": p.company, "action_id": id}),
+                                )
+                            } else {
+                                (
+                                    "start_action",
+                                    "people.skills.action.start",
+                                    json!({"company_id": p.company, "action_id": id}),
+                                )
+                            }
+                        }
                         Command::Hold(id, reason) => {
-                            s.hold_action(db, scope, p.company, *id, reason).await
+                            if managed {
+                                (
+                                    "hold_action_managed",
+                                    "people.skills.action.hold_managed",
+                                    json!({"company_id": p.company, "action_id": id, "reason": reason}),
+                                )
+                            } else {
+                                (
+                                    "hold_action",
+                                    "people.skills.action.hold",
+                                    json!({"company_id": p.company, "action_id": id, "reason": reason}),
+                                )
+                            }
                         }
                         Command::Complete(id, evidence, due) => {
-                            s.complete_action(db, scope, p.company, *id, evidence, *due)
-                                .await
+                            if managed {
+                                (
+                                    "complete_action_managed",
+                                    "people.skills.action.complete_managed",
+                                    json!({"company_id": p.company, "action_id": id, "evidence": evidence, "reassessment_due_on": due.to_string()}),
+                                )
+                            } else {
+                                (
+                                    "complete_action",
+                                    "people.skills.action.complete",
+                                    json!({"company_id": p.company, "action_id": id, "evidence": evidence, "reassessment_due_on": due.to_string()}),
+                                )
+                            }
                         }
                         Command::Cancel(id, reason) => {
-                            s.cancel_action(db, scope, p.company, *id, reason).await
+                            if managed {
+                                (
+                                    "cancel_action_managed",
+                                    "people.skills.action.cancel_managed",
+                                    json!({"company_id": p.company, "action_id": id, "reason": reason}),
+                                )
+                            } else {
+                                (
+                                    "cancel_action",
+                                    "people.skills.action.cancel",
+                                    json!({"company_id": p.company, "action_id": id, "reason": reason}),
+                                )
+                            }
                         }
                         Command::Link(id, assessment) => {
-                            s.link_action_reassessment(db, scope, p.company, *id, *assessment)
-                                .await
+                            if managed {
+                                (
+                                    "link_action_managed",
+                                    "people.skills.action.link_managed",
+                                    json!({"company_id": p.company, "action_id": id, "assessment_id": assessment}),
+                                )
+                            } else {
+                                (
+                                    "link_action",
+                                    "people.skills.action.link",
+                                    json!({"company_id": p.company, "action_id": id, "assessment_id": assessment}),
+                                )
+                            }
                         }
                     };
+                    let result = self
+                        .core
+                        .submit(db, scope, credential, ev, contract, body)
+                        .await;
                     if matches!(p.command, Command::Propose(_)) {
                         self.errors = match &result {
                             Err(SkillsError::Invalid(errors)) => errors.clone(),
@@ -946,6 +1023,45 @@ impl Actions {
         .map_err(|_| Error::Internal)
     }
 }
+fn action_json(c: i64, a: &ActionInput) -> Value {
+    let mut b = match &a.source {
+        ActionSource::Assessment(id) => json!({"source_type":"assessment","assessment_id":id}),
+        ActionSource::Manual {
+            employee_id,
+            skill_id,
+            starting_level,
+            target_level,
+            criticality,
+            mandatory,
+            reason,
+        } => json!({
+            "source_type":"manual","employee_id":employee_id,"skill_id":skill_id,"starting_level":starting_level,"target_level":target_level,"criticality":criticality,"mandatory":mandatory,"reason":reason
+        }),
+    };
+    let o = b.as_object_mut().expect("object");
+    for (k, v) in [
+        ("company_id", json!(c)),
+        ("action_type_id", json!(a.plan.action_type_id)),
+        ("owner_employee_id", json!(a.plan.owner_employee_id)),
+        (
+            "coordinator_employee_id",
+            json!(a.plan.coordinator_employee_id),
+        ),
+        ("provider_employee_id", json!(a.plan.provider_employee_id)),
+        ("provider_name", json!(a.plan.provider_name)),
+        ("objective", json!(a.plan.objective)),
+        ("intervention", json!(a.plan.intervention)),
+        ("expected_evidence", json!(a.plan.expected_evidence)),
+        ("next_steps", json!(a.plan.next_steps)),
+        ("start_on", json!(a.plan.start_on.map(|d| d.to_string()))),
+        ("due_on", json!(a.plan.due_on.map(|d| d.to_string()))),
+        ("request_key", json!(a.request_key)),
+    ] {
+        o.insert(k.into(), v);
+    }
+    b
+}
+
 const ACTION_FIELDS: &[&str] = &[
     "assessment_id",
     "action_type_id",
@@ -969,7 +1085,10 @@ impl LiveState<Scope, Error> for Actions {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(p) => self.event(request.db, request.scope, p).await?,
+                LiveInput::Event(p) => {
+                    self.event(request.db, request.scope, request.credential, p)
+                        .await?
+                }
                 LiveInput::Params(q) => {
                     let company = params::positive_id(q.get("company_id").map(String::as_str));
                     if self.company.id != company {

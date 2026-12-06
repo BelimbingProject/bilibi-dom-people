@@ -281,8 +281,11 @@ impl Reviews {
     pub async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
+        contracts: &bilibi_agent_api::page::PageContracts,
+        service: &'static str,
         training: &Training,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> DbResult<Option<(StatusKind, String)>> {
         let event = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -382,11 +385,33 @@ impl Reviews {
             let Some((task, values, reason)) = self.pending.take() else {
                 return Ok(None);
             };
-            match training
-                .answer_evaluation(db, scope, company, task.review.id, &values, &reason)
+            let (event_name, contract) = if self.own() {
+                ("confirm_evaluation", "people.training.evaluation.answer")
+            } else {
+                ("confirm_answer", "people.training.effectiveness.answer")
+            };
+            let result = contracts
+                .submit(
+                    db,
+                    &bilibi_agent_api::page::Call {
+                        scope,
+                        credential,
+                        service,
+                        event: event_name,
+                        contract,
+                    },
+                    serde_json::json!({
+                        "company_id": company,
+                        "review_id": task.review.id,
+                        "values": values,
+                        "reason": reason,
+                    }),
+                )
                 .await
-            {
-                Ok(_) => {
+                .map(|_| ())
+                .map_err(crate::learning_agent::page_error);
+            match result {
+                Ok(()) => {
                     self.selected = None;
                     return Ok(Some((
                         StatusKind::Success,

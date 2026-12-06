@@ -60,7 +60,7 @@ pub(crate) async fn list_categories(
 }
 
 /// One category of the company, or `None`.
-pub(crate) async fn get_category(w: &Write<'_>, id: i64) -> Result<Option<Category>> {
+pub(crate) async fn get_category(w: &Write<'_, '_>, id: i64) -> Result<Option<Category>> {
     Ok(w.sql()
         .query_opt(
             &format!("SELECT {CATEGORY_COLUMNS} FROM people_skill_categories WHERE tenant_id = $1 AND company_id = $2 AND id = $3"),
@@ -73,7 +73,7 @@ pub(crate) async fn get_category(w: &Write<'_>, id: i64) -> Result<Option<Catego
 }
 
 /// One category of the company, locked for the write, or `None`.
-pub(crate) async fn lock_category(w: &Write<'_>, id: i64) -> Result<Option<Category>> {
+pub(crate) async fn lock_category(w: &Write<'_, '_>, id: i64) -> Result<Option<Category>> {
     Ok(w.sql()
         .query_opt(
             &format!("SELECT {CATEGORY_COLUMNS} FROM people_skill_categories WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE"),
@@ -86,7 +86,7 @@ pub(crate) async fn lock_category(w: &Write<'_>, id: i64) -> Result<Option<Categ
 }
 
 /// Whether the category still has an active skill.
-pub(crate) async fn has_active_skills(w: &Write<'_>, category_id: i64) -> Result<bool> {
+pub(crate) async fn has_active_skills(w: &Write<'_, '_>, category_id: i64) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skills WHERE tenant_id = $1 AND category_id = $2 AND active LIMIT 1",
@@ -101,7 +101,7 @@ pub(crate) async fn has_active_skills(w: &Write<'_>, category_id: i64) -> Result
 /// active one when the skill is (or becomes) active; otherwise
 /// `CategoryUnavailable`.
 pub(crate) async fn require_category(
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     category_id: i64,
     must_be_active: bool,
 ) -> Result<Category> {
@@ -133,7 +133,10 @@ fn code_taken() -> SkillsError {
     )])
 }
 
-pub(crate) async fn insert_category(w: &mut Write<'_>, valid: &ValidCategory) -> Result<Category> {
+pub(crate) async fn insert_category(
+    w: &mut Write<'_, '_>,
+    valid: &ValidCategory,
+) -> Result<Category> {
     if taken(
         w.sql(),
         "people_skill_categories",
@@ -163,7 +166,7 @@ pub(crate) async fn insert_category(w: &mut Write<'_>, valid: &ValidCategory) ->
 }
 
 pub(crate) async fn update_category(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     current: Category,
     valid: ValidCategory,
 ) -> Result<Category> {
@@ -185,7 +188,7 @@ pub(crate) async fn update_category(
 }
 
 pub(crate) async fn set_category_active(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     current: Category,
     active: bool,
 ) -> Result<Category> {
@@ -227,7 +230,7 @@ pub(crate) async fn list_skills(
 }
 
 /// One skill of the company, or `None`.
-pub(crate) async fn get_skill(w: &Write<'_>, id: i64) -> Result<Option<Skill>> {
+pub(crate) async fn get_skill(w: &Write<'_, '_>, id: i64) -> Result<Option<Skill>> {
     Ok(w.sql()
         .query_opt(
             &format!("SELECT {SKILL_COLUMNS} FROM people_skills WHERE tenant_id = $1 AND company_id = $2 AND id = $3"),
@@ -259,7 +262,7 @@ pub(crate) async fn skills_by_ids(
 }
 
 /// One skill of the company, locked for the write, or `None`.
-pub(crate) async fn lock_skill(w: &Write<'_>, id: i64) -> Result<Option<Skill>> {
+pub(crate) async fn lock_skill(w: &Write<'_, '_>, id: i64) -> Result<Option<Skill>> {
     Ok(w.sql()
         .query_opt(
             &format!("SELECT {SKILL_COLUMNS} FROM people_skills WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE"),
@@ -271,7 +274,7 @@ pub(crate) async fn lock_skill(w: &Write<'_>, id: i64) -> Result<Option<Skill>> 
         .map(skill))
 }
 
-pub(crate) async fn insert_skill(w: &mut Write<'_>, valid: &ValidSkill) -> Result<Skill> {
+pub(crate) async fn insert_skill(w: &mut Write<'_, '_>, valid: &ValidSkill) -> Result<Skill> {
     if taken(w.sql(), "people_skills", w.company_id, &valid.code).await? {
         return Err(code_taken());
     }
@@ -304,7 +307,7 @@ pub(crate) async fn insert_skill(w: &mut Write<'_>, valid: &ValidSkill) -> Resul
 }
 
 pub(crate) async fn update_skill(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     current: Skill,
     valid: ValidSkillRevision,
 ) -> Result<Skill> {
@@ -334,7 +337,7 @@ pub(crate) async fn update_skill(
 }
 
 pub(crate) async fn set_skill_active(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     current: Skill,
     active: bool,
 ) -> Result<Skill> {

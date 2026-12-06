@@ -125,7 +125,7 @@ pub(crate) async fn get(
 }
 
 /// One profile version of the company, locked for the write, or `None`.
-pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Option<Profile>> {
+pub(crate) async fn lock(w: &Write<'_, '_>, id: i64) -> Result<Option<Profile>> {
     w.sql()
         .query_opt(
             &format!("SELECT {} FROM people_skill_profiles WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE", columns()),
@@ -140,7 +140,7 @@ pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Option<Profile>> {
 }
 
 /// Bilimbi `lock_draft/4`: the locked profile, which must be a draft.
-pub(crate) async fn lock_draft(w: &Write<'_>, id: i64) -> Result<Profile> {
+pub(crate) async fn lock_draft(w: &Write<'_, '_>, id: i64) -> Result<Profile> {
     match lock(w, id).await? {
         None => Err(SkillsError::NotFound),
         Some(profile) if profile.status == "draft" => Ok(profile),
@@ -148,7 +148,7 @@ pub(crate) async fn lock_draft(w: &Write<'_>, id: i64) -> Result<Profile> {
     }
 }
 
-pub(crate) async fn code_exists(w: &Write<'_>, code: &str) -> Result<bool> {
+pub(crate) async fn code_exists(w: &Write<'_, '_>, code: &str) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skill_profiles WHERE tenant_id = $1 AND company_id = $2 AND code = $3 LIMIT 1",
@@ -159,7 +159,7 @@ pub(crate) async fn code_exists(w: &Write<'_>, code: &str) -> Result<bool> {
         .is_some())
 }
 
-pub(crate) async fn open_draft(w: &Write<'_>, code: &str) -> Result<bool> {
+pub(crate) async fn open_draft(w: &Write<'_, '_>, code: &str) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skill_profiles WHERE tenant_id = $1 AND company_id = $2 AND code = $3 AND status = 'draft'",
@@ -170,7 +170,7 @@ pub(crate) async fn open_draft(w: &Write<'_>, code: &str) -> Result<bool> {
         .is_some())
 }
 
-pub(crate) async fn next_version(w: &Write<'_>, code: &str) -> Result<i32> {
+pub(crate) async fn next_version(w: &Write<'_, '_>, code: &str) -> Result<i32> {
     let row = w
         .sql()
         .query_one(
@@ -183,7 +183,7 @@ pub(crate) async fn next_version(w: &Write<'_>, code: &str) -> Result<i32> {
 }
 
 /// The code's published version(s), locked for the write.
-pub(crate) async fn lock_published(w: &Write<'_>, code: &str) -> Result<Vec<Profile>> {
+pub(crate) async fn lock_published(w: &Write<'_, '_>, code: &str) -> Result<Vec<Profile>> {
     w.sql()
         .query(
             &format!("SELECT {} FROM people_skill_profiles WHERE tenant_id = $1 AND company_id = $2 AND code = $3 AND status = 'published' ORDER BY id FOR UPDATE", columns()),
@@ -198,7 +198,7 @@ pub(crate) async fn lock_published(w: &Write<'_>, code: &str) -> Result<Vec<Prof
 }
 
 /// Whether any profile version uses the scale.
-pub(crate) async fn uses_scale(w: &Write<'_>, scale_id: i64) -> Result<bool> {
+pub(crate) async fn uses_scale(w: &Write<'_, '_>, scale_id: i64) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skill_profiles WHERE tenant_id = $1 AND scale_id = $2 LIMIT 1",
@@ -293,7 +293,7 @@ pub(crate) async fn in_force(
 /// Bilimbi `after_code_history?/4`: a version starts after the published
 /// version's start, which it closes, and after every retired version's last
 /// day, so versions of one code never overlap.
-pub(crate) async fn after_code_history(w: &Write<'_>, code: &str, from: Date) -> Result<bool> {
+pub(crate) async fn after_code_history(w: &Write<'_, '_>, code: &str, from: Date) -> Result<bool> {
     let from = from.to_string();
     Ok(w.sql()
         .query_opt(
@@ -311,7 +311,7 @@ pub(crate) async fn after_code_history(w: &Write<'_>, code: &str, from: Date) ->
 /// is published or retired on or after `from` and either side targets the
 /// company or both share a position.
 pub(crate) async fn overlapping(
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     draft: &Profile,
     selectors: &[Selector],
     from: Date,
@@ -352,7 +352,7 @@ pub(crate) async fn overlapping(
 /// and positions still exposed (`known_positions` is what the Workforce
 /// position read exposed; `None` while it is unavailable).
 pub(crate) async fn validate_publishable(
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     draft: &Profile,
     items: &[Item],
     selectors: &[Selector],
@@ -412,7 +412,7 @@ pub(crate) async fn validate_publishable(
 /// A new draft version of the code against the scale, without items or
 /// selectors.
 pub(crate) async fn insert(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     code: &str,
     name: &str,
     version: i32,
@@ -439,7 +439,7 @@ pub(crate) async fn insert(
 
 /// Renames the draft and/or moves it to another scale.
 pub(crate) async fn update(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: Profile,
     name: Option<String>,
     scale_id: Option<i64>,
@@ -514,7 +514,7 @@ async fn insert_selector_row(
 
 /// Copies the source version's items and selectors onto the new draft.
 pub(crate) async fn copy_children(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: Profile,
     items: &[Item],
     selectors: &[Selector],
@@ -575,7 +575,7 @@ pub(crate) async fn copy_children(
 
 /// Adds the requirement, or replaces the one for the same skill.
 pub(crate) async fn put_item(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: &Profile,
     items: &[Item],
     input: ItemInput,
@@ -666,7 +666,7 @@ async fn resequence_sql(
 
 /// Removes the requirement and closes the gap in the sequence.
 pub(crate) async fn remove_item(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: &Profile,
     items: Vec<Item>,
     item_id: i64,
@@ -698,7 +698,11 @@ pub(crate) async fn remove_item(
 }
 
 /// Stores the items in this order.
-pub(crate) async fn resequence(w: &mut Write<'_>, draft: &Profile, items: Vec<Item>) -> Result<()> {
+pub(crate) async fn resequence(
+    w: &mut Write<'_, '_>,
+    draft: &Profile,
+    items: Vec<Item>,
+) -> Result<()> {
     let profile_id = draft.id;
     w.tx.mutate(move |sql| {
         Box::pin(async move {
@@ -711,7 +715,7 @@ pub(crate) async fn resequence(w: &mut Write<'_>, draft: &Profile, items: Vec<It
 }
 
 pub(crate) async fn insert_selector(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: &Profile,
     selector_type: &str,
     position_id: Option<i64>,
@@ -737,7 +741,7 @@ pub(crate) async fn insert_selector(
 }
 
 pub(crate) async fn remove_selector(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: &Profile,
     selector: Selector,
 ) -> Result<()> {
@@ -763,7 +767,7 @@ pub(crate) async fn remove_selector(
 
 /// Deletes a draft with its items and selectors.
 pub(crate) async fn discard(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: Profile,
     items: Vec<Item>,
     selectors: Vec<Selector>,
@@ -807,7 +811,7 @@ pub(crate) async fn discard(
 /// Publishes the draft from `from` and retires the code's previously
 /// published version the day before, in the same write.
 pub(crate) async fn publish(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: Profile,
     previous: Vec<Profile>,
     from: Date,
@@ -847,7 +851,7 @@ pub(crate) async fn publish(
 }
 
 /// Retires the published version after its last effective day.
-pub(crate) async fn retire(w: &mut Write<'_>, current: Profile, to: Date) -> Result<Profile> {
+pub(crate) async fn retire(w: &mut Write<'_, '_>, current: Profile, to: Date) -> Result<Profile> {
     let actor = w.actor;
     let to = to.to_string();
     Ok(w.tx

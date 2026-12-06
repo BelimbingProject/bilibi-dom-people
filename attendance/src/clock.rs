@@ -372,6 +372,16 @@ async fn find_event(
         .map_err(AttendanceError::Failed)
 }
 
+/// How an existing event with the same company, source and key is replayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Replay {
+    /// Device and adjustment events compare the instant the caller supplies.
+    ExactInstant,
+    /// Self-clock retries generate a fresh server instant; keep the stored
+    /// instant once the signed-in employment has been proved again.
+    KeepStoredInstant,
+}
+
 /// Bilimbi `replay_event/3`: the same facts answer the recorded event,
 /// different facts are refused.
 fn replay(
@@ -379,10 +389,11 @@ fn replay(
     employee_id: i64,
     event: &Event,
     actor: Option<i64>,
+    mode: Replay,
 ) -> Result<ClockEvent> {
     if existing.employee_id == employee_id
         && existing.event_type == event.event_type
-        && existing.occurred_at == event.occurred_at
+        && (mode == Replay::KeepStoredInstant || existing.occurred_at == event.occurred_at)
         && existing.actor_user_id == actor
     {
         Ok(existing.view())
@@ -512,13 +523,37 @@ pub(crate) async fn write(
     clocking_location_id: Option<i64>,
     max_shift_hours: i64,
 ) -> Result<RecordedClock> {
+    write_with(
+        tx,
+        scope,
+        company_id,
+        employee_id,
+        event,
+        clocking_location_id,
+        max_shift_hours,
+        Replay::ExactInstant,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_with(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company_id: i64,
+    employee_id: i64,
+    event: Event,
+    clocking_location_id: Option<i64>,
+    max_shift_hours: i64,
+    mode: Replay,
+) -> Result<RecordedClock> {
     let tenant = scope.tenant();
     let actor = Some(scope.user());
     if let Some(existing) =
         find_event(tx.sql(), tenant, company_id, &event.source, &event.key).await?
     {
         return Ok(RecordedClock {
-            event: replay(&existing, employee_id, &event, actor)?,
+            event: replay(&existing, employee_id, &event, actor, mode)?,
             changed: false,
         });
     }

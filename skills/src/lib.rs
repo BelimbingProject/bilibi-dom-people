@@ -32,6 +32,10 @@ mod action_api;
 mod action_rows;
 mod action_types;
 mod actions;
+mod agent;
+mod agent_actions;
+mod agent_assessments;
+mod agent_catalog;
 mod assessment_api;
 mod assessment_types;
 mod assessments;
@@ -52,6 +56,7 @@ mod rows;
 mod scales;
 mod standing;
 mod validate;
+mod write_in;
 
 pub use action_types::*;
 pub use assessment_types::*;
@@ -520,15 +525,15 @@ pub struct Skills {
 
 /// A write's standing: the company lock is held on the transaction, and
 /// authorization is rechecked under it after the company read proved current.
-struct Write<'a> {
-    tx: MutationTransaction<'a>,
+struct Write<'a, 'c> {
+    tx: &'a mut MutationTransaction<'c>,
     tenant: i64,
     company_id: i64,
     actor: i64,
 }
-impl<'a> Write<'a> {
+impl<'c> Write<'_, 'c> {
     /// The transaction, for the reads that decide a refusal before the write.
-    fn sql(&self) -> &Transaction<'a> {
+    fn sql(&self) -> &Transaction<'c> {
         self.tx.sql()
     }
 }
@@ -563,12 +568,14 @@ impl Skills {
         new: &NewCategory,
     ) -> Result<Category> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::new_category(new)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "create_category")
+        validate::new_category(new)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "create_category")
             .await?;
-        let category = catalog::insert_category(&mut write, &valid).await?;
-        write.tx.commit().await?;
+        let category = self
+            .create_category_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
         Ok(category)
     }
 
@@ -582,15 +589,14 @@ impl Skills {
         revision: &CategoryRevision,
     ) -> Result<Category> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::category_revision(revision)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "update_category")
+        validate::category_revision(revision)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "update_category")
             .await?;
-        let current = catalog::lock_category(&write, category_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        let category = catalog::update_category(&mut write, current, valid).await?;
-        write.tx.commit().await?;
+        let category = self
+            .update_category_in(&mut tx, scope, company_id, category_id, revision)
+            .await?;
+        tx.commit().await?;
         Ok(category)
     }
 
@@ -605,8 +611,8 @@ impl Skills {
         active: bool,
     ) -> Result<Category> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -614,18 +620,14 @@ impl Skills {
                 "set_category_active",
             )
             .await?;
-        let current = catalog::lock_category(&write, category_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if !active && catalog::has_active_skills(&write, current.id).await? {
-            return Err(SkillsError::CategoryInUse);
+        let (category, changed) = self
+            .set_category_active_in(&mut tx, scope, company_id, category_id, active)
+            .await?;
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
         }
-        if current.active == active {
-            write.tx.rollback().await?;
-            return Ok(current);
-        }
-        let category = catalog::set_category_active(&mut write, current, active).await?;
-        write.tx.commit().await?;
         Ok(category)
     }
 
@@ -656,13 +658,14 @@ impl Skills {
         new: &NewSkill,
     ) -> Result<Skill> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::new_skill(new)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "create_skill")
+        validate::new_skill(new)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "create_skill")
             .await?;
-        catalog::require_category(&write, valid.category_id, true).await?;
-        let skill = catalog::insert_skill(&mut write, &valid).await?;
-        write.tx.commit().await?;
+        let skill = self
+            .create_skill_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
         Ok(skill)
     }
 
@@ -678,16 +681,14 @@ impl Skills {
         revision: &SkillRevision,
     ) -> Result<Skill> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::skill_revision(revision)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "update_skill")
+        validate::skill_revision(revision)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "update_skill")
             .await?;
-        let current = catalog::lock_skill(&write, skill_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        catalog::require_category(&write, valid.category_id, current.active).await?;
-        let skill = catalog::update_skill(&mut write, current, valid).await?;
-        write.tx.commit().await?;
+        let skill = self
+            .update_skill_in(&mut tx, scope, company_id, skill_id, revision)
+            .await?;
+        tx.commit().await?;
         Ok(skill)
     }
 
@@ -702,8 +703,8 @@ impl Skills {
         active: bool,
     ) -> Result<Skill> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -711,18 +712,14 @@ impl Skills {
                 "set_skill_active",
             )
             .await?;
-        let current = catalog::lock_skill(&write, skill_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if active {
-            catalog::require_category(&write, current.category_id, true).await?;
+        let (skill, changed) = self
+            .set_skill_active_in(&mut tx, scope, company_id, skill_id, active)
+            .await?;
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
         }
-        if current.active == active {
-            write.tx.rollback().await?;
-            return Ok(current);
-        }
-        let skill = catalog::set_skill_active(&mut write, current, active).await?;
-        write.tx.commit().await?;
         Ok(skill)
     }
 
@@ -745,15 +742,14 @@ impl Skills {
         new: &NewScale,
     ) -> Result<Scale> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::new_scale(new)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "create_scale")
+        validate::new_scale(new)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "create_scale")
             .await?;
-        if scales::code_exists(&write, &valid.code).await? {
-            return Err(SkillsError::CodeExists);
-        }
-        let scale = scales::insert(&mut write, &valid.code, &valid.name, 1).await?;
-        write.tx.commit().await?;
+        let scale = self
+            .create_scale_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
         Ok(scale)
     }
 
@@ -767,8 +763,8 @@ impl Skills {
         scale_id: i64,
     ) -> Result<Scale> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -776,17 +772,10 @@ impl Skills {
                 "new_scale_version",
             )
             .await?;
-        let source = scales::get(&write, scale_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if scales::open_draft(&write, &source.code).await? {
-            return Err(SkillsError::DraftExists);
-        }
-        let version = scales::next_version(&write, &source.code).await?;
-        let draft = scales::insert(&mut write, &source.code, &source.name, version).await?;
-        let levels = scales::levels_of(write.sql(), source.id).await?;
-        let scale = scales::copy_levels(&mut write, draft, &levels).await?;
-        write.tx.commit().await?;
+        let scale = self
+            .new_scale_version_in(&mut tx, scope, company_id, scale_id)
+            .await?;
+        tx.commit().await?;
         Ok(scale)
     }
 
@@ -800,13 +789,14 @@ impl Skills {
         name: &str,
     ) -> Result<Scale> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let name = validate::name(name)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "rename_scale")
+        validate::name(name)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "rename_scale")
             .await?;
-        let draft = scales::lock_draft(&write, scale_id).await?;
-        let scale = scales::rename(&mut write, draft, name).await?;
-        write.tx.commit().await?;
+        let scale = self
+            .rename_scale_in(&mut tx, scope, company_id, scale_id, name)
+            .await?;
+        tx.commit().await?;
         Ok(scale)
     }
 
@@ -822,13 +812,14 @@ impl Skills {
         level: &Level,
     ) -> Result<Level> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::level(level)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "put_scale_level")
+        validate::level(level)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "put_scale_level")
             .await?;
-        let draft = scales::lock_draft(&write, scale_id).await?;
-        let level = scales::put_level(&mut write, &draft, valid).await?;
-        write.tx.commit().await?;
+        let level = self
+            .put_scale_level_in(&mut tx, scope, company_id, scale_id, level)
+            .await?;
+        tx.commit().await?;
         Ok(level)
     }
 
@@ -843,8 +834,8 @@ impl Skills {
         level: i32,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -852,9 +843,9 @@ impl Skills {
                 "delete_scale_level",
             )
             .await?;
-        let draft = scales::lock_draft(&write, scale_id).await?;
-        scales::delete_level(&mut write, &draft, level).await?;
-        write.tx.commit().await?;
+        self.delete_scale_level_in(&mut tx, scope, company_id, scale_id, level)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -870,17 +861,13 @@ impl Skills {
         scale_id: i64,
     ) -> Result<Scale> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "publish_scale")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "publish_scale")
             .await?;
-        let draft = scales::lock_draft(&write, scale_id).await?;
-        let levels = scales::levels_of(write.sql(), draft.id).await?;
-        if !validate::publishable_levels(&levels) {
-            return Err(SkillsError::InvalidLevels);
-        }
-        let previous = scales::lock_published(&write, &draft.code).await?;
-        let scale = scales::publish(&mut write, draft, levels, previous).await?;
-        write.tx.commit().await?;
+        let scale = self
+            .publish_scale_in(&mut tx, scope, company_id, scale_id)
+            .await?;
+        tx.commit().await?;
         Ok(scale)
     }
 
@@ -893,17 +880,13 @@ impl Skills {
         scale_id: i64,
     ) -> Result<Scale> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "retire_scale")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "retire_scale")
             .await?;
-        let scale = scales::lock(&write, scale_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if scale.status != "published" {
-            return Err(SkillsError::NotPublished);
-        }
-        let scale = scales::retire(&mut write, scale).await?;
-        write.tx.commit().await?;
+        let scale = self
+            .retire_scale_in(&mut tx, scope, company_id, scale_id)
+            .await?;
+        tx.commit().await?;
         Ok(scale)
     }
 
@@ -917,16 +900,12 @@ impl Skills {
         scale_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "discard_scale")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "discard_scale")
             .await?;
-        let draft = scales::lock_draft(&write, scale_id).await?;
-        if profiles::uses_scale(&write, draft.id).await? {
-            return Err(SkillsError::ScaleInUse);
-        }
-        let levels = scales::levels_of(write.sql(), draft.id).await?;
-        scales::discard(&mut write, draft, levels).await?;
-        write.tx.commit().await?;
+        self.discard_scale_in(&mut tx, scope, company_id, scale_id)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -982,16 +961,14 @@ impl Skills {
         new: &NewProfile,
     ) -> Result<Profile> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::new_profile(new)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "create_profile")
+        validate::new_profile(new)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "create_profile")
             .await?;
-        let scale = scales::require_published(&write, valid.scale_id).await?;
-        if profiles::code_exists(&write, &valid.code).await? {
-            return Err(SkillsError::CodeExists);
-        }
-        let profile = profiles::insert(&mut write, &valid.code, &valid.name, 1, scale.id).await?;
-        write.tx.commit().await?;
+        let profile = self
+            .create_profile_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
         Ok(profile)
     }
 
@@ -1007,32 +984,18 @@ impl Skills {
         changes: &ProfileChanges,
     ) -> Result<Profile> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let name = changes.name.as_deref().map(validate::name).transpose()?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "update_profile")
+        changes.name.as_deref().map(validate::name).transpose()?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "update_profile")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let scale_id = match changes.scale_id {
-            Some(scale_id) => {
-                let scale = scales::require_published(&write, scale_id).await?;
-                let levels = scales::level_numbers(write.sql(), scale.id).await?;
-                let items = profiles::items(write.sql(), draft.id).await?;
-                if items
-                    .iter()
-                    .any(|item| !levels.contains(&item.required_level))
-                {
-                    return Err(SkillsError::LevelNotOnScale);
-                }
-                Some(scale.id)
-            }
-            None => None,
-        };
-        if name.is_none() && scale_id.is_none() {
-            write.tx.rollback().await?;
-            return Ok(draft);
+        let (profile, changed) = self
+            .update_profile_in(&mut tx, scope, company_id, profile_id, changes)
+            .await?;
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
         }
-        let profile = profiles::update(&mut write, draft, name, scale_id).await?;
-        write.tx.commit().await?;
         Ok(profile)
     }
 
@@ -1049,8 +1012,8 @@ impl Skills {
         profile_id: i64,
     ) -> Result<NewProfileVersion> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -1058,25 +1021,11 @@ impl Skills {
                 "new_profile_version",
             )
             .await?;
-        let source = profiles::lock(&write, profile_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if profiles::open_draft(&write, &source.code).await? {
-            return Err(SkillsError::DraftExists);
-        }
-        let items = profiles::items(write.sql(), source.id).await?;
-        let selectors = profiles::selectors(write.sql(), source.id).await?;
-        let (scale_id, missing_levels) =
-            scales::current_scale(&write, source.scale_id, &items).await?;
-        let version = profiles::next_version(&write, &source.code).await?;
-        let draft =
-            profiles::insert(&mut write, &source.code, &source.name, version, scale_id).await?;
-        let profile = profiles::copy_children(&mut write, draft, &items, &selectors).await?;
-        write.tx.commit().await?;
-        Ok(NewProfileVersion {
-            profile,
-            missing_levels,
-        })
+        let version = self
+            .new_profile_version_in(&mut tx, scope, company_id, profile_id)
+            .await?;
+        tx.commit().await?;
+        Ok(version)
     }
 
     /// Adds a skill requirement to a draft, or replaces the requirement for
@@ -1092,24 +1041,14 @@ impl Skills {
         input: &ItemInput,
     ) -> Result<Item> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let valid = validate::item(input)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "put_item")
+        validate::item(input)?;
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "put_item")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        match catalog::get_skill(&write, valid.skill_id).await? {
-            Some(skill) if skill.active => {}
-            _ => return Err(SkillsError::SkillUnavailable),
-        }
-        if !scales::level_numbers(write.sql(), draft.scale_id)
-            .await?
-            .contains(&valid.required_level)
-        {
-            return Err(SkillsError::LevelNotOnScale);
-        }
-        let items = profiles::items(write.sql(), draft.id).await?;
-        let item = profiles::put_item(&mut write, &draft, &items, valid).await?;
-        write.tx.commit().await?;
+        let item = self
+            .put_item_in(&mut tx, scope, company_id, profile_id, input)
+            .await?;
+        tx.commit().await?;
         Ok(item)
     }
 
@@ -1123,16 +1062,12 @@ impl Skills {
         item_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "remove_item")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "remove_item")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let items = profiles::items(write.sql(), draft.id).await?;
-        if !items.iter().any(|item| item.id == item_id) {
-            return Err(SkillsError::NotFound);
-        }
-        profiles::remove_item(&mut write, &draft, items, item_id).await?;
-        write.tx.commit().await?;
+        self.remove_item_in(&mut tx, scope, company_id, profile_id, item_id)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1148,26 +1083,17 @@ impl Skills {
         direction: Direction,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "move_item")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "move_item")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let mut items = profiles::items(write.sql(), draft.id).await?;
-        let index = items
-            .iter()
-            .position(|item| item.id == item_id)
-            .ok_or(SkillsError::NotFound)?;
-        let target = match direction {
-            Direction::Up => index.checked_sub(1),
-            Direction::Down => Some(index + 1).filter(|target| *target < items.len()),
-        };
-        let Some(target) = target else {
-            write.tx.rollback().await?;
-            return Ok(());
-        };
-        items.swap(index, target);
-        profiles::resequence(&mut write, &draft, items).await?;
-        write.tx.commit().await?;
+        let changed = self
+            .move_item_in(&mut tx, scope, company_id, profile_id, item_id, direction)
+            .await?;
+        if changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(())
     }
 
@@ -1193,29 +1119,13 @@ impl Skills {
                 return Err(SkillsError::PositionUnavailable);
             }
         }
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "add_selector")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "add_selector")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let (selector_type, position_id) = match target {
-            Target::Company => ("company", None),
-            Target::Position(id) => ("position", Some(id)),
-        };
-        let existing = profiles::selectors(write.sql(), draft.id).await?;
-        if existing
-            .iter()
-            .any(|selector| selector.selector_type != selector_type)
-        {
-            return Err(SkillsError::MixedSelectors);
-        }
-        if existing.iter().any(|selector| {
-            selector.selector_type == selector_type && selector.position_id == position_id
-        }) {
-            return Err(SkillsError::DuplicateSelector);
-        }
-        let selector =
-            profiles::insert_selector(&mut write, &draft, selector_type, position_id).await?;
-        write.tx.commit().await?;
+        let selector = self
+            .add_selector_in(&mut tx, scope, company_id, profile_id, target, false)
+            .await?;
+        tx.commit().await?;
         Ok(selector)
     }
 
@@ -1229,17 +1139,12 @@ impl Skills {
         selector_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "remove_selector")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "remove_selector")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let selector = profiles::selectors(write.sql(), draft.id)
-            .await?
-            .into_iter()
-            .find(|selector| selector.id == selector_id)
-            .ok_or(SkillsError::NotFound)?;
-        profiles::remove_selector(&mut write, &draft, selector).await?;
-        write.tx.commit().await?;
+        self.remove_selector_in(&mut tx, scope, company_id, profile_id, selector_id)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1252,14 +1157,12 @@ impl Skills {
         profile_id: i64,
     ) -> Result<()> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(client, scope, company_id, CATALOG_MANAGE, "discard_profile")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, CATALOG_MANAGE, "discard_profile")
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let items = profiles::items(write.sql(), draft.id).await?;
-        let selectors = profiles::selectors(write.sql(), draft.id).await?;
-        profiles::discard(&mut write, draft, items, selectors).await?;
-        write.tx.commit().await?;
+        self.discard_profile_in(&mut tx, scope, company_id, profile_id)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1299,8 +1202,8 @@ impl Skills {
         } else {
             None
         };
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -1308,26 +1211,17 @@ impl Skills {
                 "publish_profile",
             )
             .await?;
-        let draft = profiles::lock_draft(&write, profile_id).await?;
-        let items = profiles::items(write.sql(), draft.id).await?;
-        let selectors = profiles::selectors(write.sql(), draft.id).await?;
-        profiles::validate_publishable(
-            &write,
-            &draft,
-            &items,
-            &selectors,
-            known_positions.as_deref(),
-        )
-        .await?;
-        if !profiles::after_code_history(&write, &draft.code, effective_from).await? {
-            return Err(SkillsError::NotAfterLatest);
-        }
-        if profiles::overlapping(&write, &draft, &selectors, effective_from).await? {
-            return Err(SkillsError::OverlappingProfile);
-        }
-        let previous = profiles::lock_published(&write, &draft.code).await?;
-        let profile = profiles::publish(&mut write, draft, previous, effective_from).await?;
-        write.tx.commit().await?;
+        let profile = self
+            .publish_profile_in(
+                &mut tx,
+                scope,
+                company_id,
+                profile_id,
+                effective_from,
+                known_positions.as_deref(),
+            )
+            .await?;
+        tx.commit().await?;
         Ok(profile)
     }
 
@@ -1343,8 +1237,8 @@ impl Skills {
         effective_to: Date,
     ) -> Result<Profile> {
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut write = self
-            .begin(
+        let mut tx = self
+            .begin_tx(
                 client,
                 scope,
                 company_id,
@@ -1352,20 +1246,10 @@ impl Skills {
                 "retire_profile",
             )
             .await?;
-        let profile = profiles::lock(&write, profile_id)
-            .await?
-            .ok_or(SkillsError::NotFound)?;
-        if profile.status != "published" {
-            return Err(SkillsError::NotPublished);
-        }
-        if profile
-            .effective_from
-            .is_some_and(|from| effective_to < from)
-        {
-            return Err(SkillsError::InvalidDate);
-        }
-        let profile = profiles::retire(&mut write, profile, effective_to).await?;
-        write.tx.commit().await?;
+        let profile = self
+            .retire_profile_in(&mut tx, scope, company_id, profile_id, effective_to)
+            .await?;
+        tx.commit().await?;
         Ok(profile)
     }
 
@@ -1455,12 +1339,13 @@ impl Skills {
     ) -> Result<Policy> {
         let client = db.get_mut().await.map_err(Error::from)?;
         policy::validate(changes)?;
-        let mut write = self
-            .begin(client, scope, company_id, POLICY_MANAGE, "put_policy")
+        let mut tx = self
+            .begin_tx(client, scope, company_id, POLICY_MANAGE, "put_policy")
             .await?;
-        policy::put(&self.settings, &mut write.tx, scope, company_id, changes).await?;
-        let resolved = policy::get(&self.settings, write.sql(), scope, company_id).await?;
-        write.tx.commit().await?;
+        let resolved = self
+            .put_policy_in(&mut tx, scope, company_id, changes)
+            .await?;
+        tx.commit().await?;
         Ok(resolved)
     }
 
@@ -1481,29 +1366,40 @@ impl Skills {
     }
 
     /// Authorizes the capability for the company, proves the company read
-    /// current, and begins the mutation transaction holding the company's
-    /// writable lock. Every write starts here.
-    async fn begin<'a>(
+    /// current, and begins the mutation transaction.
+    async fn begin_tx<'a>(
         &self,
         client: &'a mut Client,
         scope: &Scope,
         company_id: i64,
         capability: &str,
         action: &str,
-    ) -> Result<Write<'a>> {
+    ) -> Result<MutationTransaction<'a>> {
         authorization::authorize(&*client, scope, company_id, capability).await?;
         self.current_company(&*client, scope, company_id).await?;
-        let tx = self
+        Ok(self
             .mutations
             .begin(
                 client,
                 scope.mutation_context(format!("people.skills.{action}")),
             )
-            .await?;
+            .await?)
+    }
+
+    /// Holds the company's writable lock and rechecks capability and current
+    /// company standing on an already-open mutation transaction.
+    async fn guard_in<'a, 'c>(
+        &self,
+        tx: &'a mut MutationTransaction<'c>,
+        scope: &Scope,
+        company_id: i64,
+        capability: &str,
+    ) -> Result<Write<'a, 'c>> {
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         // A grant may have been revoked while this write waited for the
         // company lock. Authorize again on the transaction before mutating.
         authorization::authorize(tx.sql(), scope, company_id, capability).await?;
+        self.current_company(tx.sql(), scope, company_id).await?;
         Ok(Write {
             tx,
             tenant: scope.tenant(),

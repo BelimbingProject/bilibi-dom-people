@@ -4,10 +4,9 @@ use crate::{
     action_rows::{self, Event},
     assessments, catalog, policy, Action, ActionGroup, ActionInput, ActionPlan, ActionReassessment,
     ActionSource, ActionType, ActionView, Assessment, NewActionType, Result, Skills, SkillsError,
-    Write, ACTIONS_MANAGE, ACTIONS_UPDATE,
+    Write, ACTIONS_UPDATE,
 };
 use bilibi_database::{Error, Result as DbResult};
-use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use jiff::civil::{Date, DateTime};
 use tokio_postgres::{GenericClient, Row};
@@ -87,7 +86,10 @@ pub(crate) async fn get_type(
 ) -> Result<ActionType> {
     client.query_opt(&format!("SELECT {TYPE_COLUMNS} FROM people_skill_action_types WHERE tenant_id=$1 AND company_id=$2 AND id=$3"), &[&tenant,&company,&id]).await.map_err(Error::from)?.as_ref().map(type_row).ok_or(SkillsError::NotFound)
 }
-pub(crate) async fn create_type(w: &mut Write<'_>, input: &NewActionType) -> Result<ActionType> {
+pub(crate) async fn create_type(
+    w: &mut Write<'_, '_>,
+    input: &NewActionType,
+) -> Result<ActionType> {
     let valid = crate::validate::new_scale(&crate::NewScale {
         code: input.code.clone(),
         name: input.name.clone(),
@@ -103,7 +105,7 @@ pub(crate) async fn create_type(w: &mut Write<'_>, input: &NewActionType) -> Res
     })).await?)
 }
 pub(crate) async fn set_type_active(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     old: ActionType,
     active: bool,
 ) -> Result<ActionType> {
@@ -117,7 +119,7 @@ pub(crate) async fn set_type_active(
 
 pub(crate) async fn validate_plan(
     skills: &Skills,
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     scope: &Scope,
     input: &ActionPlan,
 ) -> Result<()> {
@@ -140,7 +142,7 @@ pub(crate) async fn validate_plan(
     for id in &ids {
         match skills
             .workforce
-            .lock_working_employee(&w.tx, scope, w.company_id, *id)
+            .lock_working_employee(&*w.tx, scope, w.company_id, *id)
             .await
         {
             Ok(()) => {}
@@ -177,7 +179,7 @@ fn apply_plan(row: &mut Action, p: ActionPlan) {
 
 pub(crate) async fn propose(
     skills: &Skills,
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     scope: &Scope,
     input: &ActionInput,
 ) -> Result<(Action, bool)> {
@@ -254,7 +256,7 @@ pub(crate) async fn propose(
         };
     skills
         .workforce
-        .lock_working_employee(&w.tx, scope, w.company_id, employee_id)
+        .lock_working_employee(&*w.tx, scope, w.company_id, employee_id)
         .await?;
     let employee = skills
         .workforce
@@ -316,7 +318,7 @@ pub(crate) async fn propose(
 
 pub(crate) async fn revise(
     skills: &Skills,
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     scope: &Scope,
     id: i64,
     input: &ActionPlan,
@@ -337,15 +339,16 @@ pub(crate) async fn revise(
 /// proof as with_self_employee_lock, without nesting a mutation transaction.
 pub(crate) async fn progress_owner(
     skills: &Skills,
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     scope: &Scope,
+    managed: bool,
 ) -> Result<Option<i64>> {
-    if authorization::allowed(w.sql(), scope, w.company_id, ACTIONS_MANAGE).await {
+    if managed {
         return Ok(None);
     }
     let me = skills
         .workforce
-        .lock_self_employee(&w.tx, scope, w.company_id, ACTIONS_UPDATE)
+        .lock_self_employee(&*w.tx, scope, w.company_id, ACTIONS_UPDATE)
         .await
         .map_err(|e| match e {
             bilibi_people_workforce::WorkforceError::NotLinked => SkillsError::NotFound,
@@ -361,7 +364,7 @@ pub(crate) enum Progress<'a> {
     Cancel(&'a str),
 }
 pub(crate) async fn progress(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     old: Action,
     command: Progress<'_>,
 ) -> Result<Action> {
@@ -427,7 +430,7 @@ pub(crate) fn follows(a: &Assessment, action: &Action) -> bool {
             .zip(action.completed_at)
             .is_some_and(|(d, t)| d >= t.date())
 }
-pub(crate) async fn close(w: &mut Write<'_>, old: Action, a: &Assessment) -> Result<Action> {
+pub(crate) async fn close(w: &mut Write<'_, '_>, old: Action, a: &Assessment) -> Result<Action> {
     if old.status != "pending_reassessment" {
         return Err(SkillsError::NotPendingReassessment);
     }
@@ -453,7 +456,7 @@ pub(crate) async fn close(w: &mut Write<'_>, old: Action, a: &Assessment) -> Res
 /// PK3's automatic closure is part of the finalization mutation, even if
 /// that finalizer has no action-management grant. It cannot close an action
 /// for another subject, skill, or an assessment before the intervention.
-pub(crate) async fn close_after_finalization(w: &mut Write<'_>, a: &Assessment) -> Result<()> {
+pub(crate) async fn close_after_finalization(w: &mut Write<'_, '_>, a: &Assessment) -> Result<()> {
     let ids=w.sql().query("SELECT id FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='pending_reassessment' AND source_assessment_id IS DISTINCT FROM $5 AND completed_at::date <= $6::text::date ORDER BY id FOR UPDATE", &[&w.tenant,&w.company_id,&a.employee_id,&a.skill_id,&a.id,&a.assessed_on.map(|d|d.to_string())]).await.map_err(Error::from)?;
     for r in ids {
         let old = action_rows::lock(w, r.get(0)).await?;

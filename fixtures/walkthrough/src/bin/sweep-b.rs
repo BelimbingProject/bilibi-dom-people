@@ -7,13 +7,41 @@ use bilibi_module_registry::{
     Catalog, Services,
 };
 use bilibi_queue::{Config, Executor};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::{
     download::{DownloadRequest, DownloadService},
     page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService},
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, ops::Deref, sync::Arc, time::Duration};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 
 fn prove(label: &str, condition: bool) -> Result<()> {
     if !condition {
@@ -27,14 +55,14 @@ fn prove(label: &str, condition: bool) -> Result<()> {
 async fn update(
     db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     event: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
             db,
-            scope,
-            credential: "PV2 disposable proof",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&event),
         })
         .await?
@@ -71,9 +99,8 @@ async fn main() -> Result<()> {
             .await?
             .is_some(),
     )?;
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let admin = auth.authenticate(&**client, 1, 4, "PV2".into()).await?;
-    let manager = auth.authenticate(&**client, 1, 1, "PV2".into()).await?;
+    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     for key in grants.vocabulary().capabilities.keys() {
         if key.starts_with("people.") {
@@ -131,8 +158,8 @@ async fn main() -> Result<()> {
         let html = page
             .update(LiveRequest {
                 db,
-                scope: &manager,
-                credential: "PV2",
+                scope: &manager.scope,
+                credential: &manager.token,
                 input: LiveInput::Refresh,
             })
             .await?

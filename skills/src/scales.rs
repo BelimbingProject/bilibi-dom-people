@@ -109,7 +109,7 @@ pub(crate) async fn list(
 }
 
 /// One scale of the company without its levels, or `None`.
-pub(crate) async fn get(w: &Write<'_>, id: i64) -> Result<Option<Scale>> {
+pub(crate) async fn get(w: &Write<'_, '_>, id: i64) -> Result<Option<Scale>> {
     w.sql()
         .query_opt(
             &format!("SELECT {} FROM people_skill_scales WHERE tenant_id = $1 AND company_id = $2 AND id = $3", columns()),
@@ -124,7 +124,7 @@ pub(crate) async fn get(w: &Write<'_>, id: i64) -> Result<Option<Scale>> {
 }
 
 /// One scale of the company, locked for the write, or `None`.
-pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Option<Scale>> {
+pub(crate) async fn lock(w: &Write<'_, '_>, id: i64) -> Result<Option<Scale>> {
     w.sql()
         .query_opt(
             &format!("SELECT {} FROM people_skill_scales WHERE tenant_id = $1 AND company_id = $2 AND id = $3 FOR UPDATE", columns()),
@@ -139,7 +139,7 @@ pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Option<Scale>> {
 }
 
 /// Bilimbi `lock_draft/4`: the locked scale, which must be a draft.
-pub(crate) async fn lock_draft(w: &Write<'_>, id: i64) -> Result<Scale> {
+pub(crate) async fn lock_draft(w: &Write<'_, '_>, id: i64) -> Result<Scale> {
     match lock(w, id).await? {
         None => Err(SkillsError::NotFound),
         Some(scale) if scale.status == "draft" => Ok(scale),
@@ -148,7 +148,7 @@ pub(crate) async fn lock_draft(w: &Write<'_>, id: i64) -> Result<Scale> {
 }
 
 /// Whether any version of the company uses the code.
-pub(crate) async fn code_exists(w: &Write<'_>, code: &str) -> Result<bool> {
+pub(crate) async fn code_exists(w: &Write<'_, '_>, code: &str) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skill_scales WHERE tenant_id = $1 AND company_id = $2 AND code = $3 LIMIT 1",
@@ -160,7 +160,7 @@ pub(crate) async fn code_exists(w: &Write<'_>, code: &str) -> Result<bool> {
 }
 
 /// Whether the code has an open draft.
-pub(crate) async fn open_draft(w: &Write<'_>, code: &str) -> Result<bool> {
+pub(crate) async fn open_draft(w: &Write<'_, '_>, code: &str) -> Result<bool> {
     Ok(w.sql()
         .query_opt(
             "SELECT 1 FROM people_skill_scales WHERE tenant_id = $1 AND company_id = $2 AND code = $3 AND status = 'draft'",
@@ -172,7 +172,7 @@ pub(crate) async fn open_draft(w: &Write<'_>, code: &str) -> Result<bool> {
 }
 
 /// The version after the code's highest.
-pub(crate) async fn next_version(w: &Write<'_>, code: &str) -> Result<i32> {
+pub(crate) async fn next_version(w: &Write<'_, '_>, code: &str) -> Result<i32> {
     let row = w
         .sql()
         .query_one(
@@ -185,7 +185,7 @@ pub(crate) async fn next_version(w: &Write<'_>, code: &str) -> Result<i32> {
 }
 
 /// The code's published version(s), locked for the write.
-pub(crate) async fn lock_published(w: &Write<'_>, code: &str) -> Result<Vec<Scale>> {
+pub(crate) async fn lock_published(w: &Write<'_, '_>, code: &str) -> Result<Vec<Scale>> {
     w.sql()
         .query(
             &format!("SELECT {} FROM people_skill_scales WHERE tenant_id = $1 AND company_id = $2 AND code = $3 AND status = 'published' ORDER BY id FOR UPDATE", columns()),
@@ -201,7 +201,7 @@ pub(crate) async fn lock_published(w: &Write<'_>, code: &str) -> Result<Vec<Scal
 
 /// Bilimbi `require_published_scale/3`: a published scale of the company,
 /// else `ScaleUnavailable`.
-pub(crate) async fn require_published(w: &Write<'_>, scale_id: i64) -> Result<Scale> {
+pub(crate) async fn require_published(w: &Write<'_, '_>, scale_id: i64) -> Result<Scale> {
     match get(w, scale_id).await? {
         Some(scale) if scale.status == "published" => Ok(scale),
         _ => Err(SkillsError::ScaleUnavailable),
@@ -252,7 +252,7 @@ pub(crate) async fn level_numbers(
 /// level, that version; otherwise the source scale, with the required
 /// levels the published version lacks (unique, ascending).
 pub(crate) async fn current_scale(
-    w: &Write<'_>,
+    w: &Write<'_, '_>,
     scale_id: i64,
     items: &[Item],
 ) -> Result<(i64, Vec<i32>)> {
@@ -292,7 +292,7 @@ pub(crate) async fn current_scale(
 
 /// A new draft version of the code, without levels.
 pub(crate) async fn insert(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     code: &str,
     name: &str,
     version: i32,
@@ -336,7 +336,7 @@ async fn insert_level(
 
 /// Copies the source version's levels onto the new draft.
 pub(crate) async fn copy_levels(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     mut draft: Scale,
     levels: &[Level],
 ) -> Result<Scale> {
@@ -363,7 +363,7 @@ pub(crate) async fn copy_levels(
     Ok(draft)
 }
 
-pub(crate) async fn rename(w: &mut Write<'_>, draft: Scale, name: String) -> Result<Scale> {
+pub(crate) async fn rename(w: &mut Write<'_, '_>, draft: Scale, name: String) -> Result<Scale> {
     Ok(w.tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -382,7 +382,7 @@ pub(crate) async fn rename(w: &mut Write<'_>, draft: Scale, name: String) -> Res
 }
 
 /// Adds or replaces the draft's level with this number.
-pub(crate) async fn put_level(w: &mut Write<'_>, draft: &Scale, level: Level) -> Result<Level> {
+pub(crate) async fn put_level(w: &mut Write<'_, '_>, draft: &Scale, level: Level) -> Result<Level> {
     let existing = level_rows(w.sql(), draft.id)
         .await?
         .into_iter()
@@ -420,7 +420,7 @@ pub(crate) async fn put_level(w: &mut Write<'_>, draft: &Scale, level: Level) ->
 }
 
 /// Removes the draft's level with this number; `NotFound` when it has none.
-pub(crate) async fn delete_level(w: &mut Write<'_>, draft: &Scale, level: i32) -> Result<()> {
+pub(crate) async fn delete_level(w: &mut Write<'_, '_>, draft: &Scale, level: i32) -> Result<()> {
     let existing = level_rows(w.sql(), draft.id)
         .await?
         .into_iter()
@@ -445,7 +445,7 @@ pub(crate) async fn delete_level(w: &mut Write<'_>, draft: &Scale, level: i32) -
 /// Publishes the draft and retires the code's previously published version
 /// in the same write, so one version is current.
 pub(crate) async fn publish(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     draft: Scale,
     levels: Vec<Level>,
     previous: Vec<Scale>,
@@ -480,7 +480,7 @@ pub(crate) async fn publish(
         .await?)
 }
 
-pub(crate) async fn retire(w: &mut Write<'_>, current: Scale) -> Result<Scale> {
+pub(crate) async fn retire(w: &mut Write<'_, '_>, current: Scale) -> Result<Scale> {
     Ok(w.tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -499,7 +499,7 @@ pub(crate) async fn retire(w: &mut Write<'_>, current: Scale) -> Result<Scale> {
 }
 
 /// Deletes a draft with its levels.
-pub(crate) async fn discard(w: &mut Write<'_>, draft: Scale, levels: Vec<Level>) -> Result<()> {
+pub(crate) async fn discard(w: &mut Write<'_, '_>, draft: Scale, levels: Vec<Level>) -> Result<()> {
     let level_rows = level_rows(w.sql(), draft.id).await?;
     debug_assert_eq!(level_rows.len(), levels.len());
     w.tx.mutate(move |sql| {

@@ -71,7 +71,7 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/authz", "base/database", "base/module_registry", "base/party_ids", "base/ports",
+            "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids", "base/ports",
             "base/settings", "base/tenancy", "base/ui", "base/menu", "base/system", "base/notifications", "base/queue", "core/user", "core/company",
             "people/settings", "people/workforce",
         ],
@@ -86,25 +86,37 @@ inventory::submit! {
         services: &[Service {
             id: SERVICE,
             factory: |services| {
-                Ok(Arc::new(Skills {
+                let facade = Arc::new(Skills {
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                     notifications: services.get("base/notifications.sink")?,
                     queue: services.get("base/queue.store")?,
-                }))
+                });
+                crate::agent::bind(Arc::clone(&facade))?;
+                Ok(facade)
             },
         }, Service {
             id: crate::pk4::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk4::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?,
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk4::Pages::new(
+                services.get(SERVICE)?,
+                services.get(bilibi_system::SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::pk5::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk5::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
-
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk5::Pages::new(
+                services.get(SERVICE)?,
+                services.get(bilibi_system::SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
+            ))))),
         }, Service {
             id: crate::pk6::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk6::Pages::new( services.get(SERVICE)?, services.get(bilibi_system::SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk6::Pages::new(
+                services.get(SERVICE)?,
+                services.get(bilibi_system::SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
+            ))))),
         }, Service {
             id: crate::reminder_worker::SERVICE,
             factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(crate::reminder_worker::ReminderWorker(services.get(SERVICE)?))))),
@@ -158,17 +170,30 @@ inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, crate::reminder_w
 
 // PK6 mirrors Skills.Web.ActionsLive and Skills.Web.PolicyLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk6::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::pk6::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &[
-            "save_policy",
-            "create_action_type",
-            "toggle_action_type",
-            "confirm",
-        ],
-        reason: "Action, policy, reassessment and reminder writes still call the Skills facade until their operation contracts are reviewed.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    service: crate::pk6::PAGES,
+    contracts: &[
+        ("save_policy", "people.skills.policy.update"),
+        ("create_action_type", "people.skills.action_type.create"),
+        ("toggle_action_type", "people.skills.action_type.set_active"),
+        ("propose_action", "people.skills.action.propose"),
+        ("approve_action", "people.skills.action.approve"),
+        ("start_action", "people.skills.action.start"),
+        ("start_action_managed", "people.skills.action.start_managed"),
+        ("hold_action", "people.skills.action.hold"),
+        ("hold_action_managed", "people.skills.action.hold_managed"),
+        ("complete_action", "people.skills.action.complete"),
+        ("complete_action_managed", "people.skills.action.complete_managed"),
+        ("cancel_action", "people.skills.action.cancel"),
+        ("cancel_action_managed", "people.skills.action.cancel_managed"),
+        ("link_action", "people.skills.action.link"),
+        ("link_action_managed", "people.skills.action.link_managed"),
+        ("cancel_reassessment", "people.skills.reassessment.cancel"),
+        ("cancel_reassessment_managed", "people.skills.reassessment.cancel_managed"),
+        ("perform_reassessment", "people.skills.reassessment.perform"),
+        ("run_reminders", "people.skills.reminders.enqueue"),
+        ("retry_reminders", "people.skills.reminders.retry"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 macro_rules! pk6_page {
     ($id:literal, $path:literal, $operation:literal, $cap:expr) => {
@@ -218,28 +243,33 @@ bilibi_menu::contribute!(
 
 // PK4 mirrors Skills.Web.CatalogLive and Skills.Web.ProfileLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk4::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::pk4::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &[
-            "create_category",
-            "create_skill",
-            "set_category_active",
-            "set_skill_active",
-            "create_scale",
-            "put_level",
-            "create_profile",
-            "scale_new_version",
-            "confirm",
-            "put_item",
-            "add_selector",
-            "move_item_up",
-            "move_item_down",
-            "new_version",
-            "move_scale",
-        ],
-        reason: "Catalog and profile writes still call the Skills facade until their operation contracts are reviewed.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    service: crate::pk4::PAGES,
+    contracts: &[
+        ("create_category", "people.skills.category.create"),
+        ("set_category_active", "people.skills.category.set_active"),
+        ("create_skill", "people.skills.skill.create"),
+        ("set_skill_active", "people.skills.skill.set_active"),
+        ("create_scale", "people.skills.scale.create"),
+        ("scale_new_version", "people.skills.scale.new_version"),
+        ("put_level", "people.skills.scale.level.put"),
+        ("delete_level", "people.skills.scale.level.delete"),
+        ("publish_scale", "people.skills.scale.publish"),
+        ("retire_scale", "people.skills.scale.retire"),
+        ("discard_scale", "people.skills.scale.discard"),
+        ("create_profile", "people.skills.profile.create"),
+        ("move_scale", "people.skills.profile.update"),
+        ("new_version", "people.skills.profile.new_version"),
+        ("put_item", "people.skills.profile.item.put"),
+        ("remove_item", "people.skills.profile.item.remove"),
+        ("move_item_up", "people.skills.profile.item.move"),
+        ("move_item_down", "people.skills.profile.item.move"),
+        ("add_selector", "people.skills.profile.selector.add"),
+        ("remove_selector", "people.skills.profile.selector.remove"),
+        ("discard_profile", "people.skills.profile.discard"),
+        ("publish_profile", "people.skills.profile.publish"),
+        ("retire_profile", "people.skills.profile.retire"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 macro_rules! pk4_page {
     ($id:literal, $path:literal, $operation:literal) => {
@@ -267,17 +297,18 @@ bilibi_menu::contribute!(
 
 // PK5 mirrors Skills.Web.AssessmentsLive and Skills.Web.MySkillsLive.
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::pk5::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
-    service: crate::pk5::PAGES, contracts: &[],
-    pending: bilibi_module_registry::contributions::Pending::Temporary {
-        events: &[
-            "create_assessment",
-            "create_reassessment_request",
-            "perform_reassessment",
-            "confirm",
-        ],
-        reason: "Assessment and reassessment writes still call the Skills facade until their operation contracts are reviewed.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    service: crate::pk5::PAGES,
+    contracts: &[
+        ("create_assessment", "people.skills.assessment.submit"),
+        ("verify_assessment", "people.skills.assessment.verify"),
+        ("return_assessment", "people.skills.assessment.return"),
+        ("finalize_assessment", "people.skills.assessment.finalize"),
+        ("create_reassessment_request", "people.skills.reassessment.request"),
+        ("perform_reassessment", "people.skills.reassessment.perform"),
+        ("cancel_reassessment", "people.skills.reassessment.cancel"),
+        ("cancel_reassessment_managed", "people.skills.reassessment.cancel_managed"),
+    ],
+    pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/skills.assessments", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
     method: bilibi_module_registry::contributions::Method::Get, path: "/people/skills/assessments",

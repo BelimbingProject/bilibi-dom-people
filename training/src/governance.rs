@@ -162,6 +162,26 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_MANAGE)
             .await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.training.put_learning_currencies"),
+            )
+            .await?;
+        let unique = self
+            .put_learning_currencies_in(&mut tx, scope, company, codes)
+            .await?;
+        tx.commit().await?;
+        Ok(unique)
+    }
+    pub(crate) async fn put_learning_currencies_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        codes: &[String],
+    ) -> Result<Vec<String>> {
         if !codes.iter().all(|c| currency_shaped(c)) {
             return Err(TrainingError::InvalidCurrencies);
         }
@@ -171,26 +191,18 @@ impl Training {
                 unique.push(code.clone());
             }
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("people.training.put_learning_currencies"),
-            )
-            .await?;
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, BUDGETS_MANAGE)
             .await?;
         self.settings
             .put(
-                &mut tx,
+                tx,
                 scope,
                 Target::Company(OrganisationId::new(company)?),
                 CURRENCIES_KEY,
                 json!(unique),
             )
             .await?;
-        tx.commit().await?;
         Ok(unique)
     }
     async fn governance_currencies(
@@ -261,11 +273,6 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, BUDGETS_MANAGE)
             .await?;
-        let mut data = values(input)?;
-        fields(&mut data, &["reason"])?;
-        period(&input.effective_from, &input.effective_to)?;
-        let amount = money(&input.amount)?;
-        data["amount"] = json!(amount.to_string());
         let mut tx = self
             .mutations
             .begin(
@@ -273,6 +280,25 @@ impl Training {
                 scope.mutation_context("people.training.put_budget_policy"),
             )
             .await?;
+        let result = self
+            .put_budget_policy_in(&mut tx, scope, company, prior_id, input)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+    pub(crate) async fn put_budget_policy_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prior_id: Option<i64>,
+        input: &NewBudgetPolicy,
+    ) -> Result<BudgetPolicy> {
+        let mut data = values(input)?;
+        fields(&mut data, &["reason"])?;
+        period(&input.effective_from, &input.effective_to)?;
+        let amount = money(&input.amount)?;
+        data["amount"] = json!(amount.to_string());
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, BUDGETS_MANAGE)
             .await?;
@@ -320,9 +346,7 @@ impl Training {
         }
         data["currency"] = json!(currency);
         data["supersedes_id"] = json!(prior_id);
-        let result = store::insert(&mut tx, scope, company, Table::Budget, data).await?;
-        tx.commit().await?;
-        Ok(result)
+        store::insert(tx, scope, company, Table::Budget, data).await
     }
     /// All policy versions, with successor, committed and remaining amounts.
     pub async fn learning_budgets(
@@ -590,6 +614,28 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, PLANS_SUBMIT)
             .await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.training.put_learning_plan"),
+            )
+            .await?;
+        let row = self
+            .put_learning_plan_in(&mut tx, scope, company, prior_id, input, items)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn put_learning_plan_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        prior_id: Option<i64>,
+        input: &NewLearningPlan,
+        items: &[NewLearningPlanItem],
+    ) -> Result<LearningPlan> {
         let mut data = values(input)?;
         fields(&mut data, &["objectives", "reason"])?;
         period(&input.period_start, &input.period_end)?;
@@ -612,19 +658,10 @@ impl Training {
             )?;
             valid_items.push(data);
         }
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("people.training.put_learning_plan"),
-            )
-            .await?;
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, PLANS_SUBMIT)
             .await?;
-        let me = self
-            .learning_self(&tx, scope, company, PLANS_SUBMIT)
-            .await?;
+        let me = self.learning_self(tx, scope, company, PLANS_SUBMIT).await?;
         let team = self.learning_team(tx.sql(), scope, company, me).await?;
         if team.is_empty() {
             return Err(TrainingError::OutsideTeam);
@@ -673,15 +710,14 @@ impl Training {
         data["plan_key"] = json!(key);
         data["status"] = json!("draft");
         data["prior_plan_id"] = json!(prior_id);
-        let mut row: LearningPlan =
-            store::insert(&mut tx, scope, company, Table::Plan, data).await?;
+        let mut row: LearningPlan = store::insert(tx, scope, company, Table::Plan, data).await?;
         for mut item in valid_items {
             item["plan_id"] = json!(row.id);
             row.items
-                .push(store::insert(&mut tx, scope, company, Table::Item, item).await?);
+                .push(store::insert(tx, scope, company, Table::Item, item).await?);
         }
         plan_decision(
-            &mut tx,
+            tx,
             scope,
             company,
             row.id,
@@ -695,7 +731,6 @@ impl Training {
             &row.reason,
         )
         .await?;
-        tx.commit().await?;
         Ok(row)
     }
     /// Own plans including drafts, or HR's submitted plans (`plans.view`).
@@ -757,6 +792,33 @@ impl Training {
         };
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company, cap).await?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.training.decide_learning_plan"),
+            )
+            .await?;
+        let row = self
+            .decide_learning_plan_in(&mut tx, scope, company, id, action, explanation)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn decide_learning_plan_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: i64,
+        action: &str,
+        explanation: &str,
+    ) -> Result<LearningPlan> {
+        let cap = if matches!(action, "submit" | "cancel") {
+            PLANS_SUBMIT
+        } else {
+            PLANS_APPROVE
+        };
         let explanation = reason(explanation)?;
         let (from, to) = match action {
             "submit" => ("draft", "submitted"),
@@ -765,13 +827,6 @@ impl Training {
             "cancel" => ("draft", "cancelled"),
             _ => return Err(TrainingError::InvalidTransition),
         };
-        let mut tx = self
-            .mutations
-            .begin(
-                client,
-                scope.mutation_context("people.training.decide_learning_plan"),
-            )
-            .await?;
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, cap).await?;
         store::lock(tx.sql(), scope, company).await?;
@@ -780,7 +835,7 @@ impl Training {
             return Err(TrainingError::InvalidTransition);
         }
         if cap == PLANS_SUBMIT {
-            let me = self.learning_self(&tx, scope, company, cap).await?;
+            let me = self.learning_self(tx, scope, company, cap).await?;
             if row.actor_user_id != scope.user() || row.manager_employee_id != me {
                 return Err(TrainingError::NotOwner);
             }
@@ -793,7 +848,7 @@ impl Training {
             }
         } else {
             self.learning_independent(
-                &tx,
+                tx,
                 scope,
                 company,
                 row.actor_user_id,
@@ -802,7 +857,7 @@ impl Training {
             )
             .await?;
         }
-        self.learning_current(&tx, scope, company, row.manager_employee_id)
+        self.learning_current(tx, scope, company, row.manager_employee_id)
             .await?;
         if to == "approved" {
             if let Some(prior_id) = row.prior_plan_id {
@@ -812,7 +867,7 @@ impl Training {
                     return Err(TrainingError::SupersededPlan);
                 }
                 store::transition::<LearningPlan>(
-                    &mut tx,
+                    tx,
                     scope,
                     company,
                     Table::Plan,
@@ -822,7 +877,7 @@ impl Training {
                 )
                 .await?;
                 plan_decision(
-                    &mut tx,
+                    tx,
                     scope,
                     company,
                     prior_id,
@@ -835,8 +890,8 @@ impl Training {
             }
         }
         let mut row: LearningPlan =
-            store::transition(&mut tx, scope, company, Table::Plan, id, to, None).await?;
-        plan_decision(&mut tx, scope, company, id, action, from, to, &explanation).await?;
+            store::transition(tx, scope, company, Table::Plan, id, to, None).await?;
+        plan_decision(tx, scope, company, id, action, from, to, &explanation).await?;
         row.items = store::list(
             tx.sql(),
             scope,
@@ -846,7 +901,6 @@ impl Training {
             &[&id],
         )
         .await?;
-        tx.commit().await?;
         Ok(row)
     }
     /// Decisions for requested IDs filtered by the same audience as the register.

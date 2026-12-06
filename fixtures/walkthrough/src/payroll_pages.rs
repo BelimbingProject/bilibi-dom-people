@@ -7,11 +7,39 @@ use bilibi_people_attendance::{Attendance, NewAllowanceRule};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
 use bilibi_people_leave::{Leave, NewLeaveType};
 use bilibi_people_payroll::{Payroll, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, VIEW};
-use bilibi_tenancy::{Authentication, Scope};
+use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use jiff::civil::date;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
+
+struct Session {
+    scope: Scope,
+    token: String,
+}
+impl Deref for Session {
+    type Target = Scope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
+    }
+}
+async fn sign_in(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    email: &str,
+) -> Result<Session> {
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let conn = db.get().await?;
+    let scope = users.sessions.check(&**conn, &login.token).await?;
+    Ok(Session {
+        scope,
+        token: login.token,
+    })
+}
 const PAGES: &str = "people/payroll.setup_pages";
 fn prove(label: &str, yes: bool) -> Result<()> {
     if !yes {
@@ -24,14 +52,14 @@ fn prove(label: &str, yes: bool) -> Result<()> {
 async fn send(
     db: &mut bilibi_database::Db,
     page: &mut dyn LiveState<Scope, Error>,
-    scope: &Scope,
+    actor: &Session,
     event: Value,
 ) -> Result<String> {
     Ok(page
         .update(LiveRequest {
             db,
-            scope,
-            credential: "payroll pages proof",
+            scope: &actor.scope,
+            credential: &actor.token,
             input: LiveInput::Event(&event),
         })
         .await?
@@ -57,17 +85,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
-    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let c = db.get().await?;
-    let admin = auth
-        .authenticate(&**c, 1, 4, "payroll pages proof".into())
-        .await?;
-    let manager = auth
-        .authenticate(&**c, 1, 1, "payroll pages proof".into())
-        .await?;
-    let viewer = auth
-        .authenticate(&**c, 1, 2, "payroll pages proof".into())
-        .await?;
+    let admin = sign_in(db, &services, "admin@example.test").await?;
+    let manager = sign_in(db, &services, "manager@example.test").await?;
+    let viewer = sign_in(db, &services, "viewer@example.test").await?;
     for key in [
         VIEW,
         MANAGE,
@@ -145,8 +165,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     page.update(LiveRequest {
         db,
-        scope: &manager,
-        credential: "proof",
+        scope: &manager.scope,
+        credential: &manager.token,
         input: LiveInput::Refresh,
     })
     .await?;
@@ -266,8 +286,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = ap
         .update(LiveRequest {
             db,
-            scope: &manager,
-            credential: "proof",
+            scope: &manager.scope,
+            credential: &manager.token,
             input: LiveInput::Refresh,
         })
         .await?
@@ -471,8 +491,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .ok_or(Error::Internal)?;
     vp.update(LiveRequest {
         db,
-        scope: &viewer,
-        credential: "proof",
+        scope: &viewer.scope,
+        credential: &viewer.token,
         input: LiveInput::Refresh,
     })
     .await?;

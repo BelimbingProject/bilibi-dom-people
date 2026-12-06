@@ -7,13 +7,13 @@ use crate::{
     MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    plans::PlanAuthority, Channels, Definitions, Handler, Operation, OperationClient,
+    OperationFuture, PrepareFuture, WriteHandler, DEFINITIONS,
 };
-use bilibi_database::{Error, MutationTransaction};
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_people_workforce::{FieldError, Freshness};
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Channel, Scope};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -609,6 +609,116 @@ impl WriteHandler for PayrollWrite {
     }
 }
 
+struct DocumentWrite {
+    kind: &'static str,
+}
+
+impl DocumentWrite {
+    fn target(&self, value: &Value) -> bilibi_agent_api::Result<(i64, i64, Option<i64>)> {
+        if self.kind == "report" {
+            let input = parse::<RunInput>(value)?;
+            Ok((input.company_id, input.run_id, None))
+        } else {
+            let input = parse::<PayslipInput>(value)?;
+            Ok((input.company_id, input.run_id, Some(input.employee_id)))
+        }
+    }
+}
+
+impl WriteHandler for DocumentWrite {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn audit_as_operation(&self) -> bool {
+        true
+    }
+    fn requires_single_owner_plan(&self) -> bool {
+        true
+    }
+    fn prepares(&self) -> bool {
+        true
+    }
+    fn preview<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company_id, run_id, employee_id) = self.target(value)?;
+            allow(client, scope, company_id, MANAGE).await?;
+            facade()?
+                .preview_document(client, scope, company_id, run_id, self.kind, employee_id)
+                .await
+                .map_err(refusal)?;
+            Ok(json!({
+                "company_id": company_id,
+                "run_id": run_id,
+                "kind": self.kind,
+                "employee_id": employee_id,
+            })
+            .into())
+        })
+    }
+    fn prepare<'a>(
+        &'a self,
+        db: &'a mut Db,
+        scope: &'a Scope,
+        value: &'a Value,
+        _authority: &'a dyn PlanAuthority,
+    ) -> PrepareFuture<'a> {
+        Box::pin(async move {
+            let (company_id, run_id, employee_id) = self.target(value)?;
+            let artifact_id = facade()?
+                .prepare_document(db, scope, company_id, run_id, self.kind, employee_id)
+                .await
+                .map_err(refusal)?;
+            Ok(Some(json!({ "artifact_id": artifact_id })))
+        })
+    }
+    fn commit<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        self.commit_prepared(tx, scope, value, None)
+    }
+    fn commit_prepared<'a>(
+        &'a self,
+        tx: &'a mut MutationTransaction<'_>,
+        scope: &'a Scope,
+        value: &'a Value,
+        prepared: Option<&'a Value>,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let (company_id, run_id, employee_id) = self.target(value)?;
+            let artifact_id = prepared
+                .and_then(|v| v.get("artifact_id"))
+                .and_then(Value::as_str)
+                .ok_or(bilibi_agent_api::Error::ChannelNotAllowed)?;
+            let doc = facade()?
+                .record_document_in(
+                    tx,
+                    scope,
+                    company_id,
+                    run_id,
+                    self.kind,
+                    employee_id,
+                    artifact_id,
+                )
+                .await
+                .map_err(refusal)?;
+            Ok(json!(doc).into())
+        })
+    }
+}
+
+const DOCUMENT_CHANNELS: Channels = Channels::Only {
+    channels: &[Channel::Web, Channel::Api, Channel::Mcp],
+    reason: "Generating a payroll PDF reserves an Artifact outside the write transaction before linking provenance.",
+};
+
 macro_rules! payroll_op {
     ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr) => {
         Operation {
@@ -646,6 +756,30 @@ inventory::submit! {
             payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema, &[]),
             payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema, &[]),
             payroll_op!("people.payroll.run.intake_attendance", "Record an attendance allowance contribution", "intake_attendance", MANAGE, allowance_intake_schema, &[]),
+            Operation {
+                key: "people.payroll.report.generate",
+                title: "Generate a payroll report",
+                summary: "Generate a payroll report PDF for an approved payroll run.",
+                keywords: &["payroll", "report", "pdf", "document"],
+                capability: MANAGE,
+                input: run_schema,
+                output: || json!({"type": "object"}),
+                handler: Handler::SafeWrite(&DocumentWrite { kind: "report" }),
+                channels: DOCUMENT_CHANNELS,
+                step_up: &[],
+            },
+            Operation {
+                key: "people.payroll.payslip.generate",
+                title: "Generate a payroll payslip",
+                summary: "Generate a payroll payslip PDF for one employee on an approved payroll run.",
+                keywords: &["payroll", "payslip", "pdf", "document"],
+                capability: MANAGE,
+                input: payslip_schema,
+                output: || json!({"type": "object"}),
+                handler: Handler::SafeWrite(&DocumentWrite { kind: "payslip" }),
+                channels: DOCUMENT_CHANNELS,
+                step_up: &[],
+            },
         ],
         guides: &[],
     })

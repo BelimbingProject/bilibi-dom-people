@@ -114,12 +114,15 @@ pub(crate) async fn get(
     Ok(assessment(&row)?)
 }
 
-pub(crate) async fn lock(w: &Write<'_>, id: i64) -> Result<Assessment> {
+pub(crate) async fn lock(w: &Write<'_, '_>, id: i64) -> Result<Assessment> {
     let row = w.sql().query_opt(&format!("SELECT {} FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",columns()), &[&w.tenant,&w.company_id,&id]).await.map_err(Error::from)?.ok_or(SkillsError::NotFound)?;
     Ok(assessment(&row)?)
 }
 
-pub(crate) async fn replay(w: &Write<'_>, input: &AssessmentInput) -> Result<Option<Assessment>> {
+pub(crate) async fn replay(
+    w: &Write<'_, '_>,
+    input: &AssessmentInput,
+) -> Result<Option<Assessment>> {
     let row = w.sql().query_opt(&format!("SELECT {} FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND assessor_user_id=$3 AND request_key=$4",columns()), &[&w.tenant,&w.company_id,&w.actor,&input.request_key]).await.map_err(Error::from)?;
     let Some(row) = row else {
         return Ok(None);
@@ -138,7 +141,7 @@ pub(crate) async fn replay(w: &Write<'_>, input: &AssessmentInput) -> Result<Opt
     Ok(Some(old))
 }
 
-async fn supersession(w: &Write<'_>, input: &AssessmentInput) -> Result<()> {
+async fn supersession(w: &Write<'_, '_>, input: &AssessmentInput) -> Result<()> {
     let Some(id) = input.supersedes_assessment_id else {
         return Ok(());
     };
@@ -163,7 +166,7 @@ async fn supersession(w: &Write<'_>, input: &AssessmentInput) -> Result<()> {
 
 pub(crate) async fn insert(
     skills: &Skills,
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     scope: &Scope,
     input: &AssessmentInput,
 ) -> Result<Assessment> {
@@ -285,7 +288,7 @@ fn decision_row(r: &Row) -> DbResult<AssessmentDecision> {
 }
 
 pub(crate) async fn decide(
-    w: &mut Write<'_>,
+    w: &mut Write<'_, '_>,
     old: Assessment,
     decision: &str,
     note: Option<String>,
@@ -303,7 +306,7 @@ pub(crate) async fn decide(
     })).await?)
 }
 
-pub(crate) async fn refresh_score(w: &mut Write<'_>, row: &Assessment) -> Result<()> {
+pub(crate) async fn refresh_score(w: &mut Write<'_, '_>, row: &Assessment) -> Result<()> {
     // Every ancestor of a finalized correction is excluded, including a
     // returned node in the middle. A pending correction leaves the score alone.
     let latest=w.sql().query_one("WITH RECURSIVE replaced(id) AS (SELECT supersedes_assessment_id FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='finalized' AND supersedes_assessment_id IS NOT NULL UNION SELECT a.supersedes_assessment_id FROM people_skill_assessments a JOIN replaced r ON a.id=r.id WHERE a.tenant_id=$1 AND a.company_id=$2 AND a.employee_id=$3 AND a.skill_id=$4 AND a.supersedes_assessment_id IS NOT NULL) SELECT id FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='finalized' AND id NOT IN (SELECT id FROM replaced) ORDER BY assessed_on DESC,id DESC LIMIT 1", &[&w.tenant,&w.company_id,&row.employee_id,&row.skill_id]).await.map_err(Error::from)?;

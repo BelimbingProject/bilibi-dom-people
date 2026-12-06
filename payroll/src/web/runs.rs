@@ -410,26 +410,24 @@ impl RunState {
                 let result = if event == "generate_payslip" && employee.is_none() {
                     Err(PayrollError::InvalidDocument)
                 } else {
-                    self.core
-                        .payroll
-                        .generate_document(
-                            db,
-                            scope,
-                            company,
-                            run,
-                            if event == "generate_report" {
-                                "report"
-                            } else {
-                                "payslip"
-                            },
-                            if event == "generate_report" {
-                                None
-                            } else {
-                                employee
-                            },
+                    let (contract, value) = if event == "generate_report" {
+                        (
+                            "people.payroll.report.generate",
+                            serde_json::json!({"company_id": company, "run_id": run}),
                         )
+                    } else {
+                        (
+                            "people.payroll.payslip.generate",
+                            serde_json::json!({
+                                "company_id": company,
+                                "run_id": run,
+                                "employee_id": employee.unwrap_or_default(),
+                            }),
+                        )
+                    };
+                    self.core
+                        .submit(db, scope, credential, PAGES, &event, contract, value)
                         .await
-                        .map(|_| ())
                 };
                 self.outcome(&event, result);
             }

@@ -31,6 +31,8 @@ pub use evaluation::{
 };
 pub use evaluation_types::*;
 
+mod agent_catalog;
+mod agent_governance;
 mod catalog;
 mod clock;
 mod contributions;
@@ -433,7 +435,6 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, COURSES_MANAGE)
             .await?;
-        let valid = catalog::validate_course(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -441,14 +442,26 @@ impl Training {
                 scope.mutation_context("people.training.create_course"),
             )
             .await?;
+        let course = self
+            .create_course_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(course)
+    }
+
+    pub(crate) async fn create_course_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewCourse,
+    ) -> Result<Course> {
+        let valid = catalog::validate_course(new)?;
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
             .authorize(tx.sql(), scope, company_id, COURSES_MANAGE)
             .await?;
-        let course =
-            catalog::insert_course(&mut tx, scope.tenant(), company_id, actor, valid).await?;
-        tx.commit().await?;
-        Ok(course)
+        catalog::insert_course(tx, scope.tenant(), company_id, actor, valid).await
     }
 
     /// Changes a course's name, description or active flag
@@ -501,6 +514,22 @@ impl Training {
                 scope.mutation_context("people.training.update_course"),
             )
             .await?;
+        let course = self
+            .update_course_in(&mut tx, scope, company_id, course_id, update, expected)
+            .await?;
+        tx.commit().await?;
+        Ok(course)
+    }
+
+    pub(crate) async fn update_course_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        course_id: i64,
+        update: &CourseUpdate,
+        expected: Option<&str>,
+    ) -> Result<Course> {
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
             .authorize(tx.sql(), scope, company_id, COURSES_MANAGE)
@@ -511,10 +540,7 @@ impl Training {
         }
         let valid = catalog::validate_course_update(&current, update)?;
         let active = update.active.unwrap_or(current.active);
-        let course =
-            catalog::update_course(&mut tx, scope.tenant(), current, actor, valid, active).await?;
-        tx.commit().await?;
-        Ok(course)
+        catalog::update_course(tx, scope.tenant(), current, actor, valid, active).await
     }
 
     /// Deactivates (or reactivates) a course: the page's Deactivate and
@@ -577,7 +603,6 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_MANAGE)
             .await?;
-        let valid = catalog::validate_event(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -585,14 +610,26 @@ impl Training {
                 scope.mutation_context("people.training.create_event"),
             )
             .await?;
+        let event = self
+            .create_event_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(event)
+    }
+
+    pub(crate) async fn create_event_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewEvent,
+    ) -> Result<Event> {
+        let valid = catalog::validate_event(new)?;
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
             .authorize(tx.sql(), scope, company_id, SESSIONS_MANAGE)
             .await?;
-        let event =
-            catalog::insert_event(&mut tx, scope.tenant(), company_id, actor, valid).await?;
-        tx.commit().await?;
-        Ok(event)
+        catalog::insert_event(tx, scope.tenant(), company_id, actor, valid).await
     }
 
     /// Adds a session of an event of the company
@@ -612,7 +649,6 @@ impl Training {
         let client = db.get_mut().await.map_err(Error::from)?;
         self.authorize(&**client, scope, company_id, SESSIONS_MANAGE)
             .await?;
-        let valid = catalog::validate_session(new)?;
         let mut tx = self
             .mutations
             .begin(
@@ -620,14 +656,26 @@ impl Training {
                 scope.mutation_context("people.training.create_session"),
             )
             .await?;
+        let session = self
+            .create_session_in(&mut tx, scope, company_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(session)
+    }
+
+    pub(crate) async fn create_session_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewSession,
+    ) -> Result<Session> {
+        let valid = catalog::validate_session(new)?;
         writable(tx.sql(), scope, company_id).await?;
         let actor = self
             .authorize(tx.sql(), scope, company_id, SESSIONS_MANAGE)
             .await?;
-        let session =
-            catalog::insert_session(&mut tx, scope.tenant(), company_id, actor, valid).await?;
-        tx.commit().await?;
-        Ok(session)
+        catalog::insert_session(tx, scope.tenant(), company_id, actor, valid).await
     }
 
     /// The sessions overlapping the half-open UTC window `[from, until)`

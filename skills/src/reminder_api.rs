@@ -1,10 +1,9 @@
 //! Bilimbi Skills.Reminders facade methods. Every write rechecks the operator.
 use crate::{
     assessments, reminders, DueReminder, Reminder, ReminderCounts, ReminderRetryCounts, Result,
-    Skills, SkillsError, Write, REMINDERS_SEND,
+    Skills, SkillsError, REMINDERS_SEND,
 };
-use bilibi_database::Db;
-use bilibi_database::Error;
+use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_people_workforce::authorization;
 use bilibi_queue::Execution;
 use bilibi_tenancy::Scope;
@@ -103,6 +102,27 @@ impl Skills {
         Ok(counts)
     }
 
+    pub(crate) async fn retry_reminders_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        as_of: Option<Date>,
+    ) -> Result<ReminderRetryCounts> {
+        let as_of = as_of.unwrap_or_else(assessments::today);
+        let mut w = self.guard_in(tx, scope, company, REMINDERS_SEND).await?;
+        let ids = reminders::retry_ids(w.sql(), scope, company, as_of).await?;
+        let mut counts = ReminderRetryCounts::default();
+        for id in ids {
+            match reminders::deliver_in(&mut w, self, scope, company, id, Some(as_of)).await? {
+                reminders::Delivery::Sent => counts.sent += 1,
+                reminders::Delivery::Failed => counts.failed += 1,
+                reminders::Delivery::Skipped => {}
+            }
+        }
+        Ok(counts)
+    }
+
     /// Company delivery ledger for the policy operator, newest first (1–300).
     pub async fn reminder_ledger(
         &self,
@@ -156,49 +176,51 @@ impl Skills {
             return Err(SkillsError::InvalidReminders);
         }
         let client = db.get_mut().await.map_err(Error::from)?;
-        let mut w = self
-            .begin_reminders(client, scope, company, "enqueue_reminders", None)
+        let mut tx = self
+            .begin_reminders_tx(client, scope, company, "enqueue_reminders", None)
             .await?;
-        let job = self
+        let job = self.enqueue_reminders_in(&mut tx, scope, company).await?;
+        tx.commit().await?;
+        Ok(job)
+    }
+
+    pub(crate) async fn enqueue_reminders_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<bilibi_queue::JobRef> {
+        if company <= 0 {
+            return Err(SkillsError::InvalidReminders);
+        }
+        let w = self.guard_in(tx, scope, company, REMINDERS_SEND).await?;
+        Ok(self
             .queue
             .enqueue_for(
-                &mut w.tx,
+                w.tx,
                 scope,
                 crate::reminder_worker::WORKER,
                 json!({"company_id":company}),
             )
-            .await?;
-        w.tx.commit().await?;
-        Ok(job)
+            .await?)
     }
 
-    pub(super) async fn begin_reminders<'a>(
+    pub(super) async fn begin_reminders_tx<'a>(
         &self,
         client: &'a mut Client,
         scope: &Scope,
         company: i64,
         action: &str,
         execution: Option<&Execution>,
-    ) -> Result<Write<'a>> {
+    ) -> Result<MutationTransaction<'a>> {
         match execution {
             None => {
-                self.begin(client, scope, company, REMINDERS_SEND, action)
+                self.begin_tx(client, scope, company, REMINDERS_SEND, action)
                     .await
             }
-            Some(execution) => {
-                let tx = execution
-                    .begin(client, &format!("people.skills.{action}"))
-                    .await?;
-                bilibi_company::require_writable(tx.sql(), scope, company, true).await?;
-                authorization::authorize(tx.sql(), scope, company, REMINDERS_SEND).await?;
-                self.current_company(tx.sql(), scope, company).await?;
-                Ok(Write {
-                    tx,
-                    tenant: scope.tenant(),
-                    company_id: company,
-                    actor: scope.user(),
-                })
-            }
+            Some(execution) => Ok(execution
+                .begin(client, &format!("people.skills.{action}"))
+                .await?),
         }
     }
 }

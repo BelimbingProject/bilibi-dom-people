@@ -102,16 +102,16 @@ inventory::submit! {
             })))),
         }, Service {
             id: crate::web_catalog::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_catalog::Pages(services.get(SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_catalog::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_records::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_records::Pages(services.get(SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_records::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_learning::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_learning::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_effectiveness::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_effectiveness::Pages(services.get(SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_effectiveness::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_insights::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_insights::Pages(services.get(SERVICE)?))))),

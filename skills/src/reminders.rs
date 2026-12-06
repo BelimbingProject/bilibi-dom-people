@@ -205,13 +205,16 @@ pub(super) async fn claim(
     execution: Option<&Execution>,
 ) -> Result<Option<i64>> {
     let client = db.get_mut().await.map_err(Error::from)?;
-    let mut w = skills
-        .begin_reminders(client, scope, company, "claim_reminder", execution)
+    let mut tx = skills
+        .begin_reminders_tx(client, scope, company, "claim_reminder", execution)
+        .await?;
+    let w = skills
+        .guard_in(&mut tx, scope, company, crate::REMINDERS_SEND)
         .await?;
     let key = period(&item.rule, as_of);
     let exists = w.sql().query_opt("SELECT id FROM people_skill_reminders WHERE tenant_id=$1 AND company_id=$2 AND rule=$3 AND employee_id IS NOT DISTINCT FROM $4 AND skill_id=$5 AND action_id IS NOT DISTINCT FROM $6 AND period_key=$7 AND recipient_user_id=$8", &[&w.tenant,&company,&item.rule,&item.employee_id,&item.skill_id,&item.action_id,&key,&recipient]).await.map_err(Error::from)?.is_some();
     if exists {
-        w.tx.rollback().await?;
+        tx.rollback().await?;
         return Ok(None);
     }
     let (tenant, item) = (w.tenant, item.clone());
@@ -220,7 +223,7 @@ pub(super) async fn claim(
         let reminder = read(&row).map_err(db_error)?;
         Ok((reminder.id,vec![rows::created(KIND,reminder.id,&reminder)]))
     })).await?;
-    w.tx.commit().await?;
+    tx.commit().await?;
     Ok(Some(id))
 }
 fn db_error(error: SkillsError) -> Error {
@@ -235,13 +238,13 @@ pub(super) enum Delivery {
     Failed,
     Skipped,
 }
-async fn locked(w: &Write<'_>, id: i64) -> Result<Reminder> {
+async fn locked(w: &Write<'_, '_>, id: i64) -> Result<Reminder> {
     read(&w.sql().query_opt(&format!("SELECT {COLUMNS} FROM people_skill_reminders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"), &[&w.tenant,&w.company_id,&id]).await.map_err(Error::from)?.ok_or(SkillsError::NotFound)?)
 }
-async fn retryable(w: &Write<'_>, id: i64, as_of: Date) -> Result<bool> {
+async fn retryable(w: &Write<'_, '_>, id: i64, as_of: Date) -> Result<bool> {
     Ok(w.sql().query_opt(&format!("SELECT id FROM people_skill_reminders WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND {RETRY}"), &[&w.tenant,&w.company_id,&id,&periods(as_of)]).await.map_err(Error::from)?.is_some())
 }
-async fn state(w: &mut Write<'_>, old: Reminder, failure: Option<&str>) -> Result<()> {
+async fn state(w: &mut Write<'_, '_>, old: Reminder, failure: Option<&str>) -> Result<()> {
     let (tenant, company, id) = (w.tenant, w.company_id, old.id);
     let failure = failure.map(str::to_owned);
     let next = if failure.is_some() { "failed" } else { "sent" };
@@ -283,6 +286,56 @@ fn notice(row: &Reminder, skill: &str) -> Result<Notice> {
         .url(url))
 }
 
+pub(super) async fn deliver_in(
+    w: &mut Write<'_, '_>,
+    skills: &Skills,
+    scope: &Scope,
+    company: i64,
+    id: i64,
+    retry_as_of: Option<Date>,
+) -> Result<Delivery> {
+    let row = locked(w, id).await?;
+    let eligible = match retry_as_of {
+        Some(day) => retryable(w, id, day).await?,
+        None => true,
+    };
+    if row.state == "sent" || !eligible {
+        return Ok(Delivery::Skipped);
+    }
+    // Check company membership first so a missing recipient does not call notify and poison tx.
+    match bilibi_user::UserService::company_account_on(
+        w.sql(),
+        scope,
+        company,
+        row.recipient_user_id,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(Error::NotFound) => {
+            state(w, row, Some("recipient not found")).await?;
+            return Ok(Delivery::Failed);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let skill: Option<String> = w
+        .sql()
+        .query_opt(
+            "SELECT name FROM people_skills WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&w.tenant, &company, &row.skill_id],
+        )
+        .await
+        .map_err(Error::from)?
+        .map(|r| r.get(0));
+    let notice = notice(&row, skill.as_deref().unwrap_or("A skill"))?;
+    skills
+        .notifications
+        .notify(w.tx, scope, &[row.recipient_user_id], &notice)
+        .await?;
+    state(w, row, None).await?;
+    Ok(Delivery::Sent)
+}
+
 pub(super) async fn deliver(
     db: &mut bilibi_database::Db,
     skills: &Skills,
@@ -294,8 +347,11 @@ pub(super) async fn deliver(
 ) -> Result<Delivery> {
     let client = db.get_mut().await.map_err(Error::from)?;
     let failure = {
+        let mut tx = skills
+            .begin_reminders_tx(client, scope, company, "send_reminder", execution)
+            .await?;
         let mut w = skills
-            .begin_reminders(client, scope, company, "send_reminder", execution)
+            .guard_in(&mut tx, scope, company, crate::REMINDERS_SEND)
             .await?;
         let row = locked(&w, id).await?;
         let eligible = match retry_as_of {
@@ -303,7 +359,7 @@ pub(super) async fn deliver(
             None => true,
         };
         if row.state == "sent" || !eligible {
-            w.tx.rollback().await?;
+            tx.rollback().await?;
             return Ok(Delivery::Skipped);
         }
         // The ledger names an account, never the operator. Re-prove that it is
@@ -319,7 +375,7 @@ pub(super) async fn deliver(
             Ok(_) => {}
             Err(Error::NotFound) => {
                 state(&mut w, row, Some("recipient not found")).await?;
-                w.tx.commit().await?;
+                tx.commit().await?;
                 return Ok(Delivery::Failed);
             }
             Err(e) => return Err(e.into()),
@@ -336,12 +392,12 @@ pub(super) async fn deliver(
         let notice = notice(&row, skill.as_deref().unwrap_or("A skill"))?;
         let notified = skills
             .notifications
-            .notify(&mut w.tx, scope, &[row.recipient_user_id], &notice)
+            .notify(w.tx, scope, &[row.recipient_user_id], &notice)
             .await;
         match notified {
             Ok(()) => {
                 state(&mut w, row, None).await?;
-                w.tx.commit().await?;
+                tx.commit().await?;
                 return Ok(Delivery::Sent);
             }
             Err(error) => {
@@ -352,21 +408,24 @@ pub(super) async fn deliver(
                 } else {
                     "notification could not be created"
                 };
-                w.tx.rollback().await?;
+                tx.rollback().await?;
                 failure
             }
         }
     };
+    let mut tx = skills
+        .begin_reminders_tx(client, scope, company, "fail_reminder", execution)
+        .await?;
     let mut w = skills
-        .begin_reminders(client, scope, company, "fail_reminder", execution)
+        .guard_in(&mut tx, scope, company, crate::REMINDERS_SEND)
         .await?;
     let row = locked(&w, id).await?;
     if row.state == "sent" {
-        w.tx.rollback().await?;
+        tx.rollback().await?;
         return Ok(Delivery::Skipped);
     }
     state(&mut w, row, Some(failure)).await?;
-    w.tx.commit().await?;
+    tx.commit().await?;
     Ok(Delivery::Failed)
 }
 

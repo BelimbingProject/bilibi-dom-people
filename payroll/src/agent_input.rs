@@ -77,6 +77,13 @@ pub(crate) struct RunInput {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct PayslipInput {
+    pub(crate) company_id: i64,
+    pub(crate) run_id: i64,
+    pub(crate) employee_id: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DecideInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
@@ -190,6 +197,13 @@ pub(crate) fn run_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "run_id":{"type":"integer","minimum":1}
+    }})
+}
+pub(crate) fn payslip_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","employee_id"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1}
     }})
 }
 pub(crate) fn decide_schema() -> Value {

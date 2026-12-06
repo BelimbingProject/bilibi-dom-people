@@ -35,10 +35,13 @@ const PROVENANCE: Provenance = Provenance {
 inventory::submit! {
     Contribution::new(PAGE_WRITES, PAGES, PROVENANCE, &PageWrites {
         service: PAGES,
-        contracts: &[],
+        contracts: &[
+            ("record", "people.training.attendance.record"),
+            ("generate", "people.training.passport.generate"),
+        ],
         pending: Pending::Temporary {
-            events: &["record", "upload", "confirm_retention", "generate"],
-            reason: "Attendance, evidence, retention and passport generation still call the Training facade until their operation contracts are reviewed.",
+            events: &["upload", "confirm_retention"],
+            reason: "Uploading PDF evidence uses Uploads outside a 1 MiB JSON contract, and artifact retention purge/retry_purge execute per-file disk deletions on &mut Db outside a single transaction.",
             issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
         },
     })
@@ -110,14 +113,22 @@ impl Task {
         }
     }
 }
-pub(crate) struct Pages(pub Arc<Training>);
+pub(crate) struct Pages(
+    pub Arc<Training>,
+    pub Arc<bilibi_agent_api::page::PageContracts>,
+);
 impl Page<Scope, Error> for Pages {
     fn title(&self, _: &str) -> Option<&'static str> {
         Some("Training records")
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let mut state = Records::new(self.0.clone(), Task::parse(req.operation)?, req.query)?;
+            let mut state = Records::new(
+                self.0.clone(),
+                self.1.clone(),
+                Task::parse(req.operation)?,
+                req.query,
+            )?;
             state
                 .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
@@ -130,7 +141,12 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            let mut state = Records::new(self.0.clone(), Task::parse(req.operation)?, req.query)?;
+            let mut state = Records::new(
+                self.0.clone(),
+                self.1.clone(),
+                Task::parse(req.operation)?,
+                req.query,
+            )?;
             state
                 .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
@@ -173,6 +189,7 @@ struct Retention {
 }
 struct Records {
     training: Arc<Training>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     task: Task,
     list: ListState,
     columns: BTreeMap<&'static str, ListColumns>,
@@ -201,7 +218,12 @@ struct Records {
     instance_notice: String,
 }
 impl Records {
-    fn new(training: Arc<Training>, task: Task, query: &HashMap<String, String>) -> DbResult<Self> {
+    fn new(
+        training: Arc<Training>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
+        task: Task,
+        query: &HashMap<String, String>,
+    ) -> DbResult<Self> {
         let mut tables = BTreeMap::new();
         for (id, labels) in [
             (
@@ -251,6 +273,7 @@ impl Records {
         }
         Ok(Self {
             training,
+            contracts,
             task,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
             columns: tables,
@@ -519,10 +542,35 @@ impl Records {
             }
         }
     }
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        value: Value,
+    ) -> crate::Result<Value> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                value,
+            )
+            .await
+            .map_err(crate::learning_agent::page_error)
+    }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> DbResult<()> {
         let event = posted(payload, "type");
@@ -644,18 +692,20 @@ impl Records {
                     (self.session, employee, status)
                 {
                     let result = self
-                        .training
-                        .record(
+                        .submit(
                             db,
                             scope,
-                            company,
-                            &NewAttendance {
-                                session_id,
-                                employee_id,
-                                status,
-                                reason: self.value("reason"),
-                                import_key: self.value("import_key"),
-                            },
+                            credential,
+                            "record",
+                            "people.training.attendance.record",
+                            serde_json::json!({
+                                "company_id": company,
+                                "session_id": session_id,
+                                "employee_id": employee_id,
+                                "status": status.as_str(),
+                                "reason": self.value("reason"),
+                                "import_key": self.value("import_key"),
+                            }),
                         )
                         .await;
                     if self.finish(result, "Attendance recorded.") {
@@ -725,12 +775,26 @@ impl Records {
                         .is_some_and(|p| p.freshness == Freshness::Current)
                 }) {
                     match self
-                        .training
-                        .generate_passport(db, scope, company, self.task.audience(), employee)
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "generate",
+                            "people.training.passport.generate",
+                            serde_json::json!({
+                                "company_id": company,
+                                "audience": self.task.audience().as_str(),
+                                "employee_id": employee,
+                            }),
+                        )
                         .await
                     {
-                        Ok(document) => {
-                            self.document = Some(document.id);
+                        Ok(envelope) => {
+                            let id = envelope["result"]["artifact_id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            self.document = (!id.is_empty()).then_some(id);
                             self.flash = Some((StatusKind::Success, "Passport generated.".into()));
                         }
                         Err(e) => self.fail(e.to_string()),
@@ -1293,7 +1357,10 @@ impl LiveState<Scope, Error> for Records {
                     self.list = ListState::parse(query, spec()?).map_err(|_| Error::Internal)?;
                     self.clear_selection();
                 }
-                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(req.db, req.scope, req.credential, payload)
+                        .await?
+                }
             }
             self.load(req.db, req.scope).await?;
             Ok(LiveBody {

@@ -29,12 +29,14 @@ const SOURCE: Provenance = Provenance {
 };
 inventory::submit! { Contribution::new(PAGE_WRITES, PAGES, SOURCE, &PageWrites {
     service: PAGES,
-    contracts: &[],
-    pending: Pending::Temporary {
-        events: &["create_course", "create_event", "create_session", "save_course_field", "set_active"],
-        reason: "Course and session catalog writes still call the Training facade until their operation contracts are reviewed.",
-        issue: "https://github.com/BelimbingProject/bilibi/issues/1011",
-    },
+    contracts: &[
+        ("create_course", "people.training.course.create"),
+        ("create_event", "people.training.event.create"),
+        ("create_session", "people.training.session.create"),
+        ("save_course_field", "people.training.course.update"),
+        ("set_active", "people.training.course.set_active"),
+    ],
+    pending: Pending::None,
 }) }
 macro_rules! route {
     ($key:literal, $cap:expr) => { inventory::submit! { Contribution::new(ROUTES, concat!("people/training.", $key), SOURCE, &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant, method: Method::Get, path: concat!("/people/training/", $key), service: PAGES, operation: $key, access: Access::Capability($cap), framed: true }) } };
@@ -66,7 +68,10 @@ bilibi_menu::contribute!(
     .order(70)
 );
 
-pub(crate) struct Pages(pub Arc<Training>);
+pub(crate) struct Pages(
+    pub Arc<Training>,
+    pub Arc<bilibi_agent_api::page::PageContracts>,
+);
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
@@ -77,7 +82,7 @@ impl Page<Scope, Error> for Pages {
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let mut state = Catalog::new(self.0.clone(), req.operation, req.query)?;
+            let mut state = Catalog::new(self.0.clone(), self.1.clone(), req.operation, req.query)?;
             state
                 .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
@@ -90,10 +95,12 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            Ok(Some(
-                Box::new(Catalog::new(self.0.clone(), req.operation, req.query)?)
-                    as Box<dyn LiveState<Scope, Error>>,
-            ))
+            Ok(Some(Box::new(Catalog::new(
+                self.0.clone(),
+                self.1.clone(),
+                req.operation,
+                req.query,
+            )?) as Box<dyn LiveState<Scope, Error>>))
         })
     }
 }
@@ -124,6 +131,7 @@ fn columns(id: &str, labels: &[(&str, &str)]) -> DbResult<ListColumns> {
 }
 struct Catalog {
     training: Arc<Training>,
+    contracts: Arc<bilibi_agent_api::page::PageContracts>,
     courses_page: bool,
     list: ListState,
     session_list: ListState,
@@ -149,6 +157,7 @@ struct Catalog {
 impl Catalog {
     fn new(
         training: Arc<Training>,
+        contracts: Arc<bilibi_agent_api::page::PageContracts>,
         operation: &str,
         query: &HashMap<String, String>,
     ) -> DbResult<Self> {
@@ -159,6 +168,7 @@ impl Catalog {
         };
         Ok(Self {
             training,
+            contracts,
             courses_page,
             list: ListState::parse(
                 query,
@@ -377,10 +387,36 @@ impl Catalog {
         self.session_list.filters.clone_from(&self.list.filters);
         Ok(())
     }
+    async fn submit(
+        &self,
+        db: &mut bilibi_database::Db,
+        scope: &Scope,
+        credential: &str,
+        event: &str,
+        contract: &'static str,
+        value: Value,
+    ) -> crate::Result<()> {
+        self.contracts
+            .submit(
+                db,
+                &bilibi_agent_api::page::Call {
+                    scope,
+                    credential,
+                    service: PAGES,
+                    event,
+                    contract,
+                },
+                value,
+            )
+            .await
+            .map(|_| ())
+            .map_err(crate::learning_agent::page_error)
+    }
     async fn event(
         &mut self,
         db: &mut bilibi_database::Db,
         scope: &Scope,
+        credential: &str,
         payload: &Value,
     ) -> DbResult<()> {
         let event = posted(payload, "type");
@@ -463,16 +499,18 @@ impl Catalog {
             "create_course" if self.courses_page && self.modal == Some("course") => {
                 self.draft = entry_values(payload, "course");
                 let result = self
-                    .training
-                    .create_course(
+                    .submit(
                         db,
                         scope,
-                        company,
-                        &NewCourse {
-                            code: self.value("code"),
-                            name: self.value("name"),
-                            description: Some(self.value("description")),
-                        },
+                        credential,
+                        "create_course",
+                        "people.training.course.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "code": self.value("code"),
+                            "name": self.value("name"),
+                            "description": self.value("description"),
+                        }),
                     )
                     .await;
                 self.finish(result, "Course added.");
@@ -480,16 +518,18 @@ impl Catalog {
             "create_event" if !self.courses_page && self.modal == Some("event") => {
                 self.draft = entry_values(payload, "entry");
                 let result = self
-                    .training
-                    .create_event(
+                    .submit(
                         db,
                         scope,
-                        company,
-                        &NewEvent {
-                            course_id: self.integer("course_id"),
-                            name: self.value("name"),
-                            capacity: self.integer("capacity"),
-                        },
+                        credential,
+                        "create_event",
+                        "people.training.event.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "course_id": self.integer("course_id"),
+                            "name": self.value("name"),
+                            "capacity": self.integer("capacity"),
+                        }),
                     )
                     .await;
                 self.finish(result, "Event added.");
@@ -497,19 +537,21 @@ impl Catalog {
             "create_session" if !self.courses_page && self.modal == Some("session") => {
                 self.draft = entry_values(payload, "entry");
                 let result = self
-                    .training
-                    .create_session(
+                    .submit(
                         db,
                         scope,
-                        company,
-                        &NewSession {
-                            event_id: self.integer("event_id"),
-                            name: self.value("name"),
-                            capacity: self.integer("capacity"),
-                            time_zone: self.value("time_zone"),
-                            starts_local: self.value("starts_local"),
-                            ends_local: self.value("ends_local"),
-                        },
+                        credential,
+                        "create_session",
+                        "people.training.session.create",
+                        serde_json::json!({
+                            "company_id": company,
+                            "event_id": self.integer("event_id"),
+                            "name": self.value("name"),
+                            "capacity": self.integer("capacity"),
+                            "time_zone": self.value("time_zone"),
+                            "starts_local": self.value("starts_local"),
+                            "ends_local": self.value("ends_local"),
+                        }),
                     )
                     .await;
                 self.finish(result, "Session added.");
@@ -519,30 +561,28 @@ impl Catalog {
                 let field = posted(payload, "field");
                 let value = posted(payload, "value");
                 if let Some(id) = id.filter(|id| self.courses.iter().any(|c| c.id == *id)) {
-                    let update = match field.as_str() {
-                        "name" => CourseUpdate {
-                            name: Some(value.clone()),
-                            ..CourseUpdate::default()
-                        },
-                        "description" => CourseUpdate {
-                            description: Some(value.clone()),
-                            ..CourseUpdate::default()
-                        },
+                    let mut input = serde_json::json!({
+                        "company_id": company,
+                        "course_id": id,
+                        "expected_version": posted(payload, "version"),
+                    });
+                    match field.as_str() {
+                        "name" => input["name"] = Value::String(value.clone()),
+                        "description" => input["description"] = Value::String(value.clone()),
                         _ => return Ok(()),
                     };
                     let outcome = match self
-                        .training
-                        .update_course_versioned(
+                        .submit(
                             db,
                             scope,
-                            company,
-                            id,
-                            &update,
-                            &posted(payload, "version"),
+                            credential,
+                            "save_course_field",
+                            "people.training.course.update",
+                            input,
                         )
                         .await
                     {
-                        Ok(_) => CommitStatus::Saved,
+                        Ok(()) => CommitStatus::Saved,
                         Err(TrainingError::Invalid(errors)) => {
                             let reasons = errors
                                 .iter()
@@ -575,8 +615,18 @@ impl Catalog {
                     if let (Some(id), Some(active)) = (id, active) {
                         if self.courses.iter().any(|c| c.id == id) {
                             let result = self
-                                .training
-                                .set_course_active(db, scope, company, id, active)
+                                .submit(
+                                    db,
+                                    scope,
+                                    credential,
+                                    "set_active",
+                                    "people.training.course.set_active",
+                                    serde_json::json!({
+                                        "company_id": company,
+                                        "course_id": id,
+                                        "active": active,
+                                    }),
+                                )
                                 .await;
                             self.finish(result, "Course updated.");
                         }
@@ -1151,7 +1201,10 @@ impl LiveState<Scope, Error> for Catalog {
                         .map_err(|_| Error::Internal)?;
                     self.modal = None;
                 }
-                LiveInput::Event(payload) => self.event(req.db, req.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(req.db, req.scope, req.credential, payload)
+                        .await?
+                }
             }
             self.load(req.db, req.scope).await?;
             let mut query = self.list.to_params();
