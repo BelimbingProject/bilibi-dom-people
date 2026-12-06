@@ -21,7 +21,6 @@ use tokio_postgres::Client;
 pub(crate) struct Context<'a> {
     pub admin: &'a Scope,
     pub manager: &'a Scope,
-    pub viewer: &'a Scope,
     pub manager_employee: i64,
     pub staff_employee: i64,
 }
@@ -129,6 +128,15 @@ pub(crate) async fn run(
             )
             .await?;
     }
+    grants
+        .set_direct(
+            db,
+            c.admin,
+            super::MANAGER,
+            ASSESSMENTS_MANAGE,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
     for capability in [
         ASSESSMENTS_SUBMIT,
         ASSESSMENTS_VIEW,
@@ -149,19 +157,20 @@ pub(crate) async fn run(
             )
             .await?;
     }
-    // An unlinked viewer needs the company axis to reach this company at
-    // all; this does not grant company-wide reach over Skills employees.
-    grants
-        .set_direct(
-            db,
-            c.admin,
-            super::VIEWER,
-            bilibi_company::TENANT_WIDE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
+    // Give the viewer an explicit workplace desk at Company 001 so company
+    // authorization succeeds; without an employment or supervisor chain,
+    // Skills reach over employees remains empty.
+    let viewer = crate::seat_account(
+        db,
+        services,
+        client,
+        c.admin,
+        super::VIEWER,
+        "PK2 out-of-reach viewer",
+        company,
+        "walkthrough",
+    )
+    .await?;
     grants
         .set_direct(
             db,
@@ -236,7 +245,7 @@ pub(crate) async fn run(
     };
     refuses(
         "viewer without the catalog's assessment submit reach",
-        skills.submit_assessment(db, c.viewer, company, &base).await,
+        skills.submit_assessment(db, &viewer, company, &base).await,
         |e| matches!(e, SkillsError::OutOfReach),
     )?;
     refuses(
@@ -1194,16 +1203,16 @@ pub(crate) async fn run(
         "out-of-reach reader sees no assessments or gaps",
         saved(
             skills
-                .list_assessments(db, c.viewer, company, &AssessmentFilters::default())
+                .list_assessments(db, &viewer, company, &AssessmentFilters::default())
                 .await,
         )?
         .is_empty()
-            && saved(skills.gaps(db, c.viewer, company).await)?.is_empty(),
+            && saved(skills.gaps(db, &viewer, company).await)?.is_empty(),
     )?;
     refuses(
         "decision trail hides out-of-reach records",
         skills
-            .assessment_decisions(db, c.viewer, company, a.id)
+            .assessment_decisions(db, &viewer, company, a.id)
             .await,
         |e| matches!(e, SkillsError::NotFound),
     )?;
@@ -1273,6 +1282,10 @@ pub(crate) async fn run(
             return Err(Error::Internal);
         }
     };
+    let admin_person = c.admin.actor().person().ok_or(Error::Internal)?;
+    users
+        .set_desk(db, c.admin, archive_company, admin_person.get(), true)
+        .await?;
     // The same Skills write must succeed before archiving, so this cannot
     // pass merely because an invalid subject would have been refused anyway.
     let policy_write = PolicyChanges {
@@ -1313,6 +1326,13 @@ pub(crate) async fn run(
         "score projection changes are audited",
         audit.get::<_, i64>(0) > 0,
     )?;
+    grants
+        .set_direct(db, c.admin, super::MANAGER, ASSESSMENTS_MANAGE, None)
+        .await?;
+    users
+        .unlink(db, c.admin, super::VIEWER)
+        .await
+        .map_err(|_| Error::Internal)?;
     println!(
         "PK2 walkthrough complete; assessment register, standing, gaps, coverage and database refusals proved."
     );
@@ -1330,7 +1350,6 @@ walkthrough_step!("assessments", after = ["references"], |ctx| async move {
         crate::assessments::Context {
             admin: &ctx.admin,
             manager: &ctx.manager,
-            viewer: &ctx.viewer,
             manager_employee: ctx.manager_employment.id,
             staff_employee: ctx.staff_employment.id,
         },

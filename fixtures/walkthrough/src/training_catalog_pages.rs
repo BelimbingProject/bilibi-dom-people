@@ -6,8 +6,7 @@ use bilibi_module_registry::Services;
 use bilibi_people_training::{
     NewCourse, NewEvent, NewSession, Training, COURSES_MANAGE, COURSES_VIEW, SESSIONS_VIEW,
 };
-use bilibi_tenancy::Authentication;
-use bilibi_tenancy::Scope;
+use bilibi_tenancy::{Authentication, Scope};
 use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -41,16 +40,23 @@ pub(crate) async fn run(
     services: &Services,
     admin: &Scope,
     manager: &Scope,
-    viewer: &Scope,
 ) -> Result<()> {
     let training = services.get::<Training>(bilibi_people_training::SERVICE)?;
     let pages = services.get::<PageService<Scope, Error>>("people/training.catalog_pages")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    for cap in [
-        COURSES_VIEW,
-        SESSIONS_VIEW,
-        "admin.company.tenant-wide.manage",
-    ] {
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    let viewer = &crate::seat_account(
+        db,
+        services,
+        &client,
+        admin,
+        VIEWER,
+        "PT6 catalog reader",
+        COMPANY,
+        "walkthrough",
+    )
+    .await?;
+    for cap in [COURSES_VIEW, SESSIONS_VIEW] {
         grants
             .set_direct(
                 db,
@@ -358,7 +364,7 @@ async fn standalone(url: &str) -> Result<()> {
         .authenticate(&**client, TENANT, VIEWER, "walkthrough".into())
         .await?;
     crate::training::run(db, &services, &client, &admin, &manager, &viewer).await?;
-    run(db, &services, &admin, &manager, &viewer).await
+    run(db, &services, &admin, &manager).await
 }
 
 walkthrough_step!(
@@ -366,14 +372,8 @@ walkthrough_step!(
     after = ["training_evaluation"],
     |ctx| async move {
         // PT6: catalog page events and browser records, after other slices' grant proofs.
-        crate::training_catalog_pages::run(
-            &mut ctx.db,
-            &ctx.services,
-            &ctx.admin,
-            &ctx.manager,
-            &ctx.viewer,
-        )
-        .await?;
+        crate::training_catalog_pages::run(&mut ctx.db, &ctx.services, &ctx.admin, &ctx.manager)
+            .await?;
         Ok(())
     }
 );

@@ -244,7 +244,16 @@ pub async fn give_staff_desk(
     let links = users
         .link_person(db, scope, user, person)
         .await
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|error| {
+            eprintln!(
+                "give_staff_desk link_person(actor={}, user={user}, person={person}) failed: {error:?}",
+                scope.user()
+            );
+            match error {
+                bilibi_user::LinkError::NotFound => Error::NotFound,
+                bilibi_user::LinkError::Access(inner) => inner,
+            }
+        })?;
     // Unlinking an account preserves its Person's desk. The audited desk
     // mutation requires a change, so skip the write when setup is repeated.
     let has_desk: bool = db
@@ -262,4 +271,46 @@ pub async fn give_staff_desk(
             .await?;
     }
     Ok(links)
+}
+
+/// Disposable proof setup: create a human Person, bind `user` to it with an
+/// explicit desk at `company`, and return a fresh authenticated scope.
+#[allow(clippy::too_many_arguments)]
+pub async fn seat_account(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    client: &tokio_postgres::Client,
+    admin: &Scope,
+    user: i64,
+    name: &str,
+    company: i64,
+    label: &str,
+) -> Result<Scope> {
+    let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
+    let person = persons
+        .create(
+            db,
+            admin,
+            &PersonInput {
+                name: name.into(),
+                kind: PersonKind::Human,
+                email: None,
+                phone: None,
+            },
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    give_staff_desk(
+        db,
+        &users,
+        admin,
+        user,
+        person.id,
+        OrganisationId::new(company).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
+    auth.authenticate(client, admin.tenant(), user, label.into())
+        .await
 }

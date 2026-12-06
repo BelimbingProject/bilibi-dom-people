@@ -1,8 +1,9 @@
 //! The Organisation block of the People walkthrough (port plan row PO1):
 //! positions, title versions and assignments in the fixture's Company 001,
 //! run after the Workforce block has employed the manager, Sam Staff and the
-//! contractor. The admin grants the manager the two Organisation
-//! capabilities directly (Bilimbi grants them to no system role), then the
+//! contractor. The admin denies the manager's inherited Organisation
+//! capabilities first to show the pre-grant refusal, then grants them
+//! directly (Bilimbi grants them to no system role), and the
 //! manager builds a small structure and the walkthrough shows every refusal
 //! beside the write: the viewer without the grant, a duplicate or blank
 //! code, a parent of another company, a cycle, an overlapping or repeated
@@ -183,8 +184,19 @@ pub(crate) async fn run(
     let today = utc_today();
 
     println!("\n== Organisation (PO1)");
-    // Bilimbi grants the Organisation keys to no system role: the admin
-    // grants them to the manager directly.
+    // Manager holds Tenant Owner from Workforce setup; deny the Organisation
+    // keys first so this step shows the pre-grant refusal before restoring them.
+    for key in [VIEW, MANAGE] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                manager_user,
+                key,
+                Some(bilibi_authz::grants::Direct::Deny),
+            )
+            .await?;
+    }
     show(
         "viewer creates the position CEO before any grant",
         organisation
