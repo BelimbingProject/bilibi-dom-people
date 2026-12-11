@@ -182,7 +182,6 @@ struct Setup {
     errors: Vec<FieldError>,
     error_form: String,
     pending: Option<PendingEnd>,
-    instance: Option<bilibi_system::Instance>,
     flash: Option<(StatusKind, String)>,
 }
 impl Setup {
@@ -215,7 +214,6 @@ impl Setup {
             errors: vec![],
             error_form: String::new(),
             pending: None,
-            instance: None,
             flash: None,
         })
     }
@@ -272,8 +270,6 @@ impl Setup {
             self.clear_forms();
         }
         self.company = company;
-        self.instance =
-            Some(bilibi_system::Instance::resolve(&self.core.claims.settings, &**client).await?);
         self.clear_records();
         if let Some(company) = company {
             self.list
@@ -1166,10 +1162,7 @@ impl Setup {
                 EndKind::Assignment => "assignment",
             };
             let consequence = format!("The {subject} for {} will end on {}.", p.name, p.date);
-            let detail = self.instance.as_ref().map_or_else(
-                || "This end date cannot be changed.".into(),
-                |i| format!("{} This end date cannot be changed.", i.notice()),
-            );
+            let detail = "This end date cannot be changed.".to_owned();
             render(&ConfirmDialog {
                 id: "claim-setup-confirm",
                 consequence: &consequence,

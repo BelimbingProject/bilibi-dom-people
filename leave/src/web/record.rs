@@ -18,7 +18,6 @@ pub(super) struct Record {
     id: i64,
     row: Option<PendingRequest>,
     type_name: String,
-    instance_notice: String,
     can_review: bool,
     can_cancel: bool,
     own: bool,
@@ -37,7 +36,6 @@ impl Record {
             id: params::positive_id(path.get("id").map(String::as_str)).ok_or(Error::NotFound)?,
             row: None,
             type_name: String::new(),
-            instance_notice: String::new(),
             can_review: false,
             can_cancel: false,
             own: false,
@@ -65,10 +63,6 @@ impl Record {
                 }
             })?;
         let client = db.get().await?;
-        self.instance_notice =
-            bilibi_system::Instance::resolve(&self.core.leave.settings, &**client)
-                .await?
-                .notice();
         let review_allowed =
             authorization::allowed(&**client, scope, self.company, REQUESTS_APPROVE).await;
         let mine = self
@@ -193,7 +187,7 @@ impl Record {
             })?);
         }
         let confirmation = if let Some((key, _)) = &self.pending {
-            render(&ConfirmDialog {id:"leave-record-confirm",consequence:if key.ends_with("cancel"){"Cancel this leave request?"}else if key.ends_with("approve"){"Approve this leave request?"}else{"Reject this leave request?"},detail:&format!("{} This decision is recorded in the request history. Review the request before confirming.",self.instance_notice),confirm:"Confirm",working:"Saving…",confirm_event:"confirm_record",cancel_event:"dismiss_record"})?
+            render(&ConfirmDialog {id:"leave-record-confirm",consequence:if key.ends_with("cancel"){"Cancel this leave request?"}else if key.ends_with("approve"){"Approve this leave request?"}else{"Reject this leave request?"},detail:"This decision is recorded in the request history. Review the request before confirming.",confirm:"Confirm",working:"Saving…",confirm_event:"confirm_record",cancel_event:"dismiss_record"})?
         } else {
             Html::EMPTY
         };

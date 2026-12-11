@@ -215,7 +215,6 @@ struct Records {
     warning: String,
     flash: Option<(StatusKind, String)>,
     clock: Option<bilibi_datetime::DisplayContext>,
-    instance_notice: String,
 }
 impl Records {
     fn new(
@@ -299,7 +298,6 @@ impl Records {
             warning: String::new(),
             flash: None,
             clock: None,
-            instance_notice: String::new(),
         })
     }
     fn can(&self, cap: &str) -> bool {
@@ -383,9 +381,6 @@ impl Records {
                 )
                 .await?,
         );
-        self.instance_notice = bilibi_system::Instance::resolve(&self.training.settings, &**client)
-            .await?
-            .notice();
         if self.uploads.is_none() {
             let max = self
                 .training
@@ -1289,10 +1284,7 @@ impl Records {
                 } else {
                     "Permanently purge expired training documents?"
                 },
-                detail: &format!(
-                    "{} Document bytes cannot be recovered. Attendance history and document provenance remain.",
-                    self.instance_notice
-                ),
+                detail: "Document bytes cannot be recovered. Attendance history and document provenance remain.",
                 confirm: if pending.artifact.is_some() {
                     "Retry purge"
                 } else {
