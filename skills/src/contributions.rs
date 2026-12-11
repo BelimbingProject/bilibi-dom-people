@@ -100,21 +100,18 @@ inventory::submit! {
             id: crate::pk4::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk4::Pages::new(
                 services.get(SERVICE)?,
-                services.get(bilibi_system::SERVICE)?,
                 services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::pk5::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk5::Pages::new(
                 services.get(SERVICE)?,
-                services.get(bilibi_system::SERVICE)?,
                 services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {
             id: crate::pk6::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService(Arc::new(crate::pk6::Pages::new(
                 services.get(SERVICE)?,
-                services.get(bilibi_system::SERVICE)?,
                 services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
         }, Service {

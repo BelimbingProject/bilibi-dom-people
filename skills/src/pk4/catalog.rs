@@ -596,7 +596,6 @@ impl Catalog {
                 .as_ref()
                 .map(|p| {
                     confirmation(
-                        &self.company,
                         p.command.consequence(),
                         p.command.verb(),
                         &p.detail,

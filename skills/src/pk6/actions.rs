@@ -995,7 +995,6 @@ impl Actions {
         let confirmation = if let Some(p) = &self.pending {
             confirm(
                 true,
-                &self.company,
                 &format!("{}?", p.command.verb()),
                 &p.detail,
                 p.command.verb(),

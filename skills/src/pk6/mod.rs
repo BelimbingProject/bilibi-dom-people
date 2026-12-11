@@ -20,7 +20,6 @@ use bilibi_agent_api::page::{Call, PageContracts};
 pub(crate) const PAGES: &str = "people/skills.action-policy-pages";
 struct Core {
     skills: Arc<Skills>,
-    instances: Arc<bilibi_system::Instances>,
     contracts: Arc<PageContracts>,
 }
 impl Core {
@@ -53,12 +52,10 @@ pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
         skills: Arc<Skills>,
-        instances: Arc<bilibi_system::Instances>,
         contracts: Arc<PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
             skills,
-            instances,
             contracts,
         }))
     }
@@ -360,7 +357,6 @@ struct Company {
     id: Option<i64>,
     companies: Vec<CompanySummary>,
     selected: Option<CompanySummary>,
-    banner: Html,
 }
 impl Company {
     fn new(query: &HashMap<String, String>) -> Self {
@@ -368,7 +364,6 @@ impl Company {
             id: params::positive_id(query.get("company_id").map(String::as_str)),
             companies: vec![],
             selected: None,
-            banner: Html::EMPTY,
         }
     }
     async fn load(
@@ -390,12 +385,6 @@ impl Company {
             .iter()
             .find(|c| Some(c.id) == self.id)
             .cloned();
-        self.banner = core
-            .instances
-            .resolve(db)
-            .await?
-            .banner("skills-confirm-instance", "")
-            .map_err(|_| Error::Internal)?;
         Ok(())
     }
     async fn allowed(
@@ -435,7 +424,6 @@ impl Company {
 }
 fn confirm(
     pending: bool,
-    company: &Company,
     consequence: &str,
     detail: &str,
     verb: &str,
@@ -453,7 +441,6 @@ fn confirm(
             confirm_event: "confirm",
             cancel_event: "dismiss_confirm",
         },
-        banner: &company.banner,
     })
 }
 
@@ -471,13 +458,11 @@ struct View<'a> {
     confirm: Html,
 }
 
-// ConfirmDialog has no banner slot at the pinned Platform revision. Compose
-// its typed contract with the shared modal and buttons so identity stays inside.
+// Compose ConfirmDialog's typed contract with the shared modal and buttons.
 #[derive(askama::Template)]
 #[template(path = "pk6_confirm.html")]
 struct Confirmation<'a> {
     dialog: ConfirmDialog<'a>,
-    banner: &'a Html,
 }
 
 fn record_facts(id: &str, fields: &[(&str, String)]) -> Result<Html> {

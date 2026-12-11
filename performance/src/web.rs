@@ -337,7 +337,6 @@ struct State {
     display_policy: Arc<bilibi_datetime::DisplayPolicy>,
     settings: Arc<bilibi_settings::Settings>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
-    instance: Option<bilibi_system::Instance>,
     display: bilibi_datetime::DisplayContext,
     my: bool,
     company: i64,
@@ -370,7 +369,6 @@ impl State {
             display_policy,
             settings,
             contracts,
-            instance: None,
             display: bilibi_datetime::DisplayContext::anonymous(),
             my,
             company: 0,
@@ -447,7 +445,6 @@ impl State {
             return Ok(());
         }
         let client = db.get().await?;
-        self.instance = Some(bilibi_system::Instance::resolve(&self.settings, &**client).await?);
         self.display = match self
             .display_policy
             .display(
@@ -1709,13 +1706,8 @@ impl State {
     }
     fn confirmation(&self, dialog: &ConfirmDialog<'_>) -> UiResult<Html> {
         // The pinned ConfirmDialog has no body slot. Keep its model and events,
-        // using Base's Modal and buttons to include the required instance banner.
-        let mut body = self
-            .instance
-            .as_ref()
-            .ok_or(Error::Internal)?
-            .banner("performance-confirm-instance", "mb-4")
-            .map_err(|_| Error::Internal)?;
+        // using Base's Modal and buttons.
+        let mut body = Html::EMPTY;
         body.push(&render(&Button {
             id: &format!("{}-cancel", dialog.id),
             button_type: "button",

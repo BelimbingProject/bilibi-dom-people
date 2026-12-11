@@ -316,8 +316,6 @@ struct Learning {
     draft: HashMap<String, String>,
     summary: ErrorSummary,
     pending: Option<Decision>,
-    banner: Html,
-    instance_notice: String,
     clock: Option<bilibi_datetime::DisplayContext>,
     evaluations: crate::web_evaluation::Reviews,
 }
@@ -374,8 +372,6 @@ impl Learning {
             draft: HashMap::new(),
             summary: ErrorSummary::new("learning-errors"),
             pending: None,
-            banner: Html::EMPTY,
-            instance_notice: String::new(),
             clock: None,
             evaluations: crate::web_evaluation::Reviews::new(EvaluationKind::Evaluation, query)?,
         })
@@ -585,11 +581,6 @@ impl Learning {
                 )
                 .await?,
         );
-        let instance = bilibi_system::Instance::resolve(&self.training.settings, &**client).await?;
-        self.instance_notice = instance.notice();
-        self.banner = instance
-            .banner("learning-instance", "")
-            .map_err(|_| Error::Internal)?;
         let result = match self.task.kind() {
             "request" if self.record.is_some() => self
                 .resolve_record(db, scope, company, self.record.ok_or(Error::NotFound)?)
@@ -1665,10 +1656,8 @@ impl Learning {
             Html::EMPTY
         };
         let confirmation = if let Some(p) = &self.pending {
-            let dialog=render(&ConfirmDialog { id:"learning-decision-confirm",consequence:&format!("Record {} for this learning record?",p.action),detail:&format!("{} The decision and your reason will remain in history. A terminal request cannot be reopened; an approved plan needs a reasoned amendment.", self.instance_notice),confirm:"Record decision",working:"Recording…",confirm_event:if self.task.kind()=="request" { "confirm_decision" } else { "confirm_plan_decision" },cancel_event:"cancel_decision" })?;
-            // The banner belongs inside the review dialog, beside its consequence.
-            // ConfirmDialog has no body slot, so use the shared instance banner immediately before it.
-            join([self.banner.clone(), dialog])
+            let dialog=render(&ConfirmDialog { id:"learning-decision-confirm",consequence:&format!("Record {} for this learning record?",p.action),detail:"The decision and your reason will remain in history. A terminal request cannot be reopened; an approved plan needs a reasoned amendment." ,confirm:"Record decision",working:"Recording…",confirm_event:if self.task.kind()=="request" { "confirm_decision" } else { "confirm_plan_decision" },cancel_event:"cancel_decision" })?;
+            dialog
         } else {
             Html::EMPTY
         };

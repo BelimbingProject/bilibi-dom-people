@@ -1169,7 +1169,6 @@ impl Assessments {
         let confirmation = match &self.pending {
             Some(p) => confirm(
                 true,
-                &self.company,
                 &format!("{}?", p.command.verb()),
                 &p.detail,
                 p.command.verb(),
