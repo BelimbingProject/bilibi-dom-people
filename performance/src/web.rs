@@ -21,17 +21,15 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) struct Pages(
     Arc<Performance>,
     Arc<bilibi_datetime::DisplayPolicy>,
-    Arc<bilibi_settings::Settings>,
     Arc<bilibi_agent_api::page::PageContracts>,
 );
 impl Pages {
     pub(crate) fn new(
         performance: Arc<Performance>,
         display: Arc<bilibi_datetime::DisplayPolicy>,
-        settings: Arc<bilibi_settings::Settings>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
-        Self(performance, display, settings, contracts)
+        Self(performance, display, contracts)
     }
 }
 impl UiPage<Scope, Error> for Pages {
@@ -48,7 +46,6 @@ impl UiPage<Scope, Error> for Pages {
                 self.0.clone(),
                 self.1.clone(),
                 self.2.clone(),
-                self.3.clone(),
                 request.operation == "my",
                 request.query,
             )?;
@@ -68,7 +65,6 @@ impl UiPage<Scope, Error> for Pages {
                 self.0.clone(),
                 self.1.clone(),
                 self.2.clone(),
-                self.3.clone(),
                 request.operation == "my",
                 request.query,
             )?) as Box<dyn LiveState<Scope, Error>>))
@@ -335,7 +331,6 @@ struct Pending {
 struct State {
     service: Arc<Performance>,
     display_policy: Arc<bilibi_datetime::DisplayPolicy>,
-    settings: Arc<bilibi_settings::Settings>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
     display: bilibi_datetime::DisplayContext,
     my: bool,
@@ -359,7 +354,6 @@ impl State {
     fn new(
         service: Arc<Performance>,
         display_policy: Arc<bilibi_datetime::DisplayPolicy>,
-        settings: Arc<bilibi_settings::Settings>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
         my: bool,
         query: &HashMap<String, String>,
@@ -367,7 +361,6 @@ impl State {
         Ok(Self {
             service,
             display_policy,
-            settings,
             contracts,
             display: bilibi_datetime::DisplayContext::anonymous(),
             my,
