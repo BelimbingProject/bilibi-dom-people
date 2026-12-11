@@ -103,7 +103,7 @@ impl ProfilePage {
         })
     }
     async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope, changed: bool) -> Result<()> {
-        self.company.load(db, &self.core, scope, false).await?;
+        self.company.load(db, scope, false).await?;
         self.profile = None;
         self.skills.clear();
         self.scales.clear();
@@ -634,14 +634,7 @@ impl ProfilePage {
             confirm: self
                 .pending
                 .as_ref()
-                .map(|p| {
-                    confirmation(
-                        &self.company,
-                        p.command.consequence(),
-                        p.command.verb(),
-                        &p.detail,
-                    )
-                })
+                .map(|p| confirmation(p.command.consequence(), p.command.verb(), &p.detail))
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             profile: self.profile.as_ref().map(|p| p.profile.id.to_string()),

@@ -23,7 +23,6 @@ const MISSING: &str = "That record is not available to you.";
 const PUBLISH_FORBIDDEN: &str = "You cannot publish or retire this company's profiles.";
 struct Core {
     skills: Arc<Skills>,
-    instances: Arc<bilibi_system::Instances>,
     contracts: Arc<PageContracts>,
 }
 impl Core {
@@ -55,16 +54,8 @@ impl Core {
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(
-        skills: Arc<Skills>,
-        instances: Arc<bilibi_system::Instances>,
-        contracts: Arc<PageContracts>,
-    ) -> Self {
-        Self(Arc::new(Core {
-            skills,
-            instances,
-            contracts,
-        }))
+    pub(crate) fn new(skills: Arc<Skills>, contracts: Arc<PageContracts>) -> Self {
+        Self(Arc::new(Core { skills, contracts }))
     }
     fn state(&self, request: &PageRequest<'_, Scope>) -> Result<Box<dyn LiveState<Scope, Error>>> {
         match request.operation {
@@ -170,7 +161,6 @@ struct Company {
     id: Option<i64>,
     companies: Vec<CompanySummary>,
     selected: Option<CompanySummary>,
-    banner: Html,
 }
 impl Company {
     fn new(query: &HashMap<String, String>) -> Self {
@@ -178,13 +168,11 @@ impl Company {
             id: params::positive_id(query.get("company_id").map(String::as_str)),
             companies: vec![],
             selected: None,
-            banner: Html::EMPTY,
         }
     }
     async fn load(
         &mut self,
         db: &bilibi_database::Db,
-        core: &Core,
         scope: &Scope,
         fallback: bool,
     ) -> Result<()> {
@@ -201,12 +189,6 @@ impl Company {
             self.selected = self.companies.first().cloned();
         }
         self.id = self.selected.as_ref().map(|c| c.id);
-        self.banner = core
-            .instances
-            .resolve(db)
-            .await?
-            .banner("skills-catalog-confirm-instance", "")
-            .map_err(|_| Error::Internal)?;
         Ok(())
     }
     async fn allowed(
@@ -522,9 +504,8 @@ struct View<'a> {
 #[template(path = "pk4_confirm.html")]
 struct Confirmation<'a> {
     dialog: ConfirmDialog<'a>,
-    banner: &'a Html,
 }
-fn confirmation(company: &Company, consequence: &str, verb: &str, detail: &str) -> Result<Html> {
+fn confirmation(consequence: &str, verb: &str, detail: &str) -> Result<Html> {
     render(&Confirmation {
         dialog: ConfirmDialog {
             id: "skills-catalog-confirm",
@@ -535,7 +516,6 @@ fn confirmation(company: &Company, consequence: &str, verb: &str, detail: &str) 
             confirm_event: "confirm",
             cancel_event: "dismiss_confirm",
         },
-        banner: &company.banner,
     })
 }
 

@@ -58,7 +58,7 @@ impl MySkills {
         })
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.company.load(db, &self.core, scope, SELF_VIEW).await?;
+        self.company.load(db, scope, SELF_VIEW).await?;
         self.standing = None;
         self.inbox.clear();
         if let Some(c) = &self.company.selected {

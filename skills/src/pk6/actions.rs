@@ -145,9 +145,7 @@ impl Actions {
         })
     }
     pub(super) async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
-        self.company
-            .load(db, &self.core, scope, ACTIONS_VIEW)
-            .await?;
+        self.company.load(db, scope, ACTIONS_VIEW).await?;
         self.rows.clear();
         self.types.clear();
         self.people.clear();
@@ -995,7 +993,6 @@ impl Actions {
         let confirmation = if let Some(p) = &self.pending {
             confirm(
                 true,
-                &self.company,
                 &format!("{}?", p.command.verb()),
                 &p.detail,
                 p.command.verb(),

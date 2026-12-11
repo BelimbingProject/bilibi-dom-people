@@ -137,9 +137,7 @@ impl PolicyPage {
         scope: &Scope,
         changed: bool,
     ) -> Result<()> {
-        self.company
-            .load(db, &self.core, scope, POLICY_MANAGE)
-            .await?;
+        self.company.load(db, scope, POLICY_MANAGE).await?;
         self.available = false;
         self.policy = None;
         self.types.clear();
@@ -856,7 +854,6 @@ impl PolicyPage {
         let confirmation = if let Some(p) = &self.pending {
             confirm(
                 true,
-                &self.company,
                 &format!("{}?", p.command.verb()),
                 &p.detail,
                 p.command.verb(),

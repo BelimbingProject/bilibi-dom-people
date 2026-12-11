@@ -37,7 +37,7 @@ inventory::submit! { Module {
         });
         crate::agent::bind(facade.clone())?;
         Ok(facade)
-    }}, Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(services.get(SERVICE)?, services.get("base/datetime.display")?, services.get("base/settings.store")?, services.get(bilibi_agent_api::page::SERVICE)?))))) }],
+    }}, Service { id: PAGES, factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(services.get(SERVICE)?, services.get("base/datetime.display")?, services.get(bilibi_agent_api::page::SERVICE)?))))) }],
 }}
 inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
     domains: &["people"], verbs: &["submit", "review", "approve"],

@@ -198,9 +198,7 @@ impl Assessments {
         self.request_key = key();
     }
     pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
-        self.company
-            .load(db, &self.core, scope, ASSESSMENTS_VIEW)
-            .await?;
+        self.company.load(db, scope, ASSESSMENTS_VIEW).await?;
         self.available = false;
         self.can_submit = false;
         self.can_review = false;
@@ -1169,7 +1167,6 @@ impl Assessments {
         let confirmation = match &self.pending {
             Some(p) => confirm(
                 true,
-                &self.company,
                 &format!("{}?", p.command.verb()),
                 &p.detail,
                 p.command.verb(),
