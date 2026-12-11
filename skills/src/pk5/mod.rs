@@ -50,14 +50,8 @@ impl Core {
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(
-        skills: Arc<Skills>,
-        contracts: Arc<PageContracts>,
-    ) -> Self {
-        Self(Arc::new(Core {
-            skills,
-            contracts,
-        }))
+    pub(crate) fn new(skills: Arc<Skills>, contracts: Arc<PageContracts>) -> Self {
+        Self(Arc::new(Core { skills, contracts }))
     }
 }
 impl Page<Scope, Error> for Pages {
@@ -425,12 +419,7 @@ impl Company {
             .unwrap_or_default()
     }
 }
-fn confirm(
-    pending: bool,
-    consequence: &str,
-    detail: &str,
-    verb: &str,
-) -> Result<Html> {
+fn confirm(pending: bool, consequence: &str, detail: &str, verb: &str) -> Result<Html> {
     if !pending {
         return Ok(Html::EMPTY);
     }

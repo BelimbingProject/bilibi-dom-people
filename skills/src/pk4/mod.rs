@@ -54,14 +54,8 @@ impl Core {
 }
 pub(crate) struct Pages(Arc<Core>);
 impl Pages {
-    pub(crate) fn new(
-        skills: Arc<Skills>,
-        contracts: Arc<PageContracts>,
-    ) -> Self {
-        Self(Arc::new(Core {
-            skills,
-            contracts,
-        }))
+    pub(crate) fn new(skills: Arc<Skills>, contracts: Arc<PageContracts>) -> Self {
+        Self(Arc::new(Core { skills, contracts }))
     }
     fn state(&self, request: &PageRequest<'_, Scope>) -> Result<Box<dyn LiveState<Scope, Error>>> {
         match request.operation {

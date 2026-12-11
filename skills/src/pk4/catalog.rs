@@ -594,13 +594,7 @@ impl Catalog {
             confirm: self
                 .pending
                 .as_ref()
-                .map(|p| {
-                    confirmation(
-                        p.command.consequence(),
-                        p.command.verb(),
-                        &p.detail,
-                    )
-                })
+                .map(|p| confirmation(p.command.consequence(), p.command.verb(), &p.detail))
                 .transpose()?
                 .unwrap_or(Html::EMPTY),
             profile: None,
