@@ -366,7 +366,6 @@ impl Company {
     async fn load(
         &mut self,
         db: &bilibi_database::Db,
-        core: &Core,
         scope: &Scope,
         capability: &str,
     ) -> Result<()> {

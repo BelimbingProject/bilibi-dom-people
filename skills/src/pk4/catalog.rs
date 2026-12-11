@@ -124,7 +124,7 @@ impl Catalog {
     }
     async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope, changed: bool) -> Result<()> {
         let previous = self.company.id;
-        self.company.load(db, &self.core, scope, true).await?;
+        self.company.load(db, scope, true).await?;
         if previous != self.company.id {
             self.drafts = Drafts::default();
             self.pending = None;

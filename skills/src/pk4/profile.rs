@@ -103,7 +103,7 @@ impl ProfilePage {
         })
     }
     async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope, changed: bool) -> Result<()> {
-        self.company.load(db, &self.core, scope, false).await?;
+        self.company.load(db, scope, false).await?;
         self.profile = None;
         self.skills.clear();
         self.scales.clear();
