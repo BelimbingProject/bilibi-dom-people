@@ -62,6 +62,7 @@ impl Record {
                     _ => Error::NotFound,
                 }
             })?;
+        let client = db.get().await?;
         let review_allowed =
             authorization::allowed(&**client, scope, self.company, REQUESTS_APPROVE).await;
         let mine = self
