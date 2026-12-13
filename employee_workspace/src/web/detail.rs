@@ -59,7 +59,7 @@ pub(super) struct Detail {
     can_employ: bool,
     can_department: bool,
     flash: Option<(StatusKind, String)>,
-    notice: String,
+    notice: Option<(StatusKind, String)>,
     request: HashMap<String, String>,
     errors: Vec<FieldError>,
     pending_review: Option<(i64, &'static str)>,
@@ -105,7 +105,7 @@ impl Detail {
             can_employ: false,
             can_department: false,
             flash: None,
-            notice: String::new(),
+            notice: None,
             request: HashMap::new(),
             errors: vec![],
             pending_review: None,
@@ -130,7 +130,7 @@ impl Detail {
     }
     fn error(&mut self, text: &str) {
         self.flash = Some((StatusKind::Error, text.into()));
-        self.notice = text.into();
+        self.notice = Some((StatusKind::Error, text.into()));
     }
     fn success(&mut self, text: &str) {
         self.flash = Some((StatusKind::Success, text.into()));
@@ -1166,7 +1166,7 @@ impl Detail {
 impl LiveState<Scope, Error> for Detail {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            self.notice.clear();
+            self.notice = None;
             match request.input {
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
@@ -1187,7 +1187,7 @@ impl LiveState<Scope, Error> for Detail {
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.list.to_params(),
-                notice: self.notice.clone(),
+                notice: self.notice.take(),
                 rows: self.requests.len(),
                 ..LiveBody::default()
             })
