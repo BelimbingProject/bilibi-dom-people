@@ -503,24 +503,20 @@ async fn main() -> Result<()> {
     )
     .await?;
     check(
-        !html.contains("data-column=\"status\""),
+        !html.contains("assessment-register-chip-status"),
         "register column settings remain usable",
     )?;
-    event(
-        db,
-        &mut page,
-        &manager,
-        json!({"type":"register_grid", "op":"suggest", "add":"Status"}),
-    )
-    .await?;
     let html = event(
         db,
         &mut page,
         &manager,
-        json!({"type":"register_grid", "op":"add_typed", "add":"Status"}),
+        json!({"type":"register_grid", "op":"add", "spec":"status"}),
     )
     .await?;
-    check(html.contains("Status"), "removed columns can be added back")?;
+    check(
+        html.contains("assessment-register-chip-status"),
+        "removed columns can be added back",
+    )?;
     // Leave fresh independent work for the browser pass.
     must(
         skills

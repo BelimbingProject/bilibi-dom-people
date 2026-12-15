@@ -994,7 +994,6 @@ impl State {
         table.framed = index != 6; // My targets are already inside the reference card.
         table.zoom = host.columns.zoom;
         table.suggestions = host.columns.flex_suggestions();
-        table.add_query = &host.columns.add_query;
         table.actions = matches!(index, 0 | 1 | 2 | 4);
         table.empty = Some(TableEmpty::State(EmptyState::missing(title, reason)));
         let mut body = render(&table)?;

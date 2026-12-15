@@ -761,7 +761,6 @@ impl Operations {
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.actions = true;
         table.empty = Some(TableEmpty::State(
             EmptyState::missing("No claims match these filters.", "").id("claim-queue-empty"),
@@ -820,7 +819,6 @@ impl Operations {
         table.event = "batches_grid";
         table.zoom = self.batches_columns.zoom;
         table.suggestions = self.batches_columns.flex_suggestions();
-        table.add_query = &self.batches_columns.add_query;
         table.actions = true;
         table.empty = Some(TableEmpty::State(
             EmptyState::missing(
@@ -859,7 +857,6 @@ impl Operations {
         table.event = "waiting_grid";
         table.zoom = self.waiting_columns.zoom;
         table.suggestions = self.waiting_columns.flex_suggestions();
-        table.add_query = &self.waiting_columns.add_query;
         table.actions = true;
         render(&table)
     }

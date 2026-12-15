@@ -76,8 +76,7 @@ pub(super) struct References {
     entry_columns: ListColumns,
     alias_columns: ListColumns,
     exception_columns: ListColumns,
-    /// Whether this update read the rows anew, so the columns forget an
-    /// unfinished add box.
+    /// Whether this update needs fresh rows.
     rows_changed: bool,
     flash: Flash,
 }
@@ -659,7 +658,6 @@ fn table(
     table.event = event;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.caption = caption;
     table.framed = false;
     if none {

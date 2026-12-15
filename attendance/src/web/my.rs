@@ -472,7 +472,6 @@ impl MyAttendance {
         table.event = event;
         table.zoom = c.zoom;
         table.suggestions = c.flex_suggestions();
-        table.add_query = &c.add_query;
         table.caption = caption;
         if none {
             table.empty = Some(TableEmpty::State(empty));

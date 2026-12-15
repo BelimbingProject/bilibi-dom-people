@@ -830,7 +830,6 @@ impl Employees {
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.caption = "Employees";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No employees match this view.",
@@ -857,7 +856,6 @@ impl Employees {
         table.event = "views_grid";
         table.zoom = self.view_columns.zoom;
         table.suggestions = self.view_columns.flex_suggestions();
-        table.add_query = &self.view_columns.add_query;
         table.caption = "Saved views";
         table.actions = true;
         table.empty = Some(TableEmpty::State(EmptyState::missing(

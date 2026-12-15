@@ -1261,7 +1261,6 @@ impl Learning {
         table.event = &event;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         render(&table)
     }
     fn history(&self, id: i64) -> DbResult<Html> {
@@ -1505,7 +1504,6 @@ impl Learning {
             table.caption = self.task.title();
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.add_query = &self.columns.add_query;
             table.empty = Some(TableEmpty::State(EmptyState::missing(
                 "No learning records yet",
                 "Choose a company and add a request, plan or budget when you have the required access.",

@@ -202,7 +202,6 @@ impl Table {
         t.caption = caption;
         t.zoom = self.columns.zoom;
         t.suggestions = self.columns.flex_suggestions();
-        t.add_query = &self.columns.add_query;
         if none {
             t.empty = Some(TableEmpty::State(EmptyState::missing(empty, "").id(
                 match self.columns.id.as_str() {

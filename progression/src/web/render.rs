@@ -16,7 +16,6 @@ impl State {
         table.event = &event;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.actions = actions;
         table.empty = Some(TableEmpty::State(empty));
         render(&table)
