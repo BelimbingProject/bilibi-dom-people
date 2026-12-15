@@ -1000,7 +1000,7 @@ impl Policies {
                 }
                 carry.push(&self.skips_table()?);
             }
-            carry.push(&note("leave-carry-help", "For each type whose policy on the year's last day sets a cap, each current employee's closing balance up to the cap moves into the next year and the rest expires. The year must have ended, and years are carried in order. Each year's latest run lists the employees it skipped: those with a pending request in the year, or with an earlier year not carried forward yet, naming the year to resolve. Run the years again, oldest first, once that is resolved. A carried year, and every year before it, is closed to new requests and entries.")?);
+            carry.push(&note("leave-carry-help", "Moves each current employee's closing balance up to the policy cap into the next year and expires the rest; years run in order once ended and close to new entries. Employees with pending requests or an uncarried earlier year are skipped and listed above.")?);
             sections.push(card(
                 "leave-carry-forward",
                 "Year-end carry-forward",
@@ -1306,7 +1306,7 @@ fn card(id: &str, title: &str, body: Html) -> Result<Html> {
         id,
         title,
         body,
-        class: "mt-4",
+        inner_class: "ui-stack",
         ..Card::default()
     })
 }
@@ -1322,7 +1322,7 @@ fn form(
         id,
         event,
         change,
-        class: "mt-3",
+        class: "",
         body: render(&Fields {
             fields: fields
                 .into_iter()
