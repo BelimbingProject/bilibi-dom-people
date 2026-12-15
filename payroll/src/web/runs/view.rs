@@ -94,7 +94,7 @@ impl RunState {
                         .iter()
                         .map(|r| {
                             Choice::new(
-                                format!("Run {} · period {} · {}", r.id, r.period_id, r.currency),
+                                format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
                                 r.id.to_string(),
                             )
                         })
@@ -123,7 +123,7 @@ impl RunState {
                                         "/people/payroll/runs?company_id={company}&run_id={}",
                                         r.id
                                     ),
-                                    &format!("Run {}", r.id),
+                                    &format!("Run #{}", r.id),
                                 )?,
                             )
                             .slot("period", Html::text(&text(&r.snapshot["period"], "code")))
@@ -140,7 +140,7 @@ impl RunState {
         }
         if let Some(output) = &self.output {
             let run = &output.run;
-            view.run_title = format!("Run {} · {}", run.id, run.currency);
+            view.run_title = format!("Run #{} · {}", run.id, run.currency);
             let period = &run.snapshot["period"];
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
@@ -152,7 +152,7 @@ impl RunState {
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
                 items: vec![
-                    fact("Run", run.id.to_string()),
+                    fact("Run", format!("#{}", run.id)),
                     fact("Period", text(period, "code")),
                     fact("From", text(period, "starts_on")),
                     fact("To", text(period, "ends_on")),
@@ -174,7 +174,7 @@ impl RunState {
                             .slot("item", Html::text(&item_code(run, c.item_id)))
                             .slot("date", Html::text(&c.on_date))
                             .slot("direction", Html::text(&c.direction))
-                            .slot("units", Html::text(&c.units))
+                            .slot("units", Html::text(&crate::web::group_decimal(&c.units)))
                             .slot("evidence", Html::text(&c.evidence))
                     })
                     .collect(),
@@ -215,7 +215,13 @@ impl RunState {
                                 ("rate", "rate"),
                                 ("amount", "amount"),
                             ] {
-                                r = r.slot(column, Html::text(&scalar(line, key)));
+                                let raw = scalar(line, key);
+                                let text = if matches!(column, "units" | "rate" | "amount") {
+                                    crate::web::group_decimal(&raw)
+                                } else {
+                                    raw
+                                };
+                                r = r.slot(column, Html::text(&text));
                             }
                             r
                         })
@@ -237,7 +243,13 @@ impl RunState {
                                 ("net", "net"),
                                 ("employer", "employer"),
                             ] {
-                                r = r.slot(column, Html::text(&scalar(total, key)));
+                                let raw = scalar(total, key);
+                                let text = if column == "employee" {
+                                    raw
+                                } else {
+                                    crate::web::group_decimal(&raw)
+                                };
+                                r = r.slot(column, Html::text(&text));
                             }
                             if view.approved && self.can_manage {
                                 r = r.slot(
@@ -425,9 +437,9 @@ impl RunState {
             return Ok(Html::EMPTY);
         };
         let (consequence, detail, confirm, id) = match &pending.action {
-            Action::Lock => (format!("Run {} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
-            Action::Calculate => (format!("Calculate run {} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
-            Action::Decide { outcome, reason } => (format!("{} run {} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
+            Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
+            Action::Calculate => (format!("Calculate run #{} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
+            Action::Decide { outcome, reason } => (format!("{} run #{} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
         };
         render(&ConfirmDialog {
             id,

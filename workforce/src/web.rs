@@ -63,7 +63,7 @@ impl Core {
 }
 impl Page<Scope, Error> for Pages {
     fn title(&self, _: &str) -> Option<&'static str> {
-        Some("Workforce Settings")
+        Some("Workforce settings")
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {

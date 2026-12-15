@@ -1077,10 +1077,7 @@ impl Setup {
                         ("yearly_limit", p.yearly_limit),
                         ("receipt_threshold", p.receipt_threshold),
                     ] {
-                        row = row.slot(
-                            key,
-                            Html::text(&value.map_or_else(|| "—".into(), |v| v.to_string())),
-                        );
+                        row = row.slot(key, Html::text(&crate::money::display(value)));
                     }
                     row.dom_id = Some(format!("claim-policy-{}", p.id));
                     if p.effective_to.is_none()

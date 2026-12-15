@@ -980,6 +980,10 @@ impl Catalog {
     }
     fn calendar(&self) -> DbResult<Html> {
         let zone = TimeZone::get(&self.zone).map_err(|_| Error::Invalid)?;
+        let display = self
+            .clock
+            .clone()
+            .unwrap_or_else(bilibi_datetime::DisplayContext::anonymous);
         let mut days = vec![];
         for n in 0..self.month.days_in_month() {
             let day = self
@@ -1007,7 +1011,7 @@ impl Catalog {
                 .collect();
             days.push(CalendarDay {
                 id: day.to_string(),
-                label: day.strftime("%a %d").to_string(),
+                label: display.render_date(day),
                 entries,
             });
         }

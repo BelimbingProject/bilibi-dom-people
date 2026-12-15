@@ -264,7 +264,7 @@ impl State {
                         row("item", r.id)
                             .slot("code", Html::text(&r.code))
                             .slot("name", Html::text(&r.name))
-                            .slot("amount", Html::text(&r.amount))
+                            .slot("amount", Html::text(&super::group_decimal(&r.amount)))
                             .slot("currency", Html::text(&r.currency))
                             .slot(
                                 "effective",
@@ -561,7 +561,7 @@ impl State {
     }
     fn confirm(&self) -> Result<Html> {
         match &self.pending {
-            Some(Pending::Lock { run,.. }) => render(&ConfirmDialog { id:"payroll-lock-confirm", consequence:&format!("Run {run} will be locked permanently."), detail:"Its frozen setup remains available. The run cannot be changed or deleted after locking.", confirm:"Lock permanently", working:"Locking…", confirm_event:"lock_run", cancel_event:"cancel_lock" }),
+            Some(Pending::Lock { run,.. }) => render(&ConfirmDialog { id:"payroll-lock-confirm", consequence:&format!("Run #{run} will be locked permanently."), detail:"Its frozen setup remains available. The run cannot be changed or deleted after locking.", confirm:"Lock permanently", working:"Locking…", confirm_event:"lock_run", cancel_event:"cancel_lock" }),
             Some(Pending::Freeze { code,currency,.. }) => render(&ConfirmDialog { id:"payroll-freeze-confirm", consequence:&format!("Freeze setup for {code} · {currency}?"), detail:"This preserves the period's current pay definitions and mappings. A period and currency can be frozen only once.", confirm:"Freeze setup", working:"Freezing…", confirm_event:"confirm_freeze", cancel_event:"cancel_freeze" }),
             None => Ok(Html::EMPTY)
         }
