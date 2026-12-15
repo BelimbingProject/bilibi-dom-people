@@ -20,6 +20,11 @@ struct View<'a> {
     confirm: Html,
     mappings_focus: bool,
 }
+#[derive(Template)]
+#[template(path = "form_fields.html")]
+struct FormFields {
+    fields: Vec<Field>,
+}
 fn version_body(company: i64, code: &str, name: &str, from: Date, to: Option<Date>) -> Value {
     let mut value = serde_json::json!({
         "company_id": company,
@@ -648,19 +653,13 @@ impl State {
             }
             body.push(&render(&summary)?);
         }
-        for field in fields {
-            body.push(&render(&field)?);
-        }
+        body.push(&render(&FormFields { fields })?);
         render(&Form {
             id,
             event,
             body,
             actions: submit(label)?,
-            class: if event == "create" {
-                "mt-3 grid gap-3 sm:grid-cols-2"
-            } else {
-                "mt-3 flex flex-wrap items-end gap-3"
-            },
+            class: "",
             change: false,
         })
     }
@@ -677,6 +676,7 @@ pub(super) fn card(id: &str, body: Html) -> Result<Html> {
     render(&Card {
         id,
         body,
+        inner_class: "ui-surface",
         ..Card::default()
     })
 }
