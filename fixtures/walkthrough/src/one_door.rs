@@ -50,7 +50,7 @@ async fn invited_account(
                 name: name.into(),
                 email: email.into(),
                 roles: Vec::new(),
-                company: None,
+                companies: Vec::new(),
             },
         )
         .await
