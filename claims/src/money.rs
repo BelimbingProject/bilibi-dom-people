@@ -46,3 +46,40 @@ pub(crate) fn validate_amount(
 pub(crate) fn text(amount: Option<Decimal>) -> Option<String> {
     amount.map(|amount| amount.to_string())
 }
+
+/// Formats an optional amount for display with thousands `,` grouping.
+pub(crate) fn display(amount: Option<Decimal>) -> String {
+    amount.map_or_else(|| "—".into(), |value| group_decimal(&value.to_string()))
+}
+
+fn group_decimal(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (sign, rest) = if let Some(rest) = trimmed.strip_prefix('-') {
+        ("-", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        ("+", rest)
+    } else {
+        ("", trimmed)
+    };
+    let (int_part, frac_part) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    if int_part.len() <= 3 || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len() + int_part.len() / 3);
+    out.push_str(sign);
+    for (idx, ch) in int_part.chars().enumerate() {
+        let rem = int_part.len() - idx;
+        if idx > 0 && rem.is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if let Some(frac) = frac_part {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
+}

@@ -18,7 +18,7 @@
 {{ items }}
 {{ periods }}
 {# Native autofocus works on a focusable section without Domain JavaScript. #}
-<section id="payroll-mappings-section" tabindex="-1"{% if mappings_focus %} autofocus class="rounded-xl border border-brand-strong"{% endif %}>
+<section id="payroll-mappings-section" tabindex="-1"{% if mappings_focus %} autofocus class="ring-1 ring-brand-strong focus:outline-none"{% endif %}>
 {{ mappings }}
 </section>
 {{ runs }}

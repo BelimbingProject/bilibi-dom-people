@@ -19,7 +19,7 @@
 <div class="mt-4">{{ state }}</div>
 {%- endif %}
 {%- if has_company %}
-{% call ui::card(id="reference-entries", title="Reference entries", inner_class="p-0", class="mt-5") %}{{ entries }}{% endcall %}
+{% call ui::card(id="reference-entries", inner_class="p-0", class="mt-5") %}{{ entries }}{% endcall %}
 {%- if entry_open %}
 {% call dialog::modal(id="reference-entry-editor", title="New reference", cancel_event="close_entry", owns_flash=true, messages=flash, width=bilibi_ui::ModalWidth::Wide) %}
 {% call forms::form(id="reference-entry-form", event="create_entry", class="p-4", actions=entry_actions) %}

@@ -140,7 +140,9 @@ impl Rosters {
                         for (index, day) in self.dates.iter().enumerate() {
                             let label = day
                                 .parse::<Date>()
-                                .map(|d| d.strftime("%a %d %b").to_string())
+                                .map(|d| {
+                                    bilibi_datetime::DisplayContext::anonymous().render_date(d)
+                                })
                                 .unwrap_or_else(|_| day.clone());
                             builtins.push(BuiltinColumn::new(&format!("day-{index}"), &label));
                         }

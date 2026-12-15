@@ -20,6 +20,6 @@
 {% if !waiting.is_empty() %}{% call ui::section_heading(id="claims-waiting-heading",title="Hand-off") %}{% endcall %}{{ waiting }}{% endif %}
 {% if !batches.is_empty() %}{% call ui::section_heading(id="claims-batches-heading",title="Hand-off batches") %}{% endcall %}{{ batches }}{% endif %}
 {% else %}{{ empty }}{% endif %}
-{% endcall %}
 {{ dialog }}{{ confirmation }}{{ withdrawal }}
+{% endcall %}
 </div>

@@ -5,7 +5,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="workforce-settings-page", variant=bilibi_ui::PageVariant::Form) %}
-{% call ui::header(subtitle="Choose which employee statuses count as working staff.") %}Workforce Settings{% endcall %}
+{% call ui::header(subtitle="Choose which employee statuses count as working staff.") %}Workforce settings{% endcall %}
 {% if has_company %}
 {% call forms::form(id="workforce-company-form", event="select_company", change=true, class="mt-5") %}
 {% call forms::input(field=company) %}{% endcall %}

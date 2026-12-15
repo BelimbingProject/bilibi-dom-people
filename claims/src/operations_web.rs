@@ -1213,7 +1213,7 @@ fn selection_refusal(event: &str) -> &'static str {
     }
 }
 fn money(value: Option<Decimal>) -> String {
-    value.map_or_else(|| "—".into(), |v| v.to_string())
+    crate::money::display(value)
 }
 fn render(template: &impl Template) -> Result<Html> {
     Html::render(template).map_err(|_| Error::Internal)

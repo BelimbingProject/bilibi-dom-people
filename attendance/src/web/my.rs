@@ -597,7 +597,10 @@ impl MyAttendance {
                             Html::text(
                                 &s.on_date
                                     .parse::<jiff::civil::Date>()
-                                    .map(|date| date.strftime("%a %d %b").to_string())
+                                    .map(|date| {
+                                        bilibi_datetime::DisplayContext::anonymous()
+                                            .render_date(date)
+                                    })
                                     .unwrap_or_else(|_| s.on_date.clone()),
                             ),
                         )

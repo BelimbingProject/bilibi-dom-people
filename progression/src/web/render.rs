@@ -247,17 +247,12 @@ impl State {
             })?,
             ..Form::default()
         })?;
-        render(&bilibi_ui::Page {
-            id: "progression-draft-page",
-            variant: PageVariant::Form,
-            body: card(
-                "progression-draft-section",
-                "Draft a policy version",
-                "",
-                form,
-            )?,
-            ..bilibi_ui::Page::default()
-        })
+        card(
+            "progression-draft-section",
+            "Draft a policy version",
+            "",
+            form,
+        )
     }
     fn my_standing(&self) -> Result<Html> {
         let mut body = Html::EMPTY;
@@ -358,12 +353,7 @@ impl State {
                         content,
                     )?);
                 }
-                body.push(&render(&bilibi_ui::Page {
-                    id: "my-progression",
-                    variant: PageVariant::Detail,
-                    class: "space-y-4",
-                    body: explanations,
-                })?);
+                body.push(&explanations);
             }
         }
         Ok(body)
