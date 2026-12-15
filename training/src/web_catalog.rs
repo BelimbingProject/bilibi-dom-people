@@ -850,7 +850,6 @@ impl Catalog {
         table.event = event;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.empty = empty.map(TableEmpty::State);
         render(&table)
     }

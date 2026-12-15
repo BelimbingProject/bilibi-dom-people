@@ -649,7 +649,6 @@ impl Detail {
         table.event = "requests_grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
-        table.add_query = &self.columns.add_query;
         table.actions = self.can_review;
         table.caption = "Profile change requests";
         table.empty = Some(TableEmpty::State(EmptyState::missing(

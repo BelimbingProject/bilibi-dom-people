@@ -486,7 +486,6 @@ fn table(
     table.caption = caption;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     if is_empty {
         table.empty = Some(TableEmpty::State(
             EmptyState::missing(empty, "").id(empty_id),

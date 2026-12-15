@@ -1104,7 +1104,6 @@ impl Setup {
         table.event = TABLES[section].1;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
-        table.add_query = &columns.add_query;
         table.actions = section != 0;
         table.empty = Some(TableEmpty::State(
             EmptyState::missing(empty, "").id(empty_id),

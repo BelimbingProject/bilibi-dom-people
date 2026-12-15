@@ -192,12 +192,7 @@ impl Table {
         })
     }
     fn load<T>(&mut self, rows: &[T], key: impl Fn(&T) -> String) {
-        // Refresh row availability without erasing an in-progress column search.
-        let suggestions = std::mem::take(&mut self.columns.suggestions);
-        let query = std::mem::take(&mut self.columns.add_query);
         self.columns.load(rows, key);
-        self.columns.suggestions = suggestions;
-        self.columns.add_query = query;
     }
     fn event(&mut self, payload: &Value) -> bilibi_database::Result<()> {
         self.columns.handle(
@@ -214,7 +209,6 @@ impl Table {
         t.caption = caption;
         t.zoom = self.columns.zoom;
         t.suggestions = self.columns.flex_suggestions();
-        t.add_query = &self.columns.add_query;
         if none {
             t.empty = Some(TableEmpty::State(EmptyState::missing(empty, "").id(
                 match self.columns.id.as_str() {

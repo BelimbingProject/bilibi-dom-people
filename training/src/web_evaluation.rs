@@ -32,7 +32,6 @@ pub(crate) fn table(
     table.event = event;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
-    table.add_query = &columns.add_query;
     table.empty = Some(TableEmpty::State(EmptyState::missing(title, reason)));
     render(&table)
 }
