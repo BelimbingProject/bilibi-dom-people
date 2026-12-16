@@ -14,9 +14,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BuiltinColumn, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, ErrorSummary,
-    Field, Filter, FlashMap, FlexRow, FlexTable, Fold, Html, InputKind, ListColumns, ListSpec,
-    ListState, Modal, Pagination, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
+    params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ConfirmDialog, EmptyState,
+    ErrorSummary, Field, Filter, FlashMap, FlexRow, FlexTable, Fold, Html, InputKind, ListColumns,
+    ListSpec, ListState, Modal, Pagination, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -1637,18 +1637,20 @@ impl Learning {
         } else {
             Html::EMPTY
         };
-        let writable =
-            self.can_create() || self.records.iter().any(|r| !self.actions(r).is_empty());
         let currencies = if self.task == Task::Budgets && self.can(BUDGETS_MANAGE) {
-            render(&FieldsView {
-                id: "learning-currencies",
-                event: "save_currencies",
-                fields: vec![Field::in_form("currencies", "values")
-                    .id("learning-currency-values")
-                    .label("Company currencies")
-                    .value(&self.currencies)
-                    .placeholder("Comma-separated currency codes")],
-                actions: submit("Save currencies")?,
+            render(&Card {
+                id: "learning-currencies-card",
+                body: render(&FieldsView {
+                    id: "learning-currencies",
+                    event: "save_currencies",
+                    fields: vec![Field::in_form("currencies", "values")
+                        .id("learning-currency-values")
+                        .label("Company currencies")
+                        .value(&self.currencies)
+                        .placeholder("Comma-separated currency codes")],
+                    actions: submit("Save currencies")?,
+                })?,
+                ..Card::default()
             })?
         } else {
             Html::EMPTY
@@ -1662,6 +1664,8 @@ impl Learning {
         let view = LearningView {
             title: if self.record.is_some() {
                 "Learning request"
+            } else if !self.tabs.is_empty() {
+                "Learning"
             } else {
                 self.task.title()
             },
@@ -1674,7 +1678,6 @@ impl Learning {
             },
             tabs,
             toolbar,
-            read_only: !writable && self.error.is_none(),
             error: self.error.as_deref().unwrap_or(""),
             choose_task: if !show {
                 render(&EmptyState::missing(
@@ -1775,7 +1778,6 @@ struct LearningView<'a> {
     header_actions: Html,
     tabs: Html,
     toolbar: Html,
-    read_only: bool,
     error: &'a str,
     choose_task: Html,
     currencies: Html,

@@ -14,7 +14,6 @@
 {{ choose_task }}
 {{ toolbar }}
 {% if !error.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endif %}
-{% if read_only %}<p class="text-sm text-ink-muted">Read-only. Ask an operator to assign access for your learning task.</p>{% endif %}
 {{ currencies }}
 {{ table }}
 {{ pagination }}

@@ -47,6 +47,11 @@ struct View<'a> {
     table: Html,
     confirm: Html,
 }
+#[derive(Template)]
+#[template(path = "filter_fields.html")]
+struct FilterFields {
+    fields: Vec<Field>,
+}
 struct Publication {
     company: i64,
     from: Date,
@@ -413,20 +418,20 @@ impl Rosters {
             })?;
             return view.render().map_err(|_| Error::Internal);
         };
-        let mut fields = render(
-            &Field::named("from")
-                .label("Week from")
-                .kind(InputKind::Date)
-                .value(self.from().map_or_else(String::new, |d| d.to_string()))
-                .wrapper_class("mb-0"),
-        )?;
-        fields.push(&render(
-            &Field::named("q")
-                .label("Search employees")
-                .placeholder("Name or number")
-                .value(&self.list.search)
-                .wrapper_class("mb-0"),
-        )?);
+        let fields = render(&FilterFields {
+            fields: vec![
+                Field::named("from")
+                    .label("Week from")
+                    .kind(InputKind::Date)
+                    .value(self.from().map_or_else(String::new, |d| d.to_string()))
+                    .wrapper_class("mb-0"),
+                Field::named("q")
+                    .label("Search employees")
+                    .placeholder("Name or number")
+                    .value(&self.list.search)
+                    .wrapper_class("mb-0"),
+            ],
+        })?;
         let mut actions = submit("Show")?;
         for (offset, id, label) in [
             (-7, "roster-previous-week", "Previous week"),
@@ -450,7 +455,7 @@ impl Rosters {
             id: "attendance-roster-filter",
             event: "filter",
             change: false,
-            class: "flex flex-wrap items-end gap-2",
+            class: "",
             body: fields,
             actions,
         })?;

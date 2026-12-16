@@ -1,0 +1,4 @@
+{% import "forms.html" as forms %}
+<div class="flex flex-wrap items-end gap-3">
+{% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
+</div>
