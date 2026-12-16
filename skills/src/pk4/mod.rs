@@ -285,6 +285,7 @@ impl Table {
         table.caption = caption;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
+        table.framed = false;
         if none {
             table.empty = Some(TableEmpty::State(
                 EmptyState::missing(empty, "").id(empty_id),
