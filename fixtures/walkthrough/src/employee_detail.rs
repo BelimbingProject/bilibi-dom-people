@@ -368,8 +368,66 @@ pub(super) async fn run(
         "a stale live commit renders a recoverable field refusal",
     )?;
 
-    let submit = json!({"type":"request_change","request[field]":"full_name","request[proposed_value]":"PE2 approved proposal","request[reason]":"Detail proof"});
+    prove(
+        body.html.contains("people-employee-requests")
+            && body.html.contains("data-unframed")
+            && body.html.contains("open-employee-request")
+            && !body.html.contains("employee-change-request-dialog")
+            && !body.html.contains("id=\"employee-change-request\""),
+        "change requests table is unframed and its form opens from the section heading modal",
+    )?;
+    let open_request = json!({"type":"open_request_change"});
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &session,
+            credential: &login.token,
+            input: LiveInput::Event(&open_request),
+        })
+        .await?;
+    prove(
+        body.html.contains("id=\"employee-change-request-dialog\"")
+            && body.html.contains("id=\"employee-change-request\""),
+        "open_request_change renders the change-request modal",
+    )?;
+    let invalid = json!({"type":"request_change","request[field]":"full_name","request[proposed_value]":"","request[reason]":"Keep this draft"});
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &session,
+            credential: &login.token,
+            input: LiveInput::Event(&invalid),
+        })
+        .await?;
+    prove(
+        body.html.contains("id=\"employee-change-request-dialog\"")
+            && body.html.contains("employee-request-errors")
+            && body.html.contains("Keep this draft"),
+        "invalid change request keeps the modal open with errors and draft input",
+    )?;
+    let cancel_request = json!({"type":"cancel_request_change"});
+    let body = state
+        .update(LiveRequest {
+            db,
+            scope: &session,
+            credential: &login.token,
+            input: LiveInput::Event(&cancel_request),
+        })
+        .await?;
+    prove(
+        !body.html.contains("id=\"employee-change-request-dialog\""),
+        "cancel_request_change closes the change-request modal",
+    )?;
     state
+        .update(LiveRequest {
+            db,
+            scope: &session,
+            credential: &login.token,
+            input: LiveInput::Event(&open_request),
+        })
+        .await?;
+    let submit = json!({"type":"request_change","request[field]":"full_name","request[proposed_value]":"PE2 approved proposal","request[reason]":"Detail proof"});
+    let body = state
         .update(LiveRequest {
             db,
             scope: &session,
@@ -377,6 +435,10 @@ pub(super) async fn run(
             input: LiveInput::Event(&submit),
         })
         .await?;
+    prove(
+        !body.html.contains("id=\"employee-change-request-dialog\""),
+        "valid change request closes the modal after recording",
+    )?;
     let request = saved(
         workspace
             .change_requests(db, manager, COMPANY, employee)

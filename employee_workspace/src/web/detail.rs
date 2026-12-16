@@ -6,8 +6,8 @@ use bilibi_database::Db;
 use bilibi_party_ids::AffiliationId;
 use bilibi_people_workforce::{Employment, EMPLOYMENT_VIEW};
 use bilibi_ui::{
-    page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, Fact, Facts, Form, InlineChoice,
-    InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
+    page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, CreateButton, Fact, Facts, Form,
+    InlineChoice, InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
 };
 
 const WRITE_REFUSAL: &str = "You no longer have permission to change this employee's People facts.";
@@ -27,6 +27,7 @@ struct View<'a> {
     access: Html,
     requests: Html,
     unavailable: Html,
+    request_dialog: Html,
     confirmation: Html,
 }
 #[derive(Template)]
@@ -60,6 +61,7 @@ pub(super) struct Detail {
     can_department: bool,
     flash: Option<(StatusKind, String)>,
     notice: Option<(StatusKind, String)>,
+    request_open: bool,
     request: HashMap<String, String>,
     errors: Vec<FieldError>,
     pending_review: Option<(i64, &'static str)>,
@@ -106,6 +108,7 @@ impl Detail {
             can_department: false,
             flash: None,
             notice: None,
+            request_open: false,
             request: HashMap::new(),
             errors: vec![],
             pending_review: None,
@@ -126,6 +129,7 @@ impl Detail {
         self.can_review = false;
         self.can_employ = false;
         self.can_department = false;
+        self.request_open = false;
         self.pending_review = None;
     }
     fn error(&mut self, text: &str) {
@@ -199,6 +203,9 @@ impl Detail {
             && authorization::allowed(&**client, scope, company, EMPLOYMENT_MANAGE).await;
         self.can_department =
             authorization::allowed(&**client, scope, company, "admin.company.view").await;
+        if !self.can_manage {
+            self.request_open = false;
+        }
         if !self.can_review {
             self.pending_review = None;
         }
@@ -651,14 +658,15 @@ impl Detail {
         table.suggestions = self.columns.flex_suggestions();
         table.actions = self.can_review;
         table.caption = "Profile change requests";
+        table.framed = false;
         table.empty = Some(TableEmpty::State(EmptyState::missing(
             "No profile changes have been requested.",
             "",
         )));
         render(&table)
     }
-    fn request_form(&self) -> Result<Html> {
-        if !self.can_manage {
+    fn request_dialog(&self) -> Result<Html> {
+        if !self.request_open || !self.can_manage || self.employee.is_none() {
             return Ok(Html::EMPTY);
         }
         let mut summary = ErrorSummary::new("employee-request-errors");
@@ -700,12 +708,30 @@ impl Detail {
             }
             body.push(&render(&field)?);
         }
-        render(&Form {
+        let mut actions = submit("record-employee-request", "Record request")?;
+        actions.push(&render(&Button {
+            id: "cancel-employee-request",
+            button_type: "button",
+            event: "cancel_request_change",
+            body: Html::text("Cancel"),
+            ..Button::default()
+        })?);
+        let form = render(&Form {
             id: "employee-change-request",
             event: "request_change",
             body,
-            actions: submit("record-employee-request", "Record request")?,
+            actions,
             ..Form::default()
+        })?;
+        render(&Modal {
+            id: "employee-change-request-dialog",
+            title: "Request change",
+            cancel_event: "cancel_request_change",
+            width: ModalWidth::Narrow,
+            close_icon: true,
+            flash: Some(self.flash()),
+            body: form,
+            ..Modal::default()
         })
     }
     pub(super) fn render(&self) -> Result<String> {
@@ -830,8 +856,18 @@ impl Detail {
         } else {
             Html::EMPTY
         };
-        let mut requests = self.requests_table()?;
-        requests.push(&self.request_form()?);
+        let requests = self.requests_table()?;
+        let request_action = if self.can_manage {
+            render(&CreateButton {
+                noun: "Request change",
+                id: "open-employee-request",
+                event: "open_request_change",
+                button_type: "button",
+                ..CreateButton::default()
+            })?
+        } else {
+            Html::EMPTY
+        };
         let confirmation = if let Some((_, decision)) = self.pending_review {
             render(&ConfirmDialog {
                 id: "review-employee-change",
@@ -887,9 +923,10 @@ impl Detail {
                 "Profile change requests",
                 "",
                 requests,
-                Html::EMPTY,
+                request_action,
             )?,
             unavailable: render(&EmptyState::missing(UNAVAILABLE, ""))?,
+            request_dialog: self.request_dialog()?,
             confirmation,
         }
         .render()
@@ -1051,6 +1088,17 @@ impl Detail {
                 }
             }
             "cancel_review" => self.pending_review = None,
+            "open_request_change" if self.can_manage && self.employee.is_some() => {
+                self.pending_review = None;
+                self.request_open = true;
+                self.request.clear();
+                self.errors.clear();
+            }
+            "cancel_request_change" => {
+                self.request_open = false;
+                self.request.clear();
+                self.errors.clear();
+            }
             "save_field" => self.save_inline(db, scope, credential, payload).await,
             "request_change" if self.can_manage && self.employee.is_some() => {
                 self.request = params::form_values_checked(payload, "request", params::FIELD_LIMIT)
@@ -1085,13 +1133,19 @@ impl Detail {
                     .map_err(crate::agent::page_error)
                 {
                     Ok(_) => {
+                        self.request_open = false;
                         self.request.clear();
+                        self.errors.clear();
                         self.success("Change request recorded.");
                     }
-                    Err(e) => self.refused(e, "Check the proposed change."),
+                    Err(e) => {
+                        self.request_open = true;
+                        self.refused(e, "Check the proposed change.");
+                    }
                 }
             }
             "approve_change" | "reject_change" if self.can_review && self.employee.is_some() => {
+                self.request_open = false;
                 let id = params::positive_id(payload.get("value").and_then(Value::as_str));
                 self.pending_review = self
                     .requests
@@ -1140,7 +1194,12 @@ impl Detail {
                     self.error("Request cannot be reviewed.");
                 }
             }
-            "request_change" | "approve_change" | "reject_change" | "confirm_review" => {
+            "open_request_change"
+            | "request_change"
+            | "approve_change"
+            | "reject_change"
+            | "confirm_review" => {
+                self.request_open = false;
                 self.pending_review = None;
                 self.error(WRITE_REFUSAL);
             }
