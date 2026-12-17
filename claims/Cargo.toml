@@ -19,6 +19,7 @@ bilibi-agent-api.workspace = true
 bilibi-menu.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true
+bilibi-currency.workspace = true
 bilibi-database.workspace = true
 bilibi-datetime.workspace = true
 bilibi-events.workspace = true

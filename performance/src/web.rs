@@ -814,21 +814,7 @@ impl State {
                 .get(&name)
                 .or_else(|| payload.get(format!("{name}[]")));
             if matches!(*key, "observation_ids" | "target_ids") {
-                let selected = match value {
-                    None => vec![],
-                    Some(Value::Array(items)) if items.len() <= 100 => items
-                        .iter()
-                        .map(|v| {
-                            v.as_str()
-                                .and_then(|s| s.parse::<i64>().ok())
-                                .filter(|id| *id > 0)
-                                .ok_or(PerformanceError::InvalidEvidence)
-                        })
-                        .collect::<Result<Vec<_>>>()?,
-                    Some(Value::String(text)) if text.is_empty() => vec![],
-                    _ => return Err(PerformanceError::InvalidEvidence),
-                };
-                values.insert((*key).into(), json!(selected));
+                values.insert((*key).into(), json!(web_evidence::parse_ids(value)?));
             } else {
                 let text = value.and_then(Value::as_str).unwrap_or("");
                 if text.chars().count() > 8_000 {
@@ -1328,31 +1314,36 @@ impl State {
         }
         for key in keys {
             let value = self.drafts.get(id).and_then(|d| d.get(*key));
-            let mut field = Field::in_form("record", key)
-                .id(format!("{id}-{key}"))
-                .label(label(key))
-                .value(value.and_then(Value::as_str).unwrap_or(""))
-                .errors(if self.active_form == id {
-                    self.errors
-                        .iter()
-                        .filter(|e| e.field == *key)
-                        .map(|e| e.message.clone())
-                        .collect()
-                } else {
-                    vec![]
-                });
+            let field_errors: Vec<String> = if self.active_form == id {
+                self.errors
+                    .iter()
+                    .filter(|e| e.field == *key)
+                    .map(|e| e.message.clone())
+                    .collect()
+            } else {
+                vec![]
+            };
             if let Some(options) = self.choices_for(key, id) {
-                field = field.kind(InputKind::Select).options(options);
                 if matches!(*key, "observation_ids" | "target_ids") {
-                    field.name.push_str("[]");
-                    field = field.multiple().values(
-                        value
-                            .and_then(Value::as_array)
-                            .map(|a| a.iter().map(Value::to_string).collect())
-                            .unwrap_or_default(),
-                    );
-                } else {
-                    field = field.prompt(match *key {
+                    body.push(&render(&web_evidence::multi_select(
+                        id,
+                        key,
+                        label(key),
+                        options,
+                        value,
+                        field_errors,
+                        required_on_submit(event, key),
+                    ))?);
+                    continue;
+                }
+                let mut field = Field::in_form("record", key)
+                    .id(format!("{id}-{key}"))
+                    .label(label(key))
+                    .value(value.and_then(Value::as_str).unwrap_or(""))
+                    .errors(field_errors)
+                    .kind(InputKind::Select)
+                    .options(options)
+                    .prompt(match *key {
                         "employee_id" => "Choose a direct report",
                         "position_id" => "Choose a position",
                         "profile_id" => "Choose a published profile",
@@ -1361,9 +1352,18 @@ impl State {
                         "direction" => "Choose an interpretation",
                         _ => "New record",
                     });
+                if required_on_submit(event, key) {
+                    field = field.required();
                 }
-            } else {
-                field = field.kind(match *key {
+                body.push(&render(&field)?);
+                continue;
+            }
+            let mut field = Field::in_form("record", key)
+                .id(format!("{id}-{key}"))
+                .label(label(key))
+                .value(value.and_then(Value::as_str).unwrap_or(""))
+                .errors(field_errors)
+                .kind(match *key {
                     "confidential" => InputKind::Checkbox,
                     "cutoff_at" => InputKind::DatetimeLocal,
                     "period_start" | "period_end" | "effective_from" | "effective_to"
@@ -1375,9 +1375,8 @@ impl State {
                     "version" | "position_version" | "precision" => InputKind::Number,
                     _ => InputKind::Text,
                 });
-                if *key == "confidential" {
-                    field = field.checked(value.and_then(Value::as_str) == Some("true"));
-                }
+            if *key == "confidential" {
+                field = field.checked(value.and_then(Value::as_str) == Some("true"));
             }
             if required_on_submit(event, key) {
                 field = field.required();

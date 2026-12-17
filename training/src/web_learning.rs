@@ -1,5 +1,6 @@
 //! Bilimbi `Training.Web.LearningLive`: six governed learning tasks.
 //! The mounted state owns the selected predecessor and pending decision.
+mod currency;
 use crate::*;
 use askama::Template;
 use bilibi_authz::{CapabilityDefinition, VocabularyContribution, VOCABULARY};
@@ -14,9 +15,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BuiltinColumn, Button, ButtonVariant, Card, Choice, ConfirmDialog, EmptyState,
-    ErrorSummary, Field, Filter, FlashMap, FlexRow, FlexTable, Fold, Html, InputKind, ListColumns,
-    ListSpec, ListState, Modal, Pagination, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
+    params, BuiltinColumn, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, ErrorSummary,
+    Field, Filter, FlashMap, FlexRow, FlexTable, Fold, Html, InputKind, ListColumns, ListSpec,
+    ListState, Modal, Pagination, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -193,24 +194,32 @@ impl Task {
 
 pub(crate) struct Pages(
     pub Arc<Training>,
+    pub Arc<bilibi_currency::Currencies>,
     pub Arc<bilibi_agent_api::page::PageContracts>,
 );
+impl Pages {
+    fn state(&self, req: &PageRequest<'_, Scope>) -> DbResult<Learning> {
+        let mut query = req.query.clone();
+        query.remove("id");
+        query.extend(req.path.clone());
+        let mut state = Learning::new(
+            self.0.clone(),
+            self.1.clone(),
+            self.2.clone(),
+            Task::parse(req.operation)?,
+            &query,
+        )?;
+        state.workspace = req.framed;
+        Ok(state)
+    }
+}
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Task::parse(operation).ok().map(Task::title)
     }
     fn render<'a>(&'a self, req: PageRequest<'a, Scope>) -> PageFuture<'a, Error> {
         Box::pin(async move {
-            let mut query = req.query.clone();
-            query.remove("id");
-            query.extend(req.path.clone());
-            let mut state = Learning::new(
-                self.0.clone(),
-                self.1.clone(),
-                Task::parse(req.operation)?,
-                &query,
-            )?;
-            state.workspace = req.framed;
+            let mut state = self.state(&req)?;
             state
                 .load(req.db, req.scope.ok_or(Error::Unauthorized)?)
                 .await?;
@@ -223,17 +232,9 @@ impl Page<Scope, Error> for Pages {
     }
     fn mount<'a>(&'a self, req: PageRequest<'a, Scope>) -> MountFuture<'a, Scope, Error> {
         Box::pin(async move {
-            let mut query = req.query.clone();
-            query.remove("id");
-            query.extend(req.path.clone());
-            let mut state = Learning::new(
-                self.0.clone(),
-                self.1.clone(),
-                Task::parse(req.operation)?,
-                &query,
-            )?;
-            state.workspace = req.framed;
-            Ok(Some(Box::new(state) as Box<dyn LiveState<Scope, Error>>))
+            Ok(Some(
+                Box::new(self.state(&req)?) as Box<dyn LiveState<Scope, Error>>
+            ))
         })
     }
 }
@@ -292,6 +293,7 @@ struct Decision {
 }
 struct Learning {
     training: Arc<Training>,
+    currency_store: Arc<bilibi_currency::Currencies>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
     record: Option<i64>,
     workspace: bool,
@@ -307,7 +309,8 @@ struct Learning {
     nested_columns: BTreeMap<String, ListColumns>,
     flags: HashMap<&'static str, bool>,
     tabs: Vec<(String, String, bool)>,
-    currencies: String,
+    currencies: Vec<String>,
+    currency_options: Vec<Choice>,
     error: Option<String>,
     flash: Option<(StatusKind, String)>,
     modal: bool,
@@ -322,6 +325,7 @@ struct Learning {
 impl Learning {
     fn new(
         training: Arc<Training>,
+        currency_store: Arc<bilibi_currency::Currencies>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
         task: Task,
         query: &HashMap<String, String>,
@@ -337,6 +341,7 @@ impl Learning {
             linked: false,
             employees: BTreeMap::new(),
             training,
+            currency_store,
             contracts,
             task,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -363,7 +368,8 @@ impl Learning {
             nested_columns: BTreeMap::new(),
             flags: HashMap::new(),
             tabs: vec![],
-            currencies: String::new(),
+            currencies: vec![],
+            currency_options: vec![],
             error: None,
             flash: None,
             modal: false,
@@ -672,9 +678,15 @@ impl Learning {
         }
         if self.task == Task::Budgets {
             match self.training.learning_currencies(db, scope, company).await {
-                Ok(c) => self.currencies = c.join(", "),
+                Ok(c) => self.currencies = c,
                 Err(e) => self.error = Some(e.to_string()),
             }
+            self.currency_options = if self.can(BUDGETS_MANAGE) {
+                currency::load_choices(&self.currency_store, &**client, scope, &self.currencies)
+                    .await?
+            } else {
+                vec![]
+            };
         }
         for id in visible {
             let key = format!("history-{id}");
@@ -926,8 +938,7 @@ impl Learning {
                     "add_item"=>{ if self.modal && self.task==Task::Plans { self.item_count=(self.item_count+1).min(300); } },
                     "save_currencies"=> {
                         if self.task != Task::Budgets || !self.training.allowed(db, scope, company, BUDGETS_MANAGE).await { self.fail(NO_WRITE); return Ok(()); }
-                        let raw=posted(payload,"currencies[values]");
-                        let codes:Vec<String>=raw.split(|c:char|c.is_whitespace()||c==',').filter(|s|!s.is_empty()).map(str::to_owned).collect();
+                        let codes = currency::parse_codes(payload);
                         let result=self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"save_currencies",contract:"people.training.learning.currencies.replace"}, serde_json::json!({"company_id":company,"currencies":codes})).await.map(|_|()).map_err(crate::learning_agent::page_error);
                         self.finish(result,"Currencies saved.");
                     },
@@ -1638,20 +1649,7 @@ impl Learning {
             Html::EMPTY
         };
         let currencies = if self.task == Task::Budgets && self.can(BUDGETS_MANAGE) {
-            render(&Card {
-                id: "learning-currencies-card",
-                body: render(&FieldsView {
-                    id: "learning-currencies",
-                    event: "save_currencies",
-                    fields: vec![Field::in_form("currencies", "values")
-                        .id("learning-currency-values")
-                        .label("Company currencies")
-                        .value(&self.currencies)
-                        .placeholder("Comma-separated currency codes")],
-                    actions: submit("Save currencies")?,
-                })?,
-                ..Card::default()
-            })?
+            currency::render_card(self.currency_options.clone(), self.currencies.clone())?
         } else {
             Html::EMPTY
         };

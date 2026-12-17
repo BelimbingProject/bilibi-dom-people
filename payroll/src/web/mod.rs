@@ -1,6 +1,7 @@
 //! Bilimbi Payroll.Web.SetupLive and AttendanceMappingsLive. Pages keep drafts
 //! and confirmation intent; the public Payroll facade owns every business write.
 mod attendance;
+mod currency;
 mod runs;
 pub(crate) use runs::{Runs, PAGES as RUN_PAGES};
 mod setup;
@@ -23,6 +24,7 @@ pub(crate) const PAGES: &str = "people/payroll.setup_pages";
 const NO_PERMISSION: &str = "You cannot change this company's payroll setup.";
 struct Core {
     payroll: Arc<Payroll>,
+    currencies: Arc<bilibi_currency::Currencies>,
     display: bilibi_datetime::DisplayPolicy,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
@@ -30,11 +32,13 @@ pub(crate) struct Pages(Arc<Core>);
 impl Pages {
     pub(crate) fn new(
         payroll: Arc<Payroll>,
+        currencies: Arc<bilibi_currency::Currencies>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         let display = bilibi_datetime::DisplayPolicy::new(payroll.settings.clone());
         Self(Arc::new(Core {
             payroll,
+            currencies,
             display,
             contracts,
         }))
@@ -203,6 +207,7 @@ struct State {
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     setup: Option<Setup>,
+    currency_options: Vec<bilibi_ui::Choice>,
     sources: Sources,
     attendance: Option<AttendanceAllowances>,
     can_manage: bool,
@@ -302,6 +307,7 @@ impl State {
             companies: vec![],
             company: None,
             setup: None,
+            currency_options: vec![],
             sources: Sources::new(),
             attendance: None,
             can_manage: false,
@@ -356,6 +362,7 @@ impl State {
             )
             .await?;
         self.setup = None;
+        self.currency_options.clear();
         self.attendance = None;
         self.sources.clear();
         self.can_manage = false;
@@ -386,6 +393,14 @@ impl State {
                 .allowed(db, scope, company.id, MANAGE)
                 .await;
             self.setup = self.core.payroll.setup(db, scope, company.id).await.ok();
+            self.currency_options = currency::load_choices(
+                &self.core.currencies,
+                &**c,
+                scope,
+                self.setup.as_ref(),
+                self.drafts.get("save_settings"),
+            )
+            .await?;
             self.sources = self
                 .core
                 .payroll
@@ -710,24 +725,8 @@ impl Draft {
     // Payroll setup has more than 64 controls. Read the submitting form's
     // namespace directly instead of truncating with params::form_values.
     fn read(payload: &Value, namespace: &str) -> Self {
-        let mut values = HashMap::new();
-        if let Some(object) = payload.as_object() {
-            for (key, value) in object {
-                let key = if namespace.is_empty() {
-                    Some(key.as_str())
-                } else {
-                    key.strip_prefix(&format!("{namespace}["))
-                        .and_then(|k| k.strip_suffix(']'))
-                };
-                if let (Some(key), Some(value)) = (key, value.as_str()) {
-                    if key != "type" && value.len() <= 4096 {
-                        values.insert(key.into(), value.into());
-                    }
-                }
-            }
-        }
         Self {
-            values,
+            values: currency::read_draft(payload, namespace),
             errors: vec![],
         }
     }

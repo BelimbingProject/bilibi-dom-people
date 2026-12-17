@@ -213,7 +213,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"save_settings","country":"proof","currencies":"xaa"}),
+        json!({"type":"save_settings","country":"proof","currencies[]":["","xaa"]}),
     )
     .await?;
     prove(
@@ -224,7 +224,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"save_settings","country":"proof","currencies":"XAA"}),
+        json!({"type":"save_settings","country":"proof","currencies[]":["","XAA"]}),
     )
     .await?;
     prove("settings save", html.contains("Payroll setup saved."))?;
@@ -539,7 +539,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *vp,
         &viewer,
-        json!({"type":"save_settings","country":"forged","currencies":"BAD"}),
+        json!({"type":"save_settings","country":"forged","currencies[]":["","BAD"]}),
     )
     .await?;
     prove(

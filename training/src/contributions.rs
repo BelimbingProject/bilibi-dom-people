@@ -74,7 +74,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/module_registry",
             "base/party_ids", "base/settings", "base/tenancy", "base/menu", "base/system", "base/ui",
-            "core/company",
+            "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
         ],
         migrations: &[
@@ -108,7 +108,7 @@ inventory::submit! {
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_records::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_learning::PAGES,
-            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_learning::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_learning::Pages(services.get(SERVICE)?, services.get(bilibi_currency::SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),
         }, Service {
             id: crate::web_effectiveness::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web_effectiveness::Pages(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?))))),

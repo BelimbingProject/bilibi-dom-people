@@ -24,6 +24,7 @@ struct View<'a> {
 #[template(path = "form_fields.html")]
 struct FormFields {
     fields: Vec<Field>,
+    extra: Html,
 }
 fn version_body(company: i64, code: &str, name: &str, from: Date, to: Option<Date>) -> Value {
     let mut value = serde_json::json!({
@@ -196,25 +197,32 @@ impl State {
             ..Facts::default()
         })?);
         if self.can_manage {
-            body.push(&self.form(
+            let selected = self
+                .drafts
+                .get("save_settings")
+                .map(|d| currency::parse_csv(d.get("currencies")))
+                .unwrap_or_else(|| data.currencies.clone());
+            let errors = self
+                .drafts
+                .get("save_settings")
+                .map(|d| {
+                    d.errors
+                        .iter()
+                        .filter(|e| e.field == "currencies")
+                        .map(|e| bilibi_ui::error_sentence("Currencies", &e.message))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let currencies_control =
+                currency::multi_select(self.currency_options.clone(), selected, errors)?;
+            body.push(&self.form_with_extra(
                 "payroll-settings",
                 "save_settings",
-                vec![
-                        self.field("save_settings", "", "country", "Country identifier")
-                            .required()
-                            .value(self.value("save_settings", "country", &data.country)),
-                        self.field(
-                            "save_settings",
-                            "",
-                            "currencies",
-                            "Currency codes, comma separated",
-                        )
-                        .value(self.value(
-                            "save_settings",
-                            "currencies",
-                            &data.currencies.join(", "),
-                        )),
-                    ],
+                vec![self
+                    .field("save_settings", "", "country", "Country identifier")
+                    .required()
+                    .value(self.value("save_settings", "country", &data.country))],
+                currencies_control,
                 "Save settings",
             )?);
         }
@@ -639,6 +647,16 @@ impl State {
         fields: Vec<Field>,
         label: &str,
     ) -> Result<Html> {
+        self.form_with_extra(id, event, fields, Html::EMPTY, label)
+    }
+    fn form_with_extra(
+        &self,
+        id: &str,
+        event: &str,
+        fields: Vec<Field>,
+        extra: Html,
+        label: &str,
+    ) -> Result<Html> {
         let mut body = Html::EMPTY;
         if let Some(draft) = self.drafts.get(event) {
             let mut summary = ErrorSummary::new(format!("{id}-errors"));
@@ -648,12 +666,16 @@ impl State {
                     .iter()
                     .find(|f| f.id == field_id)
                     .map(|f| f.label.as_str())
-                    .unwrap_or(error.field);
+                    .unwrap_or(if error.field == "currencies" {
+                        "Currencies"
+                    } else {
+                        error.field
+                    });
                 summary.push(field_id, bilibi_ui::error_sentence(label, &error.message));
             }
             body.push(&render(&summary)?);
         }
-        body.push(&render(&FormFields { fields })?);
+        body.push(&render(&FormFields { fields, extra })?);
         render(&Form {
             id,
             event,

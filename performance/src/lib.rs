@@ -15,6 +15,7 @@ mod targets;
 mod types;
 mod validate;
 mod web;
+mod web_evidence;
 
 pub use bilibi_people_workforce::FieldError;
 pub use contributions::{

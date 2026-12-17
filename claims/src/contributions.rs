@@ -57,7 +57,7 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &["base/records","base/watchers","base/grid","core/activity",
             "base/agent_api", "base/authz", "base/menu", "base/database", "base/datetime", "base/events", "base/ui", "base/module_registry",
-            "base/party_ids", "base/settings", "base/system", "base/tenancy", "core/company",
+            "base/party_ids", "base/settings", "base/system", "base/tenancy", "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
         ],
         migrations: &[
@@ -92,7 +92,7 @@ inventory::submit! {
         }, crate::downloads::SERVICE_DEFINITION, Service {
             id: crate::setup_web::SERVICE,
             factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(
-                crate::setup_web::Pages::new(services.get(SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?)
+                crate::setup_web::Pages::new(services.get(SERVICE)?, services.get(bilibi_currency::SERVICE)?, services.get(bilibi_agent_api::page::SERVICE)?)
             )))),
         }, Service {
             id: crate::operations_web::SERVICE,
