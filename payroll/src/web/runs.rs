@@ -13,11 +13,13 @@ pub(crate) struct Runs(Arc<Core>);
 impl Runs {
     pub(crate) fn new(
         payroll: Arc<Payroll>,
+        currencies: Arc<bilibi_currency::Currencies>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
             display: bilibi_datetime::DisplayPolicy::new(payroll.settings.clone()),
             payroll,
+            currencies,
             contracts,
         }))
     }

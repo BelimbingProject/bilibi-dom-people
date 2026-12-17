@@ -1,5 +1,6 @@
 //! Claim policies mirrors Bilimbi People Claims.Web.SetupLive.
 //! Lists use the shared FlexTable; the reference has no sorting or paging.
+mod currency;
 use crate::{
     AssignableEmployee, Assignment, Category, ClaimType, Claims, ClaimsError, FieldError,
     NewAssignment, NewPolicy, Policy, MANAGE,
@@ -85,14 +86,20 @@ const TABLES: [TableSpec; 5] = [
 pub(crate) struct Pages(Arc<Core>);
 struct Core {
     claims: Arc<Claims>,
+    currencies: Arc<bilibi_currency::Currencies>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
 impl Pages {
     pub(crate) fn new(
         claims: Arc<Claims>,
+        currencies: Arc<bilibi_currency::Currencies>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
-        Self(Arc::new(Core { claims, contracts }))
+        Self(Arc::new(Core {
+            claims,
+            currencies,
+            contracts,
+        }))
     }
 }
 impl Core {
@@ -173,6 +180,7 @@ struct Setup {
     companies: Vec<CompanySummary>,
     company: Option<i64>,
     currencies: Vec<String>,
+    currency_options: Vec<Choice>,
     categories: Vec<Category>,
     types: Vec<ClaimType>,
     assignments: Vec<Assignment>,
@@ -205,6 +213,7 @@ impl Setup {
             companies: vec![],
             company: None,
             currencies: vec![],
+            currency_options: vec![],
             categories: vec![],
             types: vec![],
             assignments: vec![],
@@ -219,6 +228,7 @@ impl Setup {
     }
     fn clear_records(&mut self) {
         self.currencies.clear();
+        self.currency_options.clear();
         self.categories.clear();
         self.types.clear();
         self.assignments.clear();
@@ -277,6 +287,15 @@ impl Setup {
                 .insert("company_id".into(), company.to_string());
             let loaded = async {
                 self.currencies = self.core.claims.currencies(db, scope, company).await?;
+                self.currency_options = currency::load_choices(
+                    &self.core.currencies,
+                    &**client,
+                    scope,
+                    &self.currencies,
+                    self.drafts.get("claim-currencies-form"),
+                )
+                .await
+                .map_err(ClaimsError::Failed)?;
                 self.categories = self.core.claims.categories(db, scope, company).await?;
                 self.types = self.core.claims.claim_types(db, scope, company).await?;
                 self.assignments = self.core.claims.assignments(db, scope, company).await?;
@@ -406,11 +425,7 @@ impl Setup {
         let (success, failure) = messages(event);
         let outcome: crate::Result<()> = match event {
             "save_currencies" => {
-                let codes = text(payload, "currencies")
-                    .split([',', ' ', '\n'])
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
+                let codes = currency::parse_codes(payload);
                 self.core
                     .submit(
                         db,
@@ -526,8 +541,8 @@ impl Setup {
                 // Read these exact event keys; form_values/string_values truncate after 64 fields.
                 // The multi-selects post arrays under filters[key][]. Empty arrays clear membership.
                 match (
-                    ids(payload, "filters[claim_type_ids][]"),
-                    ids(payload, "filters[employee_ids][]"),
+                    currency::ids(payload, "filters[claim_type_ids][]"),
+                    currency::ids(payload, "filters[employee_ids][]"),
                 ) {
                     (Ok(types), Ok(employees)) => self
                         .core
@@ -716,6 +731,7 @@ impl Setup {
                     summary.push(&field.id, bilibi_ui::error_sentence(&field.label, error));
                 }
             }
+            currency::push_errors(&mut summary, field_id(id, "currencies"), &self.errors);
             body.push(&render(&summary)?);
         }
         for field in fields {
@@ -769,15 +785,19 @@ impl Setup {
                     .attr("maxlength", "120"),
             ]
         };
+        let mut extra = Html::EMPTY;
         let fields = match section {
-            0 => vec![{
-                let mut field = f("currencies", "Currency codes", InputKind::Text)
-                    .placeholder("Three-letter codes, comma separated");
-                if !self.drafts.contains_key(id) {
-                    field = field.value(self.currencies.join(", "));
-                }
-                field
-            }],
+            0 => {
+                extra = currency::render_field(
+                    field_id(id, "currencies"),
+                    self.currency_options.clone(),
+                    &self.currencies,
+                    self.drafts.get(id),
+                    self.error_form == id,
+                    &self.errors,
+                )?;
+                vec![]
+            }
             1 => code_name("category", "Category"),
             2 => {
                 if self.categories.is_empty() {
@@ -889,7 +909,7 @@ impl Setup {
                 fields
             }
         };
-        self.form(id, event, label, fields, Html::EMPTY)
+        self.form(id, event, label, fields, extra)
     }
     fn end_form(&self, id: i64, kind: EndKind) -> Result<Html> {
         let (key, event, label) = match kind {
@@ -932,7 +952,7 @@ impl Setup {
         let draft = self.drafts.get(&form);
         let values = |key: &str, saved: &[i64]| -> Vec<String> {
             if let Some(payload) = draft {
-                ids(payload, key)
+                currency::ids(payload, key)
                     .unwrap_or_default()
                     .iter()
                     .map(i64::to_string)
@@ -1303,29 +1323,6 @@ fn parse_policy(p: &Value) -> crate::Result<NewPolicy> {
         yearly_limit: amount("yearly_limit")?,
         receipt_threshold: amount("receipt_threshold")?,
     })
-}
-/// Walk exact keys without the generic 64-field truncation; bound array membership.
-fn ids(payload: &Value, key: &str) -> std::result::Result<Vec<i64>, ()> {
-    let Some(value) = payload.get(key) else {
-        return Ok(vec![]);
-    };
-    let values: Vec<&Value> = match value {
-        Value::Array(values) if values.len() <= crate::MEMBER_LIMIT + 1 => values.iter().collect(),
-        Value::String(_) => vec![value],
-        _ => return Err(()),
-    };
-    // Shared MultiSelect posts one hidden empty value even when options are selected.
-    // Ignore that sentinel, but refuse every other malformed ID and bound real members.
-    let ids = values
-        .into_iter()
-        .filter(|v| v.as_str() != Some(""))
-        .map(|v| params::positive_id(v.as_str()).ok_or(()))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    if ids.len() > crate::MEMBER_LIMIT {
-        Err(())
-    } else {
-        Ok(ids)
-    }
 }
 fn action(event: &str, label: &str, id: i64) -> Result<Html> {
     render(&Button {
