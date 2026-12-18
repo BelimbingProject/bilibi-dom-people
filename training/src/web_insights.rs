@@ -307,6 +307,12 @@ impl Insights {
             class: "",
             target: "",
         })?;
+        let pagination = self.error.is_none().then(|| {
+            let mut pagination =
+                Pagination::new("insights-pagination", self.counts, &[25, 50, 100, 300]);
+            pagination.filters_event = "filter";
+            pagination
+        });
         let mut body = Html::EMPTY;
         if self.drilling() {
             let mut query = self.list.to_params();
@@ -348,13 +354,14 @@ impl Insights {
                     row
                 })
                 .collect();
-            body.push(&table(
+            body.push(&paginated_table(
                 "insight-drill",
                 &self.drill_columns,
                 rows,
                 "drill_grid",
                 "No accessible attendance",
                 "Check your record-view access, company and date range.",
+                pagination,
             )?);
         } else {
             let rows = self
@@ -387,20 +394,15 @@ impl Insights {
                         .slot("records", records))
                 })
                 .collect::<DbResult<Vec<_>>>()?;
-            body.push(&table(
+            body.push(&paginated_table(
                 "learning-insights",
                 &self.columns,
                 rows,
                 "grid",
                 "No attendance in this period",
                 "Choose another completion period or confirm session attendance.",
+                pagination,
             )?);
-        }
-        if self.error.is_none() {
-            let mut pagination =
-                Pagination::new("insights-pagination", self.counts, &[25, 50, 100, 300]);
-            pagination.filters_event = "filter";
-            body.push(&render(&pagination)?);
         }
         InsightsView {
             toolbar,

@@ -839,28 +839,22 @@ impl Catalog {
             .collect())
     }
     fn table(
-        &self,
         id: &str,
         columns: &ListColumns,
         rows: Vec<FlexRow>,
         empty: Option<EmptyState>,
         event: &str,
+        pager: (&str, &ListState, usize, &str),
     ) -> DbResult<Html> {
-        let mut table = FlexTable::new(id, columns.flex_columns(), rows);
+        let counts = bilibi_ui::PageCounts::new(pager.1.page, pager.1.page_size, pager.2 as u64);
+        let mut pagination = Pagination::new(pager.0, counts, &[25, 50, 100, 300]);
+        pagination.page_event = pager.3;
+        let mut table = FlexTable::new(id, columns.flex_columns(), rows).pagination(pagination);
         table.event = event;
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.empty = empty.map(TableEmpty::State);
         render(&table)
-    }
-    fn pager(&self, id: &str, list: &ListState, total: usize, event: &str) -> DbResult<Html> {
-        let mut pager = Pagination::new(
-            id,
-            bilibi_ui::PageCounts::new(list.page, list.page_size, total as u64),
-            &[25, 50, 100, 300],
-        );
-        pager.page_event = event;
-        render(&pager)
     }
     fn dialog(&self) -> DbResult<Html> {
         let Some(kind) = self.modal else {
@@ -1082,7 +1076,7 @@ impl Catalog {
         let mut sessions = Html::EMPTY;
         if self.error.is_none() {
             if self.courses_page {
-                main.push(&self.table(
+                main.push(&Self::table(
                     "courses",
                     &self.columns,
                     self.course_rows()?,
@@ -1091,12 +1085,7 @@ impl Catalog {
                         "An operator can add courses for this company.",
                     )),
                     "grid",
-                )?);
-                main.push(&self.pager(
-                    "course-pagination",
-                    &self.list,
-                    self.courses.len(),
-                    "page",
+                    ("course-pagination", &self.list, self.courses.len(), "page"),
                 )?);
             } else {
                 if self.can_manage && self.choices.is_empty() {
@@ -1125,12 +1114,18 @@ impl Catalog {
                         title: "Events",
                         ..bilibi_ui::SectionHeading::default()
                     })?);
-                    main.push(&self.table("training-events", &self.columns, rows, None, "grid")?);
-                    main.push(&self.pager(
-                        "event-pagination",
-                        &self.list,
-                        self.events.len(),
-                        "event_page",
+                    main.push(&Self::table(
+                        "training-events",
+                        &self.columns,
+                        rows,
+                        None,
+                        "grid",
+                        (
+                            "event-pagination",
+                            &self.list,
+                            self.events.len(),
+                            "event_page",
+                        ),
                     )?);
                 }
                 if self.sessions.is_empty() {
@@ -1147,18 +1142,18 @@ impl Catalog {
                 {
                     sessions.push(&self.calendar()?);
                 } else if !self.sessions.is_empty() {
-                    sessions.push(&self.table(
+                    sessions.push(&Self::table(
                         "training-sessions",
                         &self.session_columns,
                         self.session_rows()?,
                         None,
                         "session-grid",
-                    )?);
-                    sessions.push(&self.pager(
-                        "session-pagination",
-                        &self.session_list,
-                        self.sessions.len(),
-                        "session_page",
+                        (
+                            "session-pagination",
+                            &self.session_list,
+                            self.sessions.len(),
+                            "session_page",
+                        ),
                     )?);
                 }
             }

@@ -9,6 +9,7 @@ impl State {
         rows: Vec<FlexRow>,
         empty: EmptyState,
         actions: bool,
+        pagination: Option<Pagination<'_>>,
     ) -> Result<Html> {
         let columns = self.tables.get(id).ok_or(Error::Internal)?;
         let event = format!("grid-{id}");
@@ -18,6 +19,7 @@ impl State {
         table.suggestions = columns.flex_suggestions();
         table.actions = actions;
         table.empty = Some(TableEmpty::State(empty));
+        table.pagination = pagination;
         render(&table)
     }
     fn policies(&self) -> Result<Html> {
@@ -63,6 +65,13 @@ impl State {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut pagination = Pagination::new(
+            "progression-pagination",
+            PageCounts::new(self.list.page, self.list.page_size, self.total),
+            &[10, 25, 50, 100],
+        );
+        pagination.page_event = "paginate";
+        pagination.filters_event = "filter";
         let mut body = self.table(
             "progression-policies",
             rows,
@@ -72,15 +81,8 @@ impl State {
             )
             .id("progression-empty"),
             true,
+            Some(pagination),
         )?;
-        let mut pagination = Pagination::new(
-            "progression-pagination",
-            PageCounts::new(self.list.page, self.list.page_size, self.total),
-            &[10, 25, 50, 100],
-        );
-        pagination.page_event = "paginate";
-        pagination.filters_event = "filter";
-        body.push(&render(&pagination)?);
         if let Some(p) = &self.selected {
             body.push(&self.detail(p)?);
         }
@@ -146,6 +148,7 @@ impl State {
                 "This policy declares performance criteria only.",
             ),
             false,
+            None,
         )?);
         if let Some(rule) = &policy.rules.performance {
             body.push(&facts(vec![
@@ -345,6 +348,7 @@ impl State {
                         rows,
                         EmptyState::missing("No criteria", ""),
                         false,
+                        None,
                     )?);
                     explanations.push(&card(
                         &format!("my-progression-{}", e.policy.id),

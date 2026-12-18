@@ -974,15 +974,7 @@ impl State {
                 .take(host.state.page_size as usize)
                 .collect();
         }
-        let mut table = FlexTable::new(TABLES[index].0, host.columns.flex_columns(), rows);
         let event = format!("grid_{index}");
-        table.event = &event;
-        table.framed = index != 6; // My targets are already inside the reference card.
-        table.zoom = host.columns.zoom;
-        table.suggestions = host.columns.flex_suggestions();
-        table.actions = matches!(index, 0 | 1 | 2 | 4);
-        table.empty = Some(TableEmpty::State(EmptyState::missing(title, reason)));
-        let mut body = render(&table)?;
         let page_event = format!("page_{index}");
         let filter_event = format!("filter_{index}");
         let pagination_id = format!("{}-pagination", TABLES[index].0);
@@ -993,8 +985,15 @@ impl State {
         );
         pagination.page_event = &page_event;
         pagination.filters_event = &filter_event;
-        body.push(&render(&pagination)?);
-        Ok(body)
+        let mut table = FlexTable::new(TABLES[index].0, host.columns.flex_columns(), rows)
+            .pagination(pagination);
+        table.event = &event;
+        table.framed = index != 6; // My targets are already inside the reference card.
+        table.zoom = host.columns.zoom;
+        table.suggestions = host.columns.flex_suggestions();
+        table.actions = matches!(index, 0 | 1 | 2 | 4);
+        table.empty = Some(TableEmpty::State(EmptyState::missing(title, reason)));
+        render(&table)
     }
     fn review_slots(&self, row: FlexRow, record: &Review, list: &str) -> UiResult<FlexRow> {
         Ok(row

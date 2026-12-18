@@ -28,11 +28,23 @@ pub(crate) fn table(
     title: &str,
     reason: &str,
 ) -> DbResult<Html> {
+    paginated_table(id, columns, rows, event, title, reason, None)
+}
+pub(crate) fn paginated_table(
+    id: &str,
+    columns: &ListColumns,
+    rows: Vec<FlexRow>,
+    event: &str,
+    title: &str,
+    reason: &str,
+    pagination: Option<Pagination<'_>>,
+) -> DbResult<Html> {
     let mut table = FlexTable::new(id, columns.flex_columns(), rows);
     table.event = event;
     table.zoom = columns.zoom;
     table.suggestions = columns.flex_suggestions();
     table.empty = Some(TableEmpty::State(EmptyState::missing(title, reason)));
+    table.pagination = pagination;
     render(&table)
 }
 pub(crate) fn button(event: &str, label: &str, value: &str) -> DbResult<Html> {
@@ -508,7 +520,6 @@ impl Reviews {
                     Ok(row)
                 })
                 .collect::<DbResult<Vec<_>>>()?;
-            body.push(&table(if self.own(){"my-evaluation-tasks"}else{"effectiveness-reviews"},&self.columns,rows,self.event_name("evaluation_grid","review_grid"),if self.own(){"No evaluations yet"}else{"No reviews yet"},if self.own(){"An evaluation appears here after an operator prepares reviews for a confirmed session you attended."}else{"An operator prepares reviews after a confirmed session ends."})?);
             let mut pagination = Pagination::new(
                 if self.own() {
                     "my-evaluation-pagination"
@@ -520,7 +531,7 @@ impl Reviews {
             );
             pagination.page_event = self.event_name("evaluation_page", "page");
             pagination.filters_event = self.event_name("evaluation_filters", "review_filters");
-            body.push(&render(&pagination)?);
+            body.push(&paginated_table(if self.own(){"my-evaluation-tasks"}else{"effectiveness-reviews"},&self.columns,rows,self.event_name("evaluation_grid","review_grid"),if self.own(){"No evaluations yet"}else{"No reviews yet"},if self.own(){"An evaluation appears here after an operator prepares reviews for a confirmed session you attended."}else{"An operator prepares reviews after a confirmed session ends."},Some(pagination))?);
         }
         let content = render(&Section {
             id: if self.own() {

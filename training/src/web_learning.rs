@@ -1463,7 +1463,6 @@ impl Learning {
     fn render(&mut self) -> DbResult<String> {
         let show = self.show_records();
         let mut table_html = Html::EMPTY;
-        let mut pagination = Html::EMPTY;
         if self.company.is_some() && self.error.is_none() && show {
             let page = self.list.paginate(&self.records);
             let counts = page.counts;
@@ -1510,7 +1509,10 @@ impl Learning {
                     Ok(row)
                 })
                 .collect::<DbResult<Vec<_>>>()?;
-            let mut table = FlexTable::new("learning-records", self.columns.flex_columns(), rows);
+            let mut table =
+                FlexTable::new("learning-records", self.columns.flex_columns(), rows).pagination(
+                    Pagination::new("learning-pagination", counts, &[25, 50, 100, 300]),
+                );
             table.event = "grid";
             table.caption = self.task.title();
             table.zoom = self.columns.zoom;
@@ -1520,11 +1522,6 @@ impl Learning {
                 "Choose a company and add a request, plan or budget when you have the required access.",
             )));
             table_html = render(&table)?;
-            pagination = render(&Pagination::new(
-                "learning-pagination",
-                counts,
-                &[25, 50, 100, 300],
-            ))?;
         }
         if self.record.is_some() {
             let record = self.records.first().ok_or(Error::NotFound)?;
@@ -1566,7 +1563,6 @@ impl Learning {
             })?;
             content.push(&self.decisions(record)?);
             table_html = content;
-            pagination = Html::EMPTY;
         }
         let tabs = render(&Tabs {
             id: "learning-tasks",
@@ -1687,7 +1683,6 @@ impl Learning {
             },
             currencies,
             table: table_html,
-            pagination,
             entry: self.entry_dialog()?,
             confirmation,
             evaluations: if self.record.is_none() {
@@ -1780,7 +1775,6 @@ struct LearningView<'a> {
     choose_task: Html,
     currencies: Html,
     table: Html,
-    pagination: Html,
     entry: Html,
     confirmation: Html,
     evaluations: Html,
