@@ -830,6 +830,7 @@ impl Records {
         caption: &str,
         rows: Vec<FlexRow>,
         empty: EmptyState,
+        pagination: Option<Pagination<'_>>,
     ) -> DbResult<Html> {
         let columns = &self.columns[key];
         let mut table = FlexTable::new(id, columns.flex_columns(), rows);
@@ -844,6 +845,7 @@ impl Records {
         table.zoom = columns.zoom;
         table.suggestions = columns.flex_suggestions();
         table.empty = Some(TableEmpty::State(empty));
+        table.pagination = pagination;
         render(&table)
     }
     fn tabs(&self) -> DbResult<Html> {
@@ -972,6 +974,7 @@ impl Records {
                 "No sessions yet",
                 "A training operator can add sessions before recording attendance.",
             ),
+            None,
         )?;
         let page = self.list.paginate(&self.history);
         let rows = page
@@ -1001,6 +1004,7 @@ impl Records {
                     ))
             })
             .collect::<DbResult<Vec<_>>>()?;
+        let pager = Pagination::new("records-pagination", page.counts, &[25, 50, 100, 300]);
         let history = self.table(
             "history",
             "participation-history",
@@ -1010,12 +1014,8 @@ impl Records {
                 "No attendance yet",
                 "Confirmed attendance and corrections appear here as history.",
             ),
+            Some(pager),
         )?;
-        let pagination = render(&Pagination::new(
-            "records-pagination",
-            page.counts,
-            &[25, 50, 100, 300],
-        ))?;
         let entry = if self.can(RECORDS_MANAGE) && self.session.is_some() {
             if self.attendance_employees.is_empty() {
                 render(&EmptyState::missing(
@@ -1103,6 +1103,7 @@ impl Records {
                     "No evidence yet",
                     "An authorized operator can attach a PDF to this attendance fact.",
                 ),
+                None,
             )?;
             let upload = if self.can(EVIDENCE_MANAGE) {
                 if let Some(uploads) = &self.uploads {
@@ -1134,7 +1135,6 @@ impl Records {
         render(&AttendanceView {
             sessions,
             history,
-            pagination,
             entry,
             evidence,
             summary: render(&self.summary)?,
@@ -1172,6 +1172,7 @@ impl Records {
                 "No retention holds",
                 "Expired training documents are maintained by the document service.",
             ),
+            None,
         )?;
         render(&RetentionView {
             table,
@@ -1226,21 +1227,17 @@ impl Records {
                     .slot("evidence", evidence))
             })
             .collect::<DbResult<Vec<_>>>()?;
-        let table = self.table("passport", "passport-records", "Training passport", rows, EmptyState::missing("No training records yet", "An authorized training operator can confirm session attendance and attach evidence."))?;
         let counts = bilibi_ui::PageCounts::new(
             passport.page.page as u64,
             passport.page.page_size as u64,
             passport.page.total_entries as u64,
         );
+        let pager = Pagination::new("passport-pagination", counts, &[25, 50, 100, 300]);
+        let table = self.table("passport", "passport-records", "Training passport", rows, EmptyState::missing("No training records yet", "An authorized training operator can confirm session attendance and attach evidence."), Some(pager))?;
         let can_generate = passport.freshness == Freshness::Current && self.can(PASSPORT_GENERATE);
         render(&PassportView {
             employee: &passport.employee.display_name,
             table,
-            pagination: render(&Pagination::new(
-                "passport-pagination",
-                counts,
-                &[25, 50, 100, 300],
-            ))?,
             generate: if can_generate {
                 render(&Button {
                     event: "generate",
@@ -1423,7 +1420,6 @@ struct FieldsView<'a> {
 struct AttendanceView {
     sessions: Html,
     history: Html,
-    pagination: Html,
     summary: Html,
     entry: Html,
     evidence: Html,
@@ -1448,7 +1444,6 @@ struct RetentionView {
 struct PassportView<'a> {
     employee: &'a str,
     table: Html,
-    pagination: Html,
     generate: Html,
     document: Html,
     can_generate: bool,

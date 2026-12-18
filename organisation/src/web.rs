@@ -655,7 +655,14 @@ impl Explorer {
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut table = FlexTable::new("organisation-positions", self.columns.flex_columns(), rows);
+        let mut pagination = Pagination::new(
+            "organisation-pagination",
+            bilibi_ui::PageCounts::new(self.list.page, self.list.page_size, self.total),
+            &[25, 50, 100],
+        );
+        pagination.filters_event = "filters";
+        let mut table = FlexTable::new("organisation-positions", self.columns.flex_columns(), rows)
+            .pagination(pagination);
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
@@ -823,23 +830,12 @@ impl Explorer {
         } else {
             Html::EMPTY
         };
-        let mut pagination = Pagination::new(
-            "organisation-pagination",
-            bilibi_ui::PageCounts::new(self.list.page, self.list.page_size, self.total),
-            &[25, 50, 100],
-        );
-        pagination.filters_event = "filters";
         View {
             flash: self.flash(),
             filters,
             unavailable,
             table: if self.company.is_some() {
                 self.table()?
-            } else {
-                Html::EMPTY
-            },
-            pagination: if self.company.is_some() {
-                render(&pagination)?
             } else {
                 Html::EMPTY
             },
@@ -886,7 +882,6 @@ struct View<'a> {
     filters: Html,
     unavailable: Html,
     table: Html,
-    pagination: Html,
     dialog: Html,
     confirmation: Html,
 }
