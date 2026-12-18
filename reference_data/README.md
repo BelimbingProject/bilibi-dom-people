@@ -12,6 +12,9 @@ New installations have no entries, aliases or exceptions. Kinds, codes,
 labels and dates are a company's data: nothing here names a kind. The
 `employment_type` kind is the one other modules read: Workforce's
 employment form lists a company's types from `list(company, "employment_type")`.
+The employment-type port below also offers three starter choices when a
+company has none, so its first employee can be added; they are never written
+as rows and a company's own entry for a code replaces the starter.
 
 ## Public API
 
@@ -92,7 +95,7 @@ an alias, and an alias under another kind or company.
 
 ### Employment-type choices port
 
-`people/reference_data.employment_types` accepts exactly `{"company_id": 1}` and answers an array of active employment-type choices, each `{"code": "…", "label": "…"}`, ordered by label and id. The provider calls `ReferenceData::list_on` on the caller's connection and scope. This is the same capability-free company configuration read as `list`; a missing or foreign company is `NotFound`. Workforce uses it for the employment dialog without a dependency cycle. `list_on` also lets a caller read company reference configuration within its existing transaction.
+`people/reference_data.employment_types` accepts exactly `{"company_id": 1}` and answers an array of active employment-type choices, each `{"code": "…", "label": "…"}`, with the three starters first in their fixed order and the company's other entries after them by label. The provider calls `ReferenceData::list_on` on the caller's connection and scope. When the company has no entry for `full_time`, `part_time` or `contract`, the answer fills that code with its starter label (`Full time`, `Part time`, `Contract`); a company's own entry, even an inactive one, suppresses its starter, and nothing is written. This is the same capability-free company configuration read as `list`; a missing or foreign company is `NotFound`. Workforce uses it for the employment dialog without a dependency cycle. `list_on` also lets a caller read company reference configuration within its existing transaction.
 
 ## Queued writes
 

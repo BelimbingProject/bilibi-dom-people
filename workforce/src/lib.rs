@@ -270,15 +270,17 @@ fn as_optional_text<T: std::fmt::Display, S: serde::Serializer>(
 }
 
 /// What creates an employment: the Core Person, that person's affiliation
-/// with the company, the number (unique in the company), the type (a
-/// company's reference data), one of the five statuses, optional dates (end
-/// on or after start), an optional supervisor (a working employee of the
-/// same company) and department (one of the company's), and free metadata.
+/// with the company (resolved, and created when the person has none, if
+/// omitted), the number (unique in the company; generated if omitted), the
+/// type (a company's reference data), one of the five statuses, optional
+/// dates (end on or after start), an optional supervisor (a working employee
+/// of the same company) and department (one of the company's), and free
+/// metadata.
 #[derive(Clone, Debug)]
 pub struct NewEmployment {
     pub person_id: i64,
-    pub affiliation_id: i64,
-    pub employee_number: String,
+    pub affiliation_id: Option<i64>,
+    pub employee_number: Option<String>,
     pub employment_type: String,
     pub status: String,
     pub employment_start: Option<Date>,
@@ -297,8 +299,24 @@ impl NewEmployment {
     ) -> Self {
         Self {
             person_id,
-            affiliation_id,
-            employee_number: employee_number.into(),
+            affiliation_id: Some(affiliation_id),
+            employee_number: Some(employee_number.into()),
+            ..Self::for_person(person_id, employment_type, status)
+        }
+    }
+
+    /// An employment whose affiliation and employee number the company
+    /// resolves when it is created: the person's affiliation with the company
+    /// (created if needed) and a generated, company-unique number.
+    pub fn for_person(
+        person_id: i64,
+        employment_type: impl Into<String>,
+        status: impl Into<String>,
+    ) -> Self {
+        Self {
+            person_id,
+            affiliation_id: None,
+            employee_number: None,
             employment_type: employment_type.into(),
             status: status.into(),
             employment_start: None,
@@ -790,7 +808,6 @@ impl Workforce {
     ) -> Result<Employment> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, EMPLOYMENT_MANAGE).await?;
-        employments::validate(new).map_err(WorkforceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -815,16 +832,45 @@ impl Workforce {
         new: &NewEmployment,
         workspace: bool,
     ) -> Result<Employment> {
-        let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
+        let mut new = new.clone();
+        if new.person_id <= 0 {
+            return Err(WorkforceError::Invalid(vec![FieldError::new(
+                "person_id",
+                "is invalid",
+            )]));
+        }
+        if new.affiliation_id.is_some_and(|id| id <= 0) {
+            return Err(WorkforceError::Invalid(vec![FieldError::new(
+                "affiliation_id",
+                "is invalid",
+            )]));
+        }
         // Classify an archived company before the proof locks anything: the
         // proof answers every refusal as Forbidden.
         bilibi_company::require_writable(tx.sql(), scope, company_id, false).await?;
         let tenant = scope.tenant();
         let company = OrganisationId::new(company_id)?;
+        if new.affiliation_id.is_none() {
+            new.affiliation_id = Some(
+                self.resolve_affiliation(tx, scope, company_id, new.person_id)
+                    .await?,
+            );
+        }
+        if new
+            .employee_number
+            .as_deref()
+            .is_none_or(|number| number.trim().is_empty())
+        {
+            new.employee_number = Some(employments::next_number(tx.sql()).await?);
+        }
+        let valid = employments::validate(&new).map_err(WorkforceError::Invalid)?;
+        let affiliation_id = new.affiliation_id.ok_or_else(|| {
+            WorkforceError::Invalid(vec![FieldError::new("affiliation_id", "is invalid")])
+        })?;
         {
             let proof = self
                 .affiliations
-                .lock_for_employment_at(tx, scope, AffiliationId::new(new.affiliation_id)?, company)
+                .lock_for_employment_at(tx, scope, AffiliationId::new(affiliation_id)?, company)
                 .await?;
             let identity = proof.identity();
             if identity.organisation() != company || identity.person().get() != new.person_id {
@@ -860,20 +906,66 @@ impl Workforce {
             tx.sql(),
             tenant,
             company_id,
-            new.affiliation_id,
+            affiliation_id,
             &valid,
             &statuses,
         )
         .await?;
-        employments::insert(
-            tx,
-            tenant,
-            company_id,
-            new.person_id,
-            new.affiliation_id,
-            valid,
+        employments::insert(tx, tenant, company_id, new.person_id, affiliation_id, valid).await
+    }
+
+    /// The person's affiliation with the company, or a new one when they have
+    /// none: the first employment of a person then needs only the person and
+    /// the company. More than one refuses, because choosing between them is
+    /// the operator's call.
+    async fn resolve_affiliation(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        person_id: i64,
+    ) -> Result<i64> {
+        let person = PersonId::new(person_id)?;
+        let company = OrganisationId::new(company_id)?;
+        let found = bilibi_affiliation::identity::search(
+            tx.sql(),
+            scope,
+            &bilibi_affiliation::Search {
+                person_id: Some(person),
+                organisation_id: Some(company),
+                page: 1,
+                page_size: 2,
+                ..bilibi_affiliation::Search::default()
+            },
         )
-        .await
+        .await?;
+        match found.entries.as_slice() {
+            [] => {}
+            [affiliation] => return Ok(affiliation.id.get()),
+            _ => {
+                return Err(WorkforceError::Invalid(vec![FieldError::new(
+                    "affiliation_id",
+                    "is ambiguous: choose one of the person's affiliations",
+                )]))
+            }
+        }
+        let affiliation = self
+            .affiliations
+            .create_in(
+                tx,
+                scope,
+                &bilibi_affiliation::AffiliationInput {
+                    person_id: person,
+                    organisation_id: company,
+                    title: None,
+                    work_email: None,
+                    work_phone: None,
+                    dates: bilibi_affiliation::EffectiveDates::new(None, None)
+                        .map_err(|_| Error::Internal)?,
+                },
+            )
+            .await?;
+        Ok(affiliation.id.get())
     }
 
     /// Changes an employment's number, type, status, dates, supervisor,

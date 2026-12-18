@@ -345,7 +345,12 @@ fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>) {
 pub(crate) fn validate(new: &NewEmployment) -> std::result::Result<Valid, Vec<FieldError>> {
     let mut errors = Vec::new();
     let valid = Valid {
-        employee_number: new.employee_number.trim().to_owned(),
+        employee_number: new
+            .employee_number
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
         employment_type: new.employment_type.trim().to_owned(),
         status: new.status.trim().to_owned(),
         employment_start: new.employment_start,
@@ -358,7 +363,7 @@ pub(crate) fn validate(new: &NewEmployment) -> std::result::Result<Valid, Vec<Fi
     if new.person_id <= 0 {
         errors.push(FieldError::new("person_id", "is invalid"));
     }
-    if new.affiliation_id <= 0 {
+    if new.affiliation_id.is_some_and(|id| id <= 0) {
         errors.push(FieldError::new("affiliation_id", "is invalid"));
     }
     if errors.is_empty() {
@@ -513,6 +518,21 @@ async fn check_references(
         }
     }
     Ok(())
+}
+
+/// A generated company-unique employee number for an employment that omitted
+/// one. The table's own id sequence makes it unique across companies without
+/// a read of the company's existing numbers, and a gap costs nothing.
+pub(crate) async fn next_number(client: &(impl GenericClient + Sync)) -> Result<String> {
+    let row = client
+        .query_one(
+            "SELECT nextval(pg_get_serial_sequence('people_workforce_employments','id'))",
+            &[],
+        )
+        .await
+        .map_err(Error::from)?;
+    let id: i64 = row.get(0);
+    Ok(format!("E-{id:06}"))
 }
 
 /// The refusals decided on the transaction before the insert: an

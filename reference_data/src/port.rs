@@ -6,6 +6,17 @@ use bilibi_people_workforce::WorkforceError;
 use bilibi_ports::{on_client, PortClient, PortFuture, PortProvider, Value};
 use bilibi_tenancy::Scope;
 use serde_json::json;
+
+/// The employment types a company starts with, so adding its first employee is
+/// never blocked by an empty picker. They are only offered: a company's own
+/// entry for a code (active or not) replaces the starter, and nothing is
+/// written to its reference data.
+const STARTERS: [(&str, &str); 3] = [
+    ("full_time", "Full time"),
+    ("part_time", "Part time"),
+    ("contract", "Contract"),
+];
+
 pub(crate) struct EmploymentTypes;
 impl PortProvider for EmploymentTypes {
     fn call<'a>(&'a self, client: PortClient<'a>, scope: &'a Scope, body: Value) -> PortFuture<'a> {
@@ -32,10 +43,29 @@ impl PortProvider for EmploymentTypes {
                 WorkforceError::Unauthorized => Error::Forbidden,
                 _ => Error::Invalid,
             })?;
-            Ok(json!(entries
+            let mut choices: Vec<(String, String)> = Vec::new();
+            for (code, label) in STARTERS {
+                match entries.iter().find(|entry| entry.code == code) {
+                    Some(entry) if entry.active => {
+                        choices.push((entry.code.clone(), entry.label.clone()))
+                    }
+                    // An inactive entry of the company's own still replaces
+                    // the starter: re-enabling it is the company's choice.
+                    Some(_) => {}
+                    None => choices.push((code.to_owned(), label.to_owned())),
+                }
+            }
+            choices.extend(
+                entries
+                    .into_iter()
+                    .filter(|entry| {
+                        entry.active && !STARTERS.iter().any(|(code, _)| *code == entry.code)
+                    })
+                    .map(|entry| (entry.code, entry.label)),
+            );
+            Ok(json!(choices
                 .into_iter()
-                .filter(|e| e.active)
-                .map(|e| json!({"code":e.code,"label":e.label}))
+                .map(|(code, label)| json!({"code":code,"label":label}))
                 .collect::<Vec<_>>()))
         })
     }

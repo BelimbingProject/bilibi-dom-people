@@ -242,8 +242,10 @@ impl WriteHandler for Replace {
 struct CreateBody {
     company_id: i64,
     person_id: i64,
-    affiliation_id: i64,
-    employee_number: String,
+    #[serde(default)]
+    affiliation_id: Option<i64>,
+    #[serde(default)]
+    employee_number: Option<String>,
     employment_type: String,
     status: String,
     #[serde(default)]
@@ -275,13 +277,16 @@ impl CreateBody {
         if !errors.is_empty() {
             return Err(WorkforceError::Invalid(errors));
         }
-        let mut new = NewEmployment::new(
+        let mut new = NewEmployment::for_person(
             self.person_id,
-            self.affiliation_id,
-            self.employee_number.clone(),
             self.employment_type.clone(),
             self.status.clone(),
         );
+        new.affiliation_id = self.affiliation_id;
+        new.employee_number = self
+            .employee_number
+            .clone()
+            .filter(|number| !number.trim().is_empty());
         new.employment_start = start;
         new.employment_end = end;
         new.supervisor_employment_id = self.supervisor_employment_id;
@@ -426,12 +431,12 @@ fn output() -> Value {
 fn employment_create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "person_id", "affiliation_id", "employee_number", "employment_type", "status"],
+        "required": ["company_id", "person_id", "employment_type", "status"],
         "properties": {
             "company_id": {"type": "integer"},
             "person_id": {"type": "integer"},
-            "affiliation_id": {"type": "integer"},
-            "employee_number": {"type": "string"},
+            "affiliation_id": {"type": "integer", "nullable": true},
+            "employee_number": {"type": "string", "nullable": true},
             "employment_type": {"type": "string"},
             "status": {"type": "string"},
             "employment_start": {"type": "string", "nullable": true},
@@ -472,7 +477,7 @@ inventory::submit! {
             Operation {
                 key: "people.workforce.employment.create",
                 title: "Create employment",
-                summary: "Create an employment from a person and their affiliation with the company.",
+                summary: "Create an employment from a person; the affiliation defaults to the person's with the company (created if needed) and the employee number is generated when omitted.",
                 keywords: &["workforce", "employment", "employee", "create"],
                 capability: EMPLOYMENT_MANAGE,
                 input: employment_create_schema,

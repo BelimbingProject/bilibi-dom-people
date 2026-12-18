@@ -515,21 +515,19 @@ impl Employees {
             return Ok(());
         };
         let affiliation = params::positive_id(self.form.get("affiliation_id").map(String::as_str));
-        let Some(affiliation) =
-            affiliation.filter(|id| self.affiliations.iter().any(|a| a.value == id.to_string()))
-        else {
+        if affiliation
+            .is_some_and(|id| !self.affiliations.iter().any(|a| a.value == id.to_string()))
+        {
             self.errors
                 .push(FieldError::new("affiliation_id", "is invalid"));
             self.error("Choose a person and their affiliation with this company.");
             return Ok(());
-        };
-        let mut new = NewEmployment::new(
-            person,
-            affiliation,
-            self.value("employee_number"),
-            self.value("employment_type"),
-            self.value("status"),
-        );
+        }
+        let mut new =
+            NewEmployment::for_person(person, self.value("employment_type"), self.value("status"));
+        new.affiliation_id = affiliation;
+        new.employee_number = Some(self.value("employee_number").to_owned())
+            .filter(|number| !number.trim().is_empty());
         for key in ["employment_start", "employment_end"] {
             let raw = self.value(key);
             let date = if raw.is_empty() {
@@ -885,11 +883,11 @@ impl Employees {
         let mut fields = vec![
             self.field("affiliation_id", "Affiliation", InputKind::Select)
                 .options(self.affiliations.clone())
-                .prompt("Choose affiliation")
-                .required(),
+                .prompt("Use the person's affiliation")
+                .hint("Optional: leave empty to use the person's affiliation with this company, creating one if needed."),
             self.field("employee_number", "Employee number", InputKind::Text)
                 .attr("maxlength", "100")
-                .required(),
+                .hint("Optional: leave empty to generate one."),
             self.field("employment_type", "Employment type", InputKind::Select)
                 .options(self.types.clone())
                 .prompt("Choose type")
@@ -959,7 +957,7 @@ impl Employees {
             } else if self.person.is_some() && self.affiliations.is_empty() {
                 render(&EmptyState::missing(
                     "No linked affiliation for this company.",
-                    "Add the person's affiliation in Contacts before creating their employment.",
+                    "Leave the affiliation empty and one will be created for this person and company.",
                 ))?
             } else if self.types.is_empty() {
                 render(&EmptyState::missing(

@@ -14,6 +14,7 @@ use bilibi_people_reference_data::{
     NewCalendarException, NewEntry, ReferenceData, MANAGE as REFERENCES_MANAGE,
     SERVICE as REFERENCES_SERVICE,
 };
+use bilibi_people_workforce::{Workforce, SERVICE as WORKFORCE_SERVICE};
 use bilibi_tenancy::Scope;
 use jiff::civil::date;
 
@@ -27,6 +28,7 @@ pub(crate) async fn run(
     viewer: &Scope,
 ) -> Result<()> {
     let references = services.get::<ReferenceData>(REFERENCES_SERVICE)?;
+    let workforce = services.get::<Workforce>(WORKFORCE_SERVICE)?;
     println!("-- reference data");
     grants
         .set_direct(
@@ -41,6 +43,10 @@ pub(crate) async fn run(
         .await?;
     println!("admin grants manager@example.test {REFERENCES_MANAGE}");
 
+    show(
+        "manager lists company 1's employment types before any",
+        workforce.employment_types(client, manager, COMPANY).await,
+    );
     show(
         "manager lists company 1's entries before any",
         references.list_entries(db, manager, COMPANY).await,
@@ -83,6 +89,10 @@ pub(crate) async fn run(
                 &NewEntry::new("employment_type", "contractor", "Contractor"),
             )
             .await,
+    );
+    show(
+        "manager lists company 1's employment types with its own entries",
+        workforce.employment_types(client, manager, COMPANY).await,
     );
     show(
         "manager adds full_time again",

@@ -156,7 +156,7 @@ characters. The shared employment operations check active choices through [`empl
 
 ### Shared employment operations
 
-The Employees page and AI Connect use the same Workforce operations. Both require `people.workforce.employment.manage` and `people.employees.view`. Creation also requires `admin.person.list` and `admin.affiliation.list`. Editing requires `people.workforce.employment.view`, and a department edit also requires `admin.company.view`.
+The Employees page and AI Connect use the same Workforce operations. Both require `people.workforce.employment.manage` and `people.employees.view`. Creation also requires `admin.person.list` and `admin.affiliation.list`, and `admin.affiliation.create` when the person has no affiliation with the company yet. Editing requires `people.workforce.employment.view`, and a department edit also requires `admin.company.view`.
 
 The result always includes the employment ID. With employment view it includes the employment number, type, status, dates, supervisor and version. With company view as well it includes the department ID. Internal metadata stays private.
 
@@ -164,11 +164,16 @@ The result always includes the employment ID. With employment view it includes t
 
 Takes the sealed scope, the explicit company and a `NewEmployment` (person,
 affiliation, number, type, status, optional dates, supervisor, department,
-metadata). It authorizes `people.workforce.employment.manage` for the
+metadata). An omitted affiliation is the person's affiliation with the
+company, created when they have none (more than one refuses on
+`affiliation_id`, because choosing is the operator's call); an omitted or
+blank number is generated as `E-` plus the table's next id, unique in the
+company. It authorizes `people.workforce.employment.manage` for the
 company and validates the shape, then inside its mutation transaction:
 
 1. classifies an archived company as `CompanyArchived` (a read, before any
-   lock, because the proof answers every refusal with one word);
+   lock, because the proof answers every refusal with one word), then
+   resolves the omitted affiliation and number;
 2. takes the Affiliation owner's employment proof at this company,
    `AffiliationService::lock_for_employment_at(tx, scope, affiliation,
    company)` (Platform row PP2), which locks in the global order tenant →
