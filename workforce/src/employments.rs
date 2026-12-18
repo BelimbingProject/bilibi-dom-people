@@ -303,9 +303,11 @@ pub(crate) struct Valid {
 
 /// Bilimbi `EmploymentRecord.update_changeset/2`, in its words, over the
 /// facts of one row.
-fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>) {
+fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>, number_required: bool) {
     if facts.employee_number.is_empty() {
-        errors.push(FieldError::new("employee_number", "can't be blank"));
+        if number_required {
+            errors.push(FieldError::new("employee_number", "can't be blank"));
+        }
     } else if facts.employee_number.chars().count() > 255 {
         errors.push(FieldError::new(
             "employee_number",
@@ -345,7 +347,12 @@ fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>) {
 pub(crate) fn validate(new: &NewEmployment) -> std::result::Result<Valid, Vec<FieldError>> {
     let mut errors = Vec::new();
     let valid = Valid {
-        employee_number: new.employee_number.trim().to_owned(),
+        employee_number: new
+            .employee_number
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
         employment_type: new.employment_type.trim().to_owned(),
         status: new.status.trim().to_owned(),
         employment_start: new.employment_start,
@@ -354,7 +361,7 @@ pub(crate) fn validate(new: &NewEmployment) -> std::result::Result<Valid, Vec<Fi
         department_id: new.department_id,
         metadata: new.metadata.clone(),
     };
-    check_facts(&valid, &mut errors);
+    check_facts(&valid, &mut errors, new.employee_number.is_some());
     if new.person_id <= 0 {
         errors.push(FieldError::new("person_id", "is invalid"));
     }
@@ -402,7 +409,7 @@ pub(crate) fn validate_change(
             .clone()
             .unwrap_or_else(|| current.metadata.clone()),
     };
-    check_facts(&valid, &mut errors);
+    check_facts(&valid, &mut errors, true);
     if valid.supervisor_employment_id == Some(current.id) {
         errors.push(FieldError::new(
             "supervisor_employment_id",
@@ -513,6 +520,44 @@ async fn check_references(
         }
     }
     Ok(())
+}
+
+/// The next free `E-NNNNNN` employee number of a company, for an employment
+/// that omitted one. It runs under the company's writable lock and starts
+/// after the company's highest such number, checking each candidate, so a
+/// number entered by hand is never collided with and the id sequence is not
+/// consumed.
+pub(crate) async fn next_number(
+    client: &(impl GenericClient + Sync),
+    tenant_id: i64,
+    company_id: i64,
+) -> Result<String> {
+    // At most 18 digits keeps the cast inside a bigint; longer numbers are a
+    // company's own and simply do not raise the counter.
+    let highest: i64 = client
+        .query_one(
+            "SELECT coalesce(max(substring(employee_number from '^E-([0-9]{1,18})$')::bigint), 0) \
+             FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2",
+            &[&tenant_id, &company_id],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    let mut candidate = highest;
+    loop {
+        candidate = candidate.checked_add(1).ok_or(Error::Invalid)?;
+        let number = format!("E-{candidate:06}");
+        let taken = client
+            .query_opt(
+                "SELECT 1 FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3",
+                &[&tenant_id, &company_id, &number],
+            )
+            .await
+            .map_err(Error::from)?;
+        if taken.is_none() {
+            return Ok(number);
+        }
+    }
 }
 
 /// The refusals decided on the transaction before the insert: an

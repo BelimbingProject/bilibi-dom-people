@@ -270,15 +270,16 @@ fn as_optional_text<T: std::fmt::Display, S: serde::Serializer>(
 }
 
 /// What creates an employment: the Core Person, that person's affiliation
-/// with the company, the number (unique in the company), the type (a
-/// company's reference data), one of the five statuses, optional dates (end
-/// on or after start), an optional supervisor (a working employee of the
-/// same company) and department (one of the company's), and free metadata.
+/// with the company, the number (unique in the company; generated if
+/// omitted), the type (a company's reference data), one of the five statuses,
+/// optional dates (end on or after start), an optional supervisor (a working
+/// employee of the same company) and department (one of the company's), and
+/// free metadata.
 #[derive(Clone, Debug)]
 pub struct NewEmployment {
     pub person_id: i64,
     pub affiliation_id: i64,
-    pub employee_number: String,
+    pub employee_number: Option<String>,
     pub employment_type: String,
     pub status: String,
     pub employment_start: Option<Date>,
@@ -298,7 +299,7 @@ impl NewEmployment {
         Self {
             person_id,
             affiliation_id,
-            employee_number: employee_number.into(),
+            employee_number: Some(employee_number.into()),
             employment_type: employment_type.into(),
             status: status.into(),
             employment_start: None,
@@ -306,6 +307,20 @@ impl NewEmployment {
             supervisor_employment_id: None,
             department_id: None,
             metadata: None,
+        }
+    }
+
+    /// An employment whose employee number Workforce generates when it is
+    /// created: `E-` plus the company's next free number.
+    pub fn auto_numbered(
+        person_id: i64,
+        affiliation_id: i64,
+        employment_type: impl Into<String>,
+        status: impl Into<String>,
+    ) -> Self {
+        Self {
+            employee_number: None,
+            ..Self::new(person_id, affiliation_id, "", employment_type, status)
         }
     }
 }
@@ -790,7 +805,6 @@ impl Workforce {
     ) -> Result<Employment> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, EMPLOYMENT_MANAGE).await?;
-        employments::validate(new).map_err(WorkforceError::Invalid)?;
         let mut tx = self
             .mutations
             .begin(
@@ -815,7 +829,7 @@ impl Workforce {
         new: &NewEmployment,
         workspace: bool,
     ) -> Result<Employment> {
-        let valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
+        let mut valid = employments::validate(new).map_err(WorkforceError::Invalid)?;
         // Classify an archived company before the proof locks anything: the
         // proof answers every refusal as Forbidden.
         bilibi_company::require_writable(tx.sql(), scope, company_id, false).await?;
@@ -852,6 +866,11 @@ impl Workforce {
             .await?;
             self.check_employment_type(tx, scope, company_id, &valid.employment_type)
                 .await?;
+        }
+        // Generated under the company lock, from the company's own numbers,
+        // so it cannot collide with one entered by hand.
+        if valid.employee_number.is_empty() {
+            valid.employee_number = employments::next_number(tx.sql(), tenant, company_id).await?;
         }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)

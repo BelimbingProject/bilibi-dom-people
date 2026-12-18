@@ -530,6 +530,9 @@ impl Employees {
             self.value("employment_type"),
             self.value("status"),
         );
+        if self.value("employee_number").trim().is_empty() {
+            new.employee_number = None;
+        }
         for key in ["employment_start", "employment_end"] {
             let raw = self.value(key);
             let date = if raw.is_empty() {
@@ -889,7 +892,7 @@ impl Employees {
                 .required(),
             self.field("employee_number", "Employee number", InputKind::Text)
                 .attr("maxlength", "100")
-                .required(),
+                .hint("Optional: leave empty to generate one."),
             self.field("employment_type", "Employment type", InputKind::Select)
                 .options(self.types.clone())
                 .prompt("Choose type")

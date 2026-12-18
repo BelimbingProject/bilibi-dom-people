@@ -2,7 +2,7 @@
 
 Employee Workspace lists a company's employees and keeps their People work details, portal eligibility, change requests and personal saved views.
 
-For example, open **People → Team → Employees**, search by name or number, choose a status, then save that view. **Add employment** lets you choose a Person and their affiliation with the selected company, then enter the employment number, type, status, dates and supervisor. Types come from the company's active `employment_type` references. The dialog submits Workforce's shared employment operation, which obtains Core Affiliation's proof inside the write transaction.
+For example, open **People → Team → Employees**, search by name or number, choose a status, then save that view. **Add employment** lets you choose a Person and their affiliation with the selected company, then enter the employment number, type, status, dates and supervisor. Leaving the number empty generates one. Types come from the company's active `employment_type` references, with starter choices when it has none. The dialog submits Workforce's shared employment operation, which obtains Core Affiliation's proof inside the write transaction.
 
 The directory includes every employment status. The table supports sorting, column settings, rearrangement and compact rows. Search, status, company and sort stay in the URL. Bilimbi's directory has no pagination; this page likewise lists every matching row. Each employee name is a shared record link to `/people/employees/{id}`. The record opens an Employee workbench with read-only identity and contacts, inline employment and People work facts, profile change requests and History.
 

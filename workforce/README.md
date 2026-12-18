@@ -164,7 +164,9 @@ The result always includes the employment ID. With employment view it includes t
 
 Takes the sealed scope, the explicit company and a `NewEmployment` (person,
 affiliation, number, type, status, optional dates, supervisor, department,
-metadata). It authorizes `people.workforce.employment.manage` for the
+metadata). An omitted or blank number is generated under the company lock as
+the company's next free `E-NNNNNN`, so it never collides with a number entered
+by hand. It authorizes `people.workforce.employment.manage` for the
 company and validates the shape, then inside its mutation transaction:
 
 1. classifies an archived company as `CompanyArchived` (a read, before any

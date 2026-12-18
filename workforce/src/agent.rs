@@ -243,7 +243,8 @@ struct CreateBody {
     company_id: i64,
     person_id: i64,
     affiliation_id: i64,
-    employee_number: String,
+    #[serde(default)]
+    employee_number: Option<String>,
     employment_type: String,
     status: String,
     #[serde(default)]
@@ -278,10 +279,17 @@ impl CreateBody {
         let mut new = NewEmployment::new(
             self.person_id,
             self.affiliation_id,
-            self.employee_number.clone(),
+            self.employee_number.clone().unwrap_or_default(),
             self.employment_type.clone(),
             self.status.clone(),
         );
+        if self
+            .employee_number
+            .as_deref()
+            .is_none_or(|number| number.trim().is_empty())
+        {
+            new.employee_number = None;
+        }
         new.employment_start = start;
         new.employment_end = end;
         new.supervisor_employment_id = self.supervisor_employment_id;
@@ -426,12 +434,12 @@ fn output() -> Value {
 fn employment_create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "person_id", "affiliation_id", "employee_number", "employment_type", "status"],
+        "required": ["company_id", "person_id", "affiliation_id", "employment_type", "status"],
         "properties": {
             "company_id": {"type": "integer"},
             "person_id": {"type": "integer"},
             "affiliation_id": {"type": "integer"},
-            "employee_number": {"type": "string"},
+            "employee_number": {"type": "string", "nullable": true},
             "employment_type": {"type": "string"},
             "status": {"type": "string"},
             "employment_start": {"type": "string", "nullable": true},
@@ -472,7 +480,7 @@ inventory::submit! {
             Operation {
                 key: "people.workforce.employment.create",
                 title: "Create employment",
-                summary: "Create an employment from a person and their affiliation with the company.",
+                summary: "Create an employment from a person and their affiliation with the company; the employee number is generated when omitted.",
                 keywords: &["workforce", "employment", "employee", "create"],
                 capability: EMPLOYMENT_MANAGE,
                 input: employment_create_schema,
