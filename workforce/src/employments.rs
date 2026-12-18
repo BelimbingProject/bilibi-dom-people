@@ -529,13 +529,16 @@ async fn check_references(
 /// consumed.
 pub(crate) async fn next_number(
     client: &(impl GenericClient + Sync),
+    tenant_id: i64,
     company_id: i64,
 ) -> Result<String> {
+    // At most 18 digits keeps the cast inside a bigint; longer numbers are a
+    // company's own and simply do not raise the counter.
     let highest: i64 = client
         .query_one(
-            "SELECT coalesce(max(substring(employee_number from '^E-([0-9]+)$')::bigint), 0) \
-             FROM people_workforce_employments WHERE company_id = $1",
-            &[&company_id],
+            "SELECT coalesce(max(substring(employee_number from '^E-([0-9]{1,18})$')::bigint), 0) \
+             FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2",
+            &[&tenant_id, &company_id],
         )
         .await
         .map_err(Error::from)?
@@ -546,8 +549,8 @@ pub(crate) async fn next_number(
         let number = format!("E-{candidate:06}");
         let taken = client
             .query_opt(
-                "SELECT 1 FROM people_workforce_employments WHERE company_id = $1 AND employee_number = $2",
-                &[&company_id, &number],
+                "SELECT 1 FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3",
+                &[&tenant_id, &company_id, &number],
             )
             .await
             .map_err(Error::from)?;

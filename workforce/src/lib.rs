@@ -870,7 +870,7 @@ impl Workforce {
         // Generated under the company lock, from the company's own numbers,
         // so it cannot collide with one entered by hand.
         if valid.employee_number.is_empty() {
-            valid.employee_number = employments::next_number(tx.sql(), company_id).await?;
+            valid.employee_number = employments::next_number(tx.sql(), tenant, company_id).await?;
         }
         let statuses = self
             .working_statuses_of(tx.sql(), scope, company_id)
