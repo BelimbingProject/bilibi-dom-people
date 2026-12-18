@@ -303,9 +303,11 @@ pub(crate) struct Valid {
 
 /// Bilimbi `EmploymentRecord.update_changeset/2`, in its words, over the
 /// facts of one row.
-fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>) {
+fn check_facts(facts: &Valid, errors: &mut Vec<FieldError>, number_required: bool) {
     if facts.employee_number.is_empty() {
-        errors.push(FieldError::new("employee_number", "can't be blank"));
+        if number_required {
+            errors.push(FieldError::new("employee_number", "can't be blank"));
+        }
     } else if facts.employee_number.chars().count() > 255 {
         errors.push(FieldError::new(
             "employee_number",
@@ -359,11 +361,11 @@ pub(crate) fn validate(new: &NewEmployment) -> std::result::Result<Valid, Vec<Fi
         department_id: new.department_id,
         metadata: new.metadata.clone(),
     };
-    check_facts(&valid, &mut errors);
+    check_facts(&valid, &mut errors, new.employee_number.is_some());
     if new.person_id <= 0 {
         errors.push(FieldError::new("person_id", "is invalid"));
     }
-    if new.affiliation_id.is_some_and(|id| id <= 0) {
+    if new.affiliation_id <= 0 {
         errors.push(FieldError::new("affiliation_id", "is invalid"));
     }
     if errors.is_empty() {
@@ -407,7 +409,7 @@ pub(crate) fn validate_change(
             .clone()
             .unwrap_or_else(|| current.metadata.clone()),
     };
-    check_facts(&valid, &mut errors);
+    check_facts(&valid, &mut errors, true);
     if valid.supervisor_employment_id == Some(current.id) {
         errors.push(FieldError::new(
             "supervisor_employment_id",
@@ -520,19 +522,39 @@ async fn check_references(
     Ok(())
 }
 
-/// A generated company-unique employee number for an employment that omitted
-/// one. The table's own id sequence makes it unique across companies without
-/// a read of the company's existing numbers, and a gap costs nothing.
-pub(crate) async fn next_number(client: &(impl GenericClient + Sync)) -> Result<String> {
-    let row = client
+/// The next free `E-NNNNNN` employee number of a company, for an employment
+/// that omitted one. It runs under the company's writable lock and starts
+/// after the company's highest such number, checking each candidate, so a
+/// number entered by hand is never collided with and the id sequence is not
+/// consumed.
+pub(crate) async fn next_number(
+    client: &(impl GenericClient + Sync),
+    company_id: i64,
+) -> Result<String> {
+    let highest: i64 = client
         .query_one(
-            "SELECT nextval(pg_get_serial_sequence('people_workforce_employments','id'))",
-            &[],
+            "SELECT coalesce(max(substring(employee_number from '^E-([0-9]+)$')::bigint), 0) \
+             FROM people_workforce_employments WHERE company_id = $1",
+            &[&company_id],
         )
         .await
-        .map_err(Error::from)?;
-    let id: i64 = row.get(0);
-    Ok(format!("E-{id:06}"))
+        .map_err(Error::from)?
+        .get(0);
+    let mut candidate = highest;
+    loop {
+        candidate = candidate.checked_add(1).ok_or(Error::Invalid)?;
+        let number = format!("E-{candidate:06}");
+        let taken = client
+            .query_opt(
+                "SELECT 1 FROM people_workforce_employments WHERE company_id = $1 AND employee_number = $2",
+                &[&company_id, &number],
+            )
+            .await
+            .map_err(Error::from)?;
+        if taken.is_none() {
+            return Ok(number);
+        }
+    }
 }
 
 /// The refusals decided on the transaction before the insert: an

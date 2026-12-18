@@ -131,13 +131,18 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     ))?;
     print_employment("saved", &manager_employment);
     show(
-        "manager employs their person again with no affiliation or number (both resolved, then refused)",
+        "manager employs their person again with no number (generated, then refused)",
         workforce
             .create_employment(
                 db,
                 &manager,
                 COMPANY,
-                &NewEmployment::for_person(MANAGER_PERSON, "full_time", "active"),
+                &NewEmployment::auto_numbered(
+                    MANAGER_PERSON,
+                    MANAGER_AFFILIATION,
+                    "full_time",
+                    "active",
+                ),
             )
             .await,
     );
