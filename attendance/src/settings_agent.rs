@@ -187,6 +187,43 @@ struct ShiftUpdateInput {
     break_window_end: Option<String>,
 }
 
+/// Build the template the commit writes, validating it as the commit does.
+fn shift_template(input: &ShiftInput) -> bilibi_agent_api::Result<NewShiftTemplate> {
+    let template = NewShiftTemplate {
+        code: input.code.clone(),
+        name: input.name.clone(),
+        starts_at: clock("starts_at", &input.starts_at)?,
+        ends_at: clock("ends_at", &input.ends_at)?,
+        break_minutes: input.break_minutes,
+        break_window: break_window(
+            input.break_window_start.as_deref(),
+            input.break_window_end.as_deref(),
+        )?,
+    };
+    crate::shifts::validate(&template)
+        .map_err(AttendanceError::Invalid)
+        .map_err(refusal)?;
+    Ok(template)
+}
+
+fn shift_update_template(input: &ShiftUpdateInput) -> bilibi_agent_api::Result<NewShiftTemplate> {
+    let template = NewShiftTemplate {
+        code: input.code.clone(),
+        name: input.name.clone(),
+        starts_at: clock("starts_at", &input.starts_at)?,
+        ends_at: clock("ends_at", &input.ends_at)?,
+        break_minutes: input.break_minutes,
+        break_window: break_window(
+            input.break_window_start.as_deref(),
+            input.break_window_end.as_deref(),
+        )?,
+    };
+    crate::shifts::validate(&template)
+        .map_err(AttendanceError::Invalid)
+        .map_err(refusal)?;
+    Ok(template)
+}
+
 /// A break window is both ends or neither, and must sit inside the shift.
 fn break_window(
     start: Option<&str>,
@@ -300,25 +337,27 @@ impl WriteHandler for SettingsWrite {
                 }
                 "shift" => {
                     let input: ShiftInput = parse(value)?;
+                    let template = shift_template(&input)?;
                     json!({
-                        "code": input.code,
-                        "name": input.name,
-                        "starts_at": clock("starts_at", &input.starts_at)?.to_string(),
-                        "ends_at": clock("ends_at", &input.ends_at)?.to_string(),
-                        "break_minutes": input.break_minutes,
-                        "break_window": break_window(input.break_window_start.as_deref(), input.break_window_end.as_deref())?.map(|(from, to)| format!("{from}–{to}")),
+                        "code": template.code,
+                        "name": template.name,
+                        "starts_at": template.starts_at.to_string(),
+                        "ends_at": template.ends_at.to_string(),
+                        "break_minutes": template.break_minutes,
+                        "break_window": template.break_window.map(|(from, to)| format!("{from}–{to}")),
                     })
                 }
                 "shift_update" => {
                     let input: ShiftUpdateInput = parse(value)?;
+                    let template = shift_update_template(&input)?;
                     json!({
                         "id": input.id,
-                        "code": input.code,
-                        "name": input.name,
-                        "starts_at": clock("starts_at", &input.starts_at)?.to_string(),
-                        "ends_at": clock("ends_at", &input.ends_at)?.to_string(),
-                        "break_minutes": input.break_minutes,
-                        "break_window": break_window(input.break_window_start.as_deref(), input.break_window_end.as_deref())?.map(|(from, to)| format!("{from}–{to}")),
+                        "code": template.code,
+                        "name": template.name,
+                        "starts_at": template.starts_at.to_string(),
+                        "ends_at": template.ends_at.to_string(),
+                        "break_minutes": template.break_minutes,
+                        "break_window": template.break_window.map(|(from, to)| format!("{from}–{to}")),
                     })
                 }
                 "location" => {
@@ -410,17 +449,7 @@ impl WriteHandler for SettingsWrite {
                             tx,
                             scope,
                             input.company_id,
-                            &NewShiftTemplate {
-                                code: input.code,
-                                name: input.name,
-                                starts_at: clock("starts_at", &input.starts_at)?,
-                                ends_at: clock("ends_at", &input.ends_at)?,
-                                break_minutes: input.break_minutes,
-                                break_window: break_window(
-                                    input.break_window_start.as_deref(),
-                                    input.break_window_end.as_deref(),
-                                )?,
-                            },
+                            &shift_template(&input)?,
                         )
                         .await
                         .map_err(refusal)?;
@@ -434,17 +463,7 @@ impl WriteHandler for SettingsWrite {
                             scope,
                             input.company_id,
                             input.id,
-                            &NewShiftTemplate {
-                                code: input.code,
-                                name: input.name,
-                                starts_at: clock("starts_at", &input.starts_at)?,
-                                ends_at: clock("ends_at", &input.ends_at)?,
-                                break_minutes: input.break_minutes,
-                                break_window: break_window(
-                                    input.break_window_start.as_deref(),
-                                    input.break_window_end.as_deref(),
-                                )?,
-                            },
+                            &shift_update_template(&input)?,
                         )
                         .await
                         .map_err(refusal)?;

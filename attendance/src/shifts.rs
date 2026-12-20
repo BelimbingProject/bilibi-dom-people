@@ -34,7 +34,8 @@ impl ShiftTemplate {
     /// The break's length: the window's length when one is set.
     pub fn break_length_minutes(&self) -> i32 {
         match (self.break_window_start_minute, self.break_window_end_minute) {
-            (Some(start), Some(end)) => end - start,
+            // The window may cross midnight, so measure around the clock.
+            (Some(start), Some(end)) => (end - start).rem_euclid(24 * 60),
             _ => self.break_minutes,
         }
     }
@@ -171,7 +172,7 @@ pub(crate) fn validate(new: &NewShiftTemplate) -> std::result::Result<Valid, Vec
                 "break_window",
                 "must be used instead of break minutes",
             ));
-        } else if offset(to) <= offset(from) || offset(to) > span {
+        } else if offset(to) <= offset(from) || offset(to) >= span || offset(from) >= span {
             errors.push(FieldError::new("break_window", "must fit inside the shift"));
         } else {
             break_window = Some((from, to));

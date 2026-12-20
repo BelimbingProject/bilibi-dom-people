@@ -497,6 +497,22 @@ impl State {
                     && fields.iter().any(|f| f.field == "break_minutes")
                 {
                     "Enter break minutes of 0 or more.".into()
+                } else if self.area == Area::Shifts
+                    && fields.iter().any(|f| f.field == "break_window")
+                {
+                    if fields
+                        .iter()
+                        .any(|f| f.message == "must be used instead of break minutes")
+                    {
+                        "Enter either break minutes or a break window, not both.".into()
+                    } else if fields
+                        .iter()
+                        .any(|f| f.message == "must have both a start and an end")
+                    {
+                        "Enter both the start and the end of the break window.".into()
+                    } else {
+                        "The break window must fit inside the shift.".into()
+                    }
                 } else {
                     self.invalid().into()
                 }
@@ -566,9 +582,19 @@ impl State {
         }
         let company = self.company.ok_or(Error::Invalid)?;
         match event {
+            "cancel_edit" if self.area == Area::Shifts => {
+                self.form.clear();
+                return Ok(false);
+            }
             "save_rules" | "create" => {
+                // An edit keeps the template id chosen by the Edit action; the
+                // submitted fields never carry it.
+                let editing = self.form.get("id").cloned();
                 self.form = params::form_values_checked(payload, "form", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;
+                if let Some(id) = editing {
+                    self.form.insert("id".into(), id);
+                }
                 let event_name = if event == "save_rules" {
                     "save_rules"
                 } else {
@@ -1202,18 +1228,31 @@ impl State {
             is_allowances: self.area == Area::Allowances,
             section: self.area.title(),
             table: html(&table)?,
-            submit: html(&Button {
-                button_type: "submit",
-                variant: if matches!(self.area, Area::Rules | Area::Allowances) { ButtonVariant::Primary } else { ButtonVariant::Secondary },
-                body: Html::text(match self.area {
-                    Area::Rules => "Save rules",
-                    Area::Shifts if self.form.contains_key("id") => "Save shift template",
-                    Area::Shifts => "Add shift template",
-                    Area::Locations => "Add clocking location",
-                    Area::Allowances => "Add rule",
-                }),
-                ..Default::default()
-            })?,
+            submit: Html::raw(format!(
+                "{}{}",
+                if self.area == Area::Shifts && self.form.contains_key("id") {
+                    html(&Button {
+                        event: "cancel_edit",
+                        variant: ButtonVariant::Secondary,
+                        body: Html::text("Cancel"),
+                        ..Default::default()
+                    })?
+                } else {
+                    Html::EMPTY
+                },
+                html(&Button {
+                    button_type: "submit",
+                    variant: if matches!(self.area, Area::Rules | Area::Allowances) { ButtonVariant::Primary } else { ButtonVariant::Secondary },
+                    body: Html::text(match self.area {
+                        Area::Rules => "Save rules",
+                        Area::Shifts if self.form.contains_key("id") => "Save shift template",
+                        Area::Shifts => "Add shift template",
+                        Area::Locations => "Add clocking location",
+                        Area::Allowances => "Add rule",
+                    }),
+                    ..Default::default()
+                })?
+            )),
             form_event: if self.area == Area::Rules { "save_rules" } else { "create" },
             form_id: match self.area {
                 Area::Rules => "attendance-rules-form",
@@ -1222,7 +1261,7 @@ impl State {
                 Area::Allowances => "allowance-rule-form",
             },
             hint: match self.area {
-                Area::Shifts => "An end at or before the start crosses midnight.",
+                Area::Shifts => "An end at or before the start crosses midnight. Leave the break window empty for fixed break minutes.",
                 Area::Locations => if self.rules.as_ref().is_some_and(|r| r.location_required) {
                     "This company requires clock events to carry coordinates inside an active location."
                 } else {

@@ -278,6 +278,7 @@ inventory::submit! {
         service: crate::settings_web::PAGES, contracts: &[
             ("save_rules", "people.attendance.rules.replace"),
             ("create", "people.attendance.shift.create"),
+            ("create", "people.attendance.shift.update"),
             ("create", "people.attendance.location.create"),
             ("create", "people.attendance.allowance.create"),
             ("confirm_change", "people.attendance.shift.status"),

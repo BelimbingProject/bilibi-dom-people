@@ -441,6 +441,64 @@ async fn run(url: &str) -> Result<()> {
         format!("expected the same template rewritten, got {update_commit}"),
     )?;
 
+    // An overnight shift may place its break window across midnight, but a
+    // window as long as the shift is refused.
+    let overnight = [op(
+        "people.attendance.shift.create",
+        json!({
+            "company_id": crate::COMPANY,
+            "code": "night",
+            "name": "Night shift",
+            "starts_at": "22:00",
+            "ends_at": "06:00",
+            "break_minutes": 0,
+            "break_window_start": "23:30",
+            "break_window_end": "01:30",
+        }),
+    )];
+    let overnight_plan = plans
+        .preview(&mut db, &authority, &overnight)
+        .await
+        .map_err(fail)?;
+    check(
+        overnight_plan["valid"] == true,
+        format!("expected an overnight break window to plan, got {overnight_plan}"),
+    )?;
+    let overnight_commit = plans
+        .commit(&mut db, &manager, &authority, &overnight)
+        .await
+        .map_err(fail)?;
+    check(
+        overnight_commit["results"][0]["result"]["result"]["break_window_start_minute"]
+            == 23 * 60 + 30
+            && overnight_commit["results"][0]["result"]["result"]["break_window_end_minute"] == 90,
+        format!("expected the overnight break window to be kept, got {overnight_commit}"),
+    )?;
+    let whole_shift = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.attendance.shift.create",
+                json!({
+                    "company_id": crate::COMPANY,
+                    "code": "night2",
+                    "name": "Night shift 2",
+                    "starts_at": "22:00",
+                    "ends_at": "06:00",
+                    "break_minutes": 0,
+                    "break_window_start": "22:00",
+                    "break_window_end": "06:00",
+                }),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        whole_shift["valid"] == false,
+        format!("expected a whole-shift break window to fail the plan, got {whole_shift}"),
+    )?;
+
     // 9. roster.plan_bulk plans a week of one employee in one reviewed step.
     let days = [
         "2026-01-05",

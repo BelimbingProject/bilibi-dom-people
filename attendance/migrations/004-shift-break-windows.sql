@@ -13,7 +13,7 @@ ALTER TABLE people_attendance_shift_definitions
       OR (
         break_window_start_minute BETWEEN 0 AND 1439
         AND break_window_end_minute BETWEEN 0 AND 1439
-        AND break_window_end_minute > break_window_start_minute
+        AND break_window_end_minute <> break_window_start_minute
         AND break_minutes = 0
       )
     )
