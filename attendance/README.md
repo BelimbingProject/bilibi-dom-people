@@ -73,7 +73,7 @@ All six live under the Authz domain `people` and are held by Tenant Owner and St
 
 ## AI Connect and device operations
 
-Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas.
+Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance and roster-plan writes report `created` metadata so a later step can chain to the new record.
 
 `people.attendance.clock.record` records one event through a reviewed Agent API plan. Its input schema requires `company_id`, a current working `employee_id`, a stable `event_key`, `event_type` (`in`, `out`, `break_in` or `break_out`), `source` and offset-bearing `occurred_at`; `latitude` and `longitude` are optional but must be supplied together. Keys and source identifiers are 1–160 and 1–32 bytes respectively. Coordinates are checked against the company's current location rule. Preview validates the current employee, company rules and location; commit repeats those checks after taking the company writable lock. The operation requires `people.attendance.clock.record` on the selected company. Its guide is registered under `people.attendance`.
 

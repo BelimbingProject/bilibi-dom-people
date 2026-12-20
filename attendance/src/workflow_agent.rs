@@ -4,8 +4,8 @@ use crate::{
     ADJUSTMENTS_APPROVE, MODULE, ROSTER_MANAGE, SELF_VIEW,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -181,6 +181,12 @@ impl WriteHandler for WorkflowWrite {
     fn requires_single_owner_plan(&self) -> bool {
         true
     }
+    fn creates(&self) -> Option<CreatedRecord> {
+        (self.action == "plan").then_some(CreatedRecord {
+            kind: "roster_entry",
+            id_pointer: "/entry/id",
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -190,32 +196,42 @@ impl WriteHandler for WorkflowWrite {
         Box::pin(async move {
             let company_id = company_id(value)?;
             allow(client, scope, company_id, self.capability).await?;
-            match self.action {
+            let mut planned = match self.action {
                 "plan" => {
                     let input: PlanInput = parse(value)?;
-                    date("on_date", &input.on_date)?;
-                    roster_value(&input)?;
+                    let on_date = date("on_date", &input.on_date)?;
+                    let roster = match roster_value(&input)? {
+                        RosterValue::Shift(id) => json!({"kind": "shift", "shift_template_id": id}),
+                        RosterValue::Rest => json!({"kind": "rest"}),
+                        RosterValue::None => json!({"kind": "none"}),
+                    };
+                    json!({"employee_id": input.employee_id, "on_date": on_date.to_string(), "roster": roster})
                 }
                 "publish" => {
                     let input: PublishInput = parse(value)?;
-                    span(date("from", &input.from)?, date("to", &input.to)?)?;
+                    let from = date("from", &input.from)?;
+                    let to = date("to", &input.to)?;
+                    span(from, to)?;
+                    json!({"from": from.to_string(), "to": to.to_string()})
                 }
                 "clock" => {
                     let input: ClockBody = parse(value)?;
-                    punch(&input.event_type)?;
-                    if let Some(latitude) = &input.latitude {
-                        decimal("latitude", latitude)?;
-                    }
-                    if let Some(longitude) = &input.longitude {
-                        decimal("longitude", longitude)?;
-                    }
+                    let event_type = punch(&input.event_type)?;
+                    json!({
+                        "event_type": event_type.as_str(),
+                        "event_key": input.event_key,
+                        "latitude": input.latitude.as_deref().map(|v| decimal("latitude", v).map(|d| d.to_string())).transpose()?,
+                        "longitude": input.longitude.as_deref().map(|v| decimal("longitude", v).map(|d| d.to_string())).transpose()?,
+                    })
                 }
                 "submit" => {
                     let input: SubmitBody = parse(value)?;
-                    punch(&input.event_type)?;
+                    let event_type = punch(&input.event_type)?;
+                    json!({"event_type": event_type.as_str(), "request_key": input.request_key, "local_at": input.local_at, "reason": input.reason})
                 }
                 "cancel" => {
-                    let _: CancelBody = parse(value)?;
+                    let input: CancelBody = parse(value)?;
+                    json!({"id": input.id})
                 }
                 "decide" => {
                     let input: DecideBody = parse(value)?;
@@ -229,10 +245,12 @@ impl WriteHandler for WorkflowWrite {
                     {
                         return Err(refusal(AttendanceError::NoteRequired));
                     }
+                    json!({"id": input.id, "decision": input.decision, "note": input.note})
                 }
                 _ => return Err(Error::Invalid.into()),
-            }
-            Ok(json!({"company_id": company_id}).into())
+            };
+            planned["company_id"] = json!(company_id);
+            Ok(planned.into())
         })
     }
     fn commit<'a>(

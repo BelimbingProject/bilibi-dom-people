@@ -1,0 +1,413 @@
+//! Agent API proof for issues #110 and #112 in the People Domain:
+//! - payroll operations can create, list and read a run (`run.create`,
+//!   `run.list`, `run.get`), and a plan refuses an unknown `run_id`;
+//! - payroll and attendance previews carry the fields the commit will save
+//!   instead of only `{company_id}`, and create commits report `created`
+//!   metadata so a later step can chain to the new record with `$ref`.
+//!
+//! Runs against a fresh disposable database with its own Platform fixture.
+use bilibi_agent_api::{
+    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry,
+};
+use bilibi_authz::grants::Grants;
+use bilibi_database::{Error, Result};
+use bilibi_module_registry::Services;
+use bilibi_people_payroll::{NewClassification, NewItem, NewPeriod, Payroll};
+use bilibi_people_reference_data::{NewEntry, ReferenceData};
+use bilibi_people_workforce::{NewEmployment, Workforce};
+use bilibi_tenancy::{ProofFuture, Scope};
+use bilibi_user::UserService;
+use jiff::civil::date;
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio_postgres::Transaction;
+
+struct SessionAuthority<'a> {
+    users: &'a UserService,
+    token: &'a str,
+}
+impl PlanAuthority for SessionAuthority<'_> {
+    fn verify<'a>(&'a self, tx: &'a Transaction<'_>) -> ProofFuture<'a, PlanIdentity> {
+        Box::pin(async move {
+            Ok(PlanIdentity {
+                scope: self.users.sessions.hold(tx, self.token).await?,
+                credential_binding: format!("people-agent:{}", self.token),
+            })
+        })
+    }
+}
+
+fn fail(message: impl std::fmt::Display) -> Error {
+    eprintln!("people agent proof failed: {message}");
+    Error::Invalid
+}
+
+fn check(condition: bool, message: impl std::fmt::Display) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(fail(message))
+    }
+}
+
+async fn login(
+    db: &mut bilibi_database::Db,
+    users: &UserService,
+    email: &str,
+) -> Result<(Scope, String)> {
+    let login = users
+        .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(fail)?;
+    let client = db.get().await?;
+    let scope = users.sessions.check(&**client, &login.token).await?;
+    Ok((scope, login.token))
+}
+
+fn op(key: &str, input: Value) -> PlannedOperation {
+    PlannedOperation {
+        key: key.into(),
+        input,
+    }
+}
+
+async fn run(url: &str) -> Result<()> {
+    bilibi_base::link();
+    bilibi_core::link();
+    bilibi_domains::link();
+    bilibi_extensions::link();
+    let pool = bilibi_database_pool::pool(url)?;
+    let mut db = pool.open();
+    let modules = bilibi_module_registry::discover()?;
+    bilibi_web::verify_composition(&mut db).await?;
+    bilibi_database::migrate(&mut db, &modules).await?;
+    bilibi_walkthrough_fixture::install(&mut db).await?;
+    bilibi_walkthrough_fixture::set_instance_role(&db, "development").await?;
+
+    let mut services = Services::default();
+    crate::provide_database(&mut services, &pool)?;
+    services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
+    services.install(&modules)?;
+    services
+        .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
+        .set_enforced(false);
+
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    grants.reconcile(&mut db).await?;
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let plans = services.get::<Plans>("base/agent_api.plans")?;
+
+    let (admin, _) = login(&mut db, &users, "admin@example.test").await?;
+    let role = {
+        let client = db.get().await?;
+        crate::tenant_owner_role(&**client, &admin).await?
+    };
+    grants
+        .assign_role(&mut db, &admin, crate::MANAGER, role, true)
+        .await?;
+    let (manager, manager_token) = login(&mut db, &users, "manager@example.test").await?;
+    let authority = SessionAuthority {
+        users: &users,
+        token: &manager_token,
+    };
+
+    // One working employment for the payroll contributions below.
+    let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
+    services
+        .get::<ReferenceData>(bilibi_people_reference_data::SERVICE)?
+        .create_entry(
+            &mut db,
+            &admin,
+            crate::COMPANY,
+            &NewEntry::new("employment_type", "agent_type", "Agent proof type"),
+        )
+        .await
+        .map_err(fail)?;
+    let employee = workforce
+        .create_employment(
+            &mut db,
+            &admin,
+            crate::COMPANY,
+            &NewEmployment::new(1, 1, "PA-001", "agent_type", "active"),
+        )
+        .await
+        .map_err(fail)?;
+
+    // Payroll setup: a country, one currency, one item and one pay window.
+    let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
+    payroll
+        .put_settings(&mut db, &manager, crate::COMPANY, "proof", &["XAA".into()])
+        .await
+        .map_err(fail)?;
+    let classification = payroll
+        .create_classification(
+            &mut db,
+            &manager,
+            crate::COMPANY,
+            &NewClassification {
+                code: "basic".into(),
+                name: "Basic pay".into(),
+                effective_from: date(2026, 1, 1),
+                effective_to: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let item = payroll
+        .create_item(
+            &mut db,
+            &manager,
+            crate::COMPANY,
+            &NewItem {
+                code: "basic".into(),
+                name: "Basic pay".into(),
+                classification_id: classification.id,
+                currency: "XAA".into(),
+                amount: Decimal::new(100, 0),
+                effective_from: date(2026, 1, 1),
+                effective_to: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let period = payroll
+        .create_period(
+            &mut db,
+            &manager,
+            crate::COMPANY,
+            &NewPeriod {
+                code: "2026-01".into(),
+                starts_on: date(2026, 1, 1),
+                ends_on: date(2026, 1, 31),
+                pay_on: date(2026, 2, 1),
+            },
+        )
+        .await
+        .map_err(fail)?;
+
+    // The payroll guide is registered.
+    let guide = registry
+        .guide(&**db.get().await?, &manager, "people.payroll")
+        .await
+        .map_err(fail)?;
+    check(
+        guide["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty()),
+        format!("expected a payroll guide, got {guide}"),
+    )?;
+
+    // 1. run.list on a company with no runs: a real empty list, not {company_id}.
+    let empty = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.run.list",
+            &json!({"company_id": crate::COMPANY}),
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        empty["result"].as_array().is_some_and(Vec::is_empty),
+        format!("expected no runs yet, got {empty}"),
+    )?;
+
+    // 2. run.create plan shows what will be frozen; an unknown period is refused.
+    let create = [op(
+        "people.payroll.run.create",
+        json!({"company_id": crate::COMPANY, "period_id": period.id, "currency": "XAA"}),
+    )];
+    let plan = plans
+        .preview(&mut db, &authority, &create)
+        .await
+        .map_err(fail)?;
+    let preview = &plan["results"][0]["preview"]["result"];
+    check(
+        plan["valid"] == true
+            && preview["country"] == "proof"
+            && preview["currency"] == "XAA"
+            && preview["period"]["code"] == "2026-01",
+        format!("expected a meaningful run.create preview, got {plan}"),
+    )?;
+    let unknown_period = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.payroll.run.create",
+                json!({"company_id": crate::COMPANY, "period_id": 999999, "currency": "XAA"}),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        unknown_period["valid"] == false,
+        format!("expected an unknown period to fail the plan, got {unknown_period}"),
+    )?;
+
+    // 3. The commit reports created metadata and the new run's id.
+    let committed = plans
+        .commit(&mut db, &manager, &authority, &create)
+        .await
+        .map_err(fail)?;
+    let run_id = committed["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or_else(|| fail(format!("expected a created run id, got {committed}")))?;
+    check(
+        committed["results"][0]["created"]["kind"] == "payroll_run",
+        format!("expected created payroll_run metadata, got {committed}"),
+    )?;
+
+    // A second run for the same period and currency is refused at plan time.
+    let duplicate = plans
+        .preview(&mut db, &authority, &create)
+        .await
+        .map_err(fail)?;
+    check(
+        duplicate["valid"] == false,
+        format!("expected a duplicate run to fail the plan, got {duplicate}"),
+    )?;
+
+    // 4. run.list and run.get now see the run.
+    let listed = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.run.list",
+            &json!({"company_id": crate::COMPANY}),
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        listed["result"].as_array().is_some_and(|rows| {
+            rows.len() == 1
+                && rows[0]["run_id"] == run_id
+                && rows[0]["period_code"] == "2026-01"
+                && rows[0]["locked"] == false
+        }),
+        format!("expected the new run in run.list, got {listed}"),
+    )?;
+    let read = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.run.get",
+            &json!({"company_id": crate::COMPANY, "run_id": run_id}),
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        read["result"]["id"] == run_id && read["result"]["snapshot"]["period"]["code"] == "2026-01",
+        format!("expected the run with its snapshot from run.get, got {read}"),
+    )?;
+
+    // 5. calculate with an unknown run_id is refused at plan time ...
+    let unknown = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.payroll.run.calculate",
+                json!({"company_id": crate::COMPANY, "run_id": 999999}),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        unknown["valid"] == false,
+        format!("expected an unknown run_id to fail the plan, got {unknown}"),
+    )?;
+    // ... and a real run shows its lock state, which calculate needs.
+    let locked = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.payroll.run.calculate",
+                json!({"company_id": crate::COMPANY, "run_id": run_id}),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        locked["valid"] == true
+            && locked["results"][0]["preview"]["result"]["run"]["locked"] == false
+            && locked["results"][0]["preview"]["result"]["run"]["currency"] == "XAA",
+        format!("expected the run's lock state in the preview, got {locked}"),
+    )?;
+
+    // 6. Payroll create previews carry the saved row and created metadata.
+    let intake = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.payroll.run.intake",
+                json!({
+                    "company_id": crate::COMPANY,
+                    "run_id": run_id,
+                    "employee_id": employee.id,
+                    "item_id": item.id,
+                    "source_key": "agent-basic",
+                    "evidence": "agent proof",
+                    "on_date": "2026-01-15",
+                    "units": "1.5",
+                    "direction": "earning",
+                }),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        intake["valid"] == true
+            && intake["results"][0]["preview"]["result"]["contribution"]["units"] == "1.5"
+            && intake["results"][0]["preview"]["result"]["run"]["run_id"] == run_id,
+        format!("expected the planned contribution in the preview, got {intake}"),
+    )?;
+
+    // 7. Attendance shift.create: a real preview and created metadata.
+    let shift = [op(
+        "people.attendance.shift.create",
+        json!({"company_id": crate::COMPANY, "code": "day", "name": "Day shift", "starts_at": "09:00", "ends_at": "17:00", "break_minutes": 60}),
+    )];
+    let shift_plan = plans
+        .preview(&mut db, &authority, &shift)
+        .await
+        .map_err(fail)?;
+    let preview = &shift_plan["results"][0]["preview"]["result"];
+    check(
+        shift_plan["valid"] == true
+            && preview["code"] == "day"
+            && preview["name"] == "Day shift"
+            && preview["break_minutes"] == 60
+            && preview["starts_at"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("09:00")),
+        format!("expected a meaningful shift.create preview, got {shift_plan}"),
+    )?;
+    let shift_commit = plans
+        .commit(&mut db, &manager, &authority, &shift)
+        .await
+        .map_err(fail)?;
+    check(
+        shift_commit["results"][0]["created"]["kind"] == "shift_template"
+            && shift_commit["results"][0]["result"]["result"]["id"]
+                .as_i64()
+                .is_some_and(|id| id > 0),
+        format!("expected created shift_template metadata, got {shift_commit}"),
+    )?;
+
+    println!(
+        "People agent proof ready: {}",
+        json!({"company": crate::COMPANY, "run": run_id, "employee": employee.id, "period": period.id})
+    );
+    Ok(())
+}
+
+walkthrough_command!(
+    "people-agent",
+    |url, _argument| async move { run(url).await }
+);

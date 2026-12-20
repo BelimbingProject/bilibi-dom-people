@@ -4,8 +4,8 @@ use crate::{
     NewShiftTemplate, RuleChanges, ALLOWANCES_MANAGE, MODULE, RULES_MANAGE,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -225,6 +225,17 @@ impl WriteHandler for SettingsWrite {
     fn requires_single_owner_plan(&self) -> bool {
         true
     }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: match self.action {
+                "shift" => "shift_template",
+                "location" => "clocking_location",
+                "allowance" => "allowance_rule",
+                _ => return None,
+            },
+            id_pointer: "/id",
+        })
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -238,41 +249,66 @@ impl WriteHandler for SettingsWrite {
                 .filter(|id| *id > 0)
                 .ok_or(Error::Invalid)?;
             allow(client, scope, company_id, self.capability).await?;
-            match self.action {
+            // Echo the fields the commit will save, in their saved form.
+            let mut planned = match self.action {
                 "rules" => {
-                    let _: RulesInput = parse(value)?;
+                    let input: RulesInput = parse(value)?;
+                    json!({
+                        "timezone": input.timezone,
+                        "self_clock_enabled": input.self_clock_enabled,
+                        "max_shift_hours": input.max_shift_hours,
+                        "location_required": input.location_required,
+                        "adjustment_window_days": input.adjustment_window_days,
+                    })
                 }
                 "shift" => {
                     let input: ShiftInput = parse(value)?;
-                    clock("starts_at", &input.starts_at)?;
-                    clock("ends_at", &input.ends_at)?;
+                    json!({
+                        "code": input.code,
+                        "name": input.name,
+                        "starts_at": clock("starts_at", &input.starts_at)?.to_string(),
+                        "ends_at": clock("ends_at", &input.ends_at)?.to_string(),
+                        "break_minutes": input.break_minutes,
+                    })
                 }
                 "location" => {
                     let input: LocationInput = parse(value)?;
-                    money("latitude", &input.latitude)?;
-                    money("longitude", &input.longitude)?;
+                    json!({
+                        "code": input.code,
+                        "name": input.name,
+                        "latitude": money("latitude", &input.latitude)?.to_string(),
+                        "longitude": money("longitude", &input.longitude)?.to_string(),
+                        "radius_meters": input.radius_meters,
+                    })
                 }
                 "allowance" => {
                     let input: AllowanceInput = parse(value)?;
-                    money("value", &input.value)?;
-                    date("effective_from", &input.effective_from)?;
-                    if let Some(end) = &input.effective_until {
-                        date("effective_until", end)?;
-                    }
+                    json!({
+                        "code": input.code,
+                        "name": input.name,
+                        "unit": input.unit,
+                        "value": money("value", &input.value)?.to_string(),
+                        "currency": input.currency,
+                        "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                        "effective_until": input.effective_until.as_deref().map(|end| date("effective_until", end).map(|d| d.to_string())).transpose()?,
+                    })
                 }
                 "shift_status" | "location_status" => {
-                    let _: StatusInput = parse(value)?;
+                    let input: StatusInput = parse(value)?;
+                    json!({"id": input.id, "status": input.status})
                 }
                 "allowance_end" => {
                     let input: EndInput = parse(value)?;
-                    date("effective_until", &input.effective_until)?;
+                    json!({"id": input.id, "effective_until": date("effective_until", &input.effective_until)?.to_string()})
                 }
                 "allowance_retire" => {
-                    let _: RetireInput = parse(value)?;
+                    let input: RetireInput = parse(value)?;
+                    json!({"id": input.id})
                 }
                 _ => return Err(Error::Invalid.into()),
-            }
-            Ok(json!({"company_id": company_id}).into())
+            };
+            planned["company_id"] = json!(company_id);
+            Ok(planned.into())
         })
     }
     fn commit<'a>(

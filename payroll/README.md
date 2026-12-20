@@ -116,6 +116,10 @@ Use `purge` with `people.payroll.manage` to process Base Artifacts' bounded batc
 
 Document provenance and audit evidence remain after the bytes expire or are purged. A listed download can therefore be unavailable; callers should handle that outcome.
 
+## Agent operations
+
+AI Connect runs the same reviewed writes as the pages: `people.payroll.run.list` and `people.payroll.run.get` discover and read runs, `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses every field the commit reads and shows the row it would save; run operations also check that the run (or the period being frozen) exists in the company and show its period, currency and lock state, so an unknown `run_id` is refused at plan time instead of at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+
 ## Verification and next slices
 
 `fixtures/walkthrough` holds the disposable-database Payroll proof. Run its default binary first, then `cargo run -p bilibi-people-walkthrough --bin payroll`. Then run `cargo run -p bilibi-people-walkthrough --bin payroll_calculation`. The proofs create records through public facades and check exact values, canonical digest, concurrent retries, reviewer exclusions, event publication, grant revocation and PostgreSQL guards. Use only a disposable database.
