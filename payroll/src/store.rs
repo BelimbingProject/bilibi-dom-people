@@ -18,6 +18,7 @@ pub(crate) enum Kind {
     Decision,
     Entry,
     Document,
+    EmployeeRate,
 }
 impl Kind {
     pub(crate) fn table(self) -> &'static str {
@@ -33,6 +34,7 @@ impl Kind {
             Self::Decision => "people_payroll_decisions",
             Self::Entry => "people_payroll_calculation_entries",
             Self::Document => "people_payroll_documents",
+            Self::EmployeeRate => "people_payroll_employee_rates",
         }
     }
     fn fields(self) -> &'static [&'static str] {
@@ -82,6 +84,13 @@ impl Kind {
                 "amount",
             ],
             Self::Document => &["run_id", "employee_id", "artifact_id", "kind"],
+            Self::EmployeeRate => &[
+                "employee_id",
+                "item_id",
+                "rate",
+                "effective_from",
+                "effective_to",
+            ],
         }
     }
     fn projection(self) -> String {
@@ -92,7 +101,7 @@ impl Kind {
             Self::Calculation | Self::Decision | Self::Document => base.to_owned(),
             Self::Period => format!("{base} || jsonb_build_object('starts_on',to_char(t.starts_on,'YYYY-MM-DD'),'ends_on',to_char(t.ends_on,'YYYY-MM-DD'),'pay_on',to_char(t.pay_on,'YYYY-MM-DD'))"),
             Self::Run => format!("{base} || jsonb_build_object('locked_at',to_char(t.locked_at,'YYYY-MM-DD\"T\"HH24:MI:SS'))"),
-            _ => format!("{base} || jsonb_build_object('effective_from',to_char(t.effective_from,'YYYY-MM-DD'),'effective_to',to_char(t.effective_to,'YYYY-MM-DD')){}", if matches!(self, Self::Item) { " || jsonb_build_object('amount',t.amount::text)" } else { "" }),
+            _ => format!("{base} || jsonb_build_object('effective_from',to_char(t.effective_from,'YYYY-MM-DD'),'effective_to',to_char(t.effective_to,'YYYY-MM-DD')){}", match self { Self::Item => " || jsonb_build_object('amount',t.amount::text)", Self::EmployeeRate => " || jsonb_build_object('rate',t.rate::text)", _ => "" }),
         }
     }
 }
@@ -155,7 +164,7 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                 | "on_date" => "::text::date",
                 "classification_id" | "item_id" | "period_id" | "run_id" | "employee_id"
                 | "contribution_id" => "::bigint",
-                "amount" | "units" => "::numeric",
+                "amount" | "units" | "rate" => "::numeric",
                 "artifact_id" => "::uuid",
                 _ => "",
             };

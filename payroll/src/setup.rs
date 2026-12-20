@@ -20,6 +20,7 @@ impl Payroll {
             items: store::list(&**c, scope, company, Kind::Item).await?,
             periods: store::list(&**c, scope, company, Kind::Period).await?,
             mappings: store::list(&**c, scope, company, Kind::Mapping).await?,
+            rates: store::list(&**c, scope, company, Kind::EmployeeRate).await?,
             runs: store::list(&**c, scope, company, Kind::Run).await?,
         })
     }
@@ -517,6 +518,106 @@ impl Payroll {
             return Err(PayrollError::OverlappingVersion);
         }
         store::insert(tx,scope,company,Kind::AttendanceMapping,json!({"attendance_rule_code":code,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await
+    }
+    /// Adds one employee's rate for a pay item (`people.payroll.manage`). The
+    /// range must not overlap that employee's and item's other versions.
+    pub async fn create_employee_rate(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        new: &NewEmployeeRate,
+    ) -> Result<EmployeeRate> {
+        let c = db.get_mut().await.map_err(Error::from)?;
+        let mut tx = self
+            .mutations
+            .begin(
+                c,
+                scope.mutation_context("people.payroll.create_employee_rate"),
+            )
+            .await?;
+        let row = self
+            .create_employee_rate_in(&mut tx, scope, company, new)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+    pub(crate) async fn create_employee_rate_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        new: &NewEmployeeRate,
+    ) -> Result<EmployeeRate> {
+        self.guard(tx, scope, company, MANAGE).await?;
+        let from = new.effective_from.to_string();
+        let to = new.effective_to.map(|d| d.to_string());
+        if new.rate < rust_decimal::Decimal::ZERO
+            || new.rate >= rust_decimal::Decimal::from(100_000_000_000_000i64)
+            || new.rate.round_dp(6) != new.rate
+            || new.effective_to.is_some_and(|d| d < new.effective_from)
+        {
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "rate",
+                "must be a nonnegative amount with at most six decimal places and a valid range",
+            )]));
+        }
+        let item: Option<Item> =
+            store::get(tx.sql(), scope, company, Kind::Item, new.item_id).await?;
+        if item.is_none() {
+            return Err(PayrollError::InvalidItem);
+        }
+        self.workforce
+            .lock_working_employee(tx, scope, company, new.employee_id)
+            .await?;
+        let existing: Vec<EmployeeRate> =
+            store::list(tx.sql(), scope, company, Kind::EmployeeRate).await?;
+        if existing.iter().any(|r| {
+            r.employee_id == new.employee_id
+                && r.item_id == new.item_id
+                && input::overlaps(
+                    &from,
+                    to.as_deref(),
+                    &r.effective_from,
+                    r.effective_to.as_deref(),
+                )
+        }) {
+            return Err(PayrollError::OverlappingVersion);
+        }
+        store::insert(
+            tx,
+            scope,
+            company,
+            Kind::EmployeeRate,
+            json!({
+                "employee_id": new.employee_id,
+                "item_id": new.item_id,
+                "rate": new.rate.to_string(),
+                "effective_from": from,
+                "effective_to": to,
+            }),
+        )
+        .await
+    }
+    /// Every employee rate version in the company, oldest first
+    /// (`people.payroll.view`).
+    pub async fn employee_rates(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<EmployeeRate>> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.authorize(&**c, scope, company, VIEW).await?;
+        self.employee_rates_on(&**c, scope, company).await
+    }
+    pub(crate) async fn employee_rates_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<EmployeeRate>> {
+        store::list(c, scope, company, Kind::EmployeeRate).await
     }
     pub async fn lock_run(
         &self,

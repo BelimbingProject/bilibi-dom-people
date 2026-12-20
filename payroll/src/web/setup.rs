@@ -16,6 +16,7 @@ struct View<'a> {
     items: Html,
     periods: Html,
     mappings: Html,
+    rates: Html,
     runs: Html,
     confirm: Html,
     mappings_focus: bool,
@@ -91,6 +92,25 @@ impl State {
                     value["amount"] = serde_json::json!(d.get("amount"));
                     ("people.payroll.item.create", value)
                 }
+                "create_employee_rate" => {
+                    let employee_id = d.id("employee_id").ok_or(PayrollError::EmployeeNotFound)?;
+                    let item_id = d.id("item_id").ok_or(PayrollError::InvalidItem)?;
+                    let rate: rust_decimal::Decimal = d
+                        .get("rate")
+                        .parse()
+                        .map_err(|_| PayrollError::InvalidItem)?;
+                    let mut value = serde_json::json!({
+                        "company_id": company,
+                        "employee_id": employee_id,
+                        "item_id": item_id,
+                        "rate": rate.to_string(),
+                        "effective_from": d.date("effective_from")?.to_string(),
+                    });
+                    if let Some(to) = d.until()? {
+                        value["effective_to"] = serde_json::json!(to.to_string());
+                    }
+                    ("people.payroll.employee_rate.create", value)
+                }
                 "create_period" => {
                     let starts_on = d.date("starts_on")?;
                     let ends_on = d.date("ends_on")?;
@@ -153,6 +173,7 @@ impl State {
             items: Html::EMPTY,
             periods: Html::EMPTY,
             mappings: Html::EMPTY,
+            rates: Html::EMPTY,
             runs: Html::EMPTY,
             confirm: self.confirm()?,
             mappings_focus: self.operation == "mappings",
@@ -163,6 +184,7 @@ impl State {
             view.items = self.items(data)?;
             view.periods = self.periods(data)?;
             view.mappings = self.mappings(data)?;
+            view.rates = self.rates(data)?;
             view.runs = self.runs(data)?;
         }
         view.render().map_err(|_| Error::Internal)
@@ -370,6 +392,57 @@ impl State {
                     ],
                 "Add period",
             )?);
+        }
+        card("", body)
+    }
+    fn rates(&self, data: &Setup) -> Result<Html> {
+        let mut body = heading(
+            "payroll-rates",
+            "Employee pay rates",
+            "One rate per employee and pay item. A run uses the rate in force on its pay date.",
+        )?;
+        body.push(
+            &self.tables["rates"].render(
+                "Employee pay rates",
+                data.rates
+                    .iter()
+                    .map(|r| {
+                        row("rate", r.id)
+                            .slot("employee", Html::text(&r.employee_id.to_string()))
+                            .slot("item", Html::text(&item_name(&data.items, r.item_id)))
+                            .slot("rate", Html::text(&r.rate))
+                            .slot(
+                                "effective",
+                                Html::text(&effective(
+                                    &r.effective_from,
+                                    r.effective_to.as_deref(),
+                                )),
+                            )
+                    })
+                    .collect(),
+                "No employee pay rates yet.",
+                "rates-empty",
+            )?,
+        );
+        if self.can_manage {
+            let e = "create_employee_rate";
+            let mut fields = vec![
+                self.field(e, "record", "employee_id", "Employment id")
+                    .required(),
+                self.select(
+                    e,
+                    "record",
+                    "item_id",
+                    "Pay item",
+                    data.items
+                        .iter()
+                        .map(|r| (r.id.to_string(), format!("{} · {}", r.name, r.currency)))
+                        .collect(),
+                ),
+                self.field(e, "record", "rate", "Exact rate").required(),
+            ];
+            fields.extend(self.dates(e, "record"));
+            body.push(&self.form("employee-rate-form", e, fields, "Add employee rate")?);
         }
         card("", body)
     }

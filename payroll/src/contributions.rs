@@ -34,7 +34,7 @@ macro_rules! provenance {
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
-    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql"))],
+    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
             mutations: s.get::<MutationBoundary>("base/database.mutations")?,
@@ -98,6 +98,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("save_settings", "people.payroll.settings.replace"),
         ("create_classification", "people.payroll.classification.create"),
         ("create_item", "people.payroll.item.create"),
+        ("create_employee_rate", "people.payroll.employee_rate.create"),
         ("create_period", "people.payroll.period.create"),
         ("create_mapping", "people.payroll.mapping.create"),
         ("create", "people.payroll.attendance_mapping.create"),

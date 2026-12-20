@@ -262,6 +262,15 @@ impl State {
                 ],
             ),
             (
+                "rates",
+                vec![
+                    ("employee", "Employee"),
+                    ("item", "Pay item"),
+                    ("rate", "Rate"),
+                    ("effective", "Effective"),
+                ],
+            ),
+            (
                 "mappings",
                 vec![
                     ("source", "Source"),

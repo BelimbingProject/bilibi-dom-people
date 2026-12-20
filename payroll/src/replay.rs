@@ -1,5 +1,5 @@
 //! Bilimbi Payroll.Replay: pure exact arithmetic over frozen data, no live reads.
-use crate::{Contribution, Item, PayrollError, Result, Run};
+use crate::{Contribution, EmployeeRate, Item, PayrollError, Result, Run};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,12 @@ pub(crate) fn amount(text: &str) -> Result<Decimal> {
 }
 pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
+    // Runs frozen before employee rates existed carry no key; they keep the item rate.
+    let rates: Vec<EmployeeRate> = match run.snapshot.get("employee_rates") {
+        Some(value) if !value.is_null() => crate::store::decode(value.clone())?,
+        _ => Vec::new(),
+    };
+    let pay_on = run.snapshot["period"]["pay_on"].as_str().unwrap_or("");
     let mut lines = Vec::new();
     let mut totals: BTreeMap<i64, [Decimal; 3]> = BTreeMap::new();
     for input in inputs {
@@ -49,10 +55,21 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
             .ok_or(PayrollError::IntakeUnavailable)?;
         let units =
             Decimal::from_str_exact(&input.units).map_err(|_| PayrollError::DecimalRange)?;
-        let product = multiply(&item.amount, units)?;
+        // The employee's own rate in force on the pay date wins over the item's.
+        let rate = rates
+            .iter()
+            .find(|r| {
+                r.employee_id == input.employee_id
+                    && r.item_id == input.item_id
+                    && r.effective_from.as_str() <= pay_on
+                    && r.effective_to.as_deref().is_none_or(|to| pay_on <= to)
+            })
+            .map(|r| r.rate.as_str())
+            .unwrap_or(&item.amount);
+        let product = multiply(rate, units)?;
         let mut line = serde_json::to_value(input).map_err(|_| bilibi_database::Error::Internal)?;
         line["item_code"] = json!(item.code);
-        line["rate"] = json!(item.amount);
+        line["rate"] = json!(rate);
         line["amount"] = json!(product.to_string());
         lines.push(line);
         let index = match input.direction.as_str() {
