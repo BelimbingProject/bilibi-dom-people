@@ -166,6 +166,43 @@ struct ShiftInput {
     starts_at: String,
     ends_at: String,
     break_minutes: i32,
+    #[serde(default)]
+    break_window_start: Option<String>,
+    #[serde(default)]
+    break_window_end: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShiftUpdateInput {
+    company_id: i64,
+    id: i64,
+    code: String,
+    name: String,
+    starts_at: String,
+    ends_at: String,
+    break_minutes: i32,
+    #[serde(default)]
+    break_window_start: Option<String>,
+    #[serde(default)]
+    break_window_end: Option<String>,
+}
+
+/// A break window is both ends or neither, and must sit inside the shift.
+fn break_window(
+    start: Option<&str>,
+    end: Option<&str>,
+) -> bilibi_agent_api::Result<Option<(Time, Time)>> {
+    match (start, end) {
+        (None, None) => Ok(None),
+        (Some(start), Some(end)) => Ok(Some((
+            clock("break_window_start", start)?,
+            clock("break_window_end", end)?,
+        ))),
+        _ => Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+            "break_window",
+            "must have both a start and an end",
+        )]))),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +306,19 @@ impl WriteHandler for SettingsWrite {
                         "starts_at": clock("starts_at", &input.starts_at)?.to_string(),
                         "ends_at": clock("ends_at", &input.ends_at)?.to_string(),
                         "break_minutes": input.break_minutes,
+                        "break_window": break_window(input.break_window_start.as_deref(), input.break_window_end.as_deref())?.map(|(from, to)| format!("{from}–{to}")),
+                    })
+                }
+                "shift_update" => {
+                    let input: ShiftUpdateInput = parse(value)?;
+                    json!({
+                        "id": input.id,
+                        "code": input.code,
+                        "name": input.name,
+                        "starts_at": clock("starts_at", &input.starts_at)?.to_string(),
+                        "ends_at": clock("ends_at", &input.ends_at)?.to_string(),
+                        "break_minutes": input.break_minutes,
+                        "break_window": break_window(input.break_window_start.as_deref(), input.break_window_end.as_deref())?.map(|(from, to)| format!("{from}–{to}")),
                     })
                 }
                 "location" => {
@@ -366,6 +416,34 @@ impl WriteHandler for SettingsWrite {
                                 starts_at: clock("starts_at", &input.starts_at)?,
                                 ends_at: clock("ends_at", &input.ends_at)?,
                                 break_minutes: input.break_minutes,
+                                break_window: break_window(
+                                    input.break_window_start.as_deref(),
+                                    input.break_window_end.as_deref(),
+                                )?,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!(template).into())
+                }
+                "shift_update" => {
+                    let input: ShiftUpdateInput = parse(value)?;
+                    let template = facade
+                        .update_shift_template_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.id,
+                            &NewShiftTemplate {
+                                code: input.code,
+                                name: input.name,
+                                starts_at: clock("starts_at", &input.starts_at)?,
+                                ends_at: clock("ends_at", &input.ends_at)?,
+                                break_minutes: input.break_minutes,
+                                break_window: break_window(
+                                    input.break_window_start.as_deref(),
+                                    input.break_window_end.as_deref(),
+                                )?,
                             },
                         )
                         .await
@@ -532,7 +610,33 @@ fn shift_schema() -> Value {
             "name":{"type":"string","maxLength":120},
             "starts_at":{"type":"string","maxLength":8},
             "ends_at":{"type":"string","maxLength":8},
-            "break_minutes":{"type":"integer","minimum":0}
+            "break_minutes":{"type":"integer","minimum":0},
+            "break_window_start":{"type":"string","maxLength":8,"description":"Optional start of a flexible break window; give both ends and break_minutes 0."},
+            "break_window_end":{"type":"string","maxLength":8,"description":"Optional end of a flexible break window."}
+        }),
+    )
+}
+fn shift_update_schema() -> Value {
+    object(
+        &[
+            "company_id",
+            "id",
+            "code",
+            "name",
+            "starts_at",
+            "ends_at",
+            "break_minutes",
+        ],
+        json!({
+            "company_id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"The shift template to rewrite; rostered days keep it."},
+            "code":{"type":"string","maxLength":40},
+            "name":{"type":"string","maxLength":120},
+            "starts_at":{"type":"string","maxLength":8},
+            "ends_at":{"type":"string","maxLength":8},
+            "break_minutes":{"type":"integer","minimum":0},
+            "break_window_start":{"type":"string","maxLength":8},
+            "break_window_end":{"type":"string","maxLength":8}
         }),
     )
 }
@@ -614,6 +718,7 @@ inventory::submit! {
         operations: &[
             settings_op!("people.attendance.rules.replace", "Replace attendance rules", "rules", RULES_MANAGE, rules_schema),
             settings_op!("people.attendance.shift.create", "Add a shift template", "shift", RULES_MANAGE, shift_schema),
+            settings_op!("people.attendance.shift.update", "Edit a shift template", "shift_update", RULES_MANAGE, shift_update_schema),
             settings_op!("people.attendance.shift.status", "Set a shift template status", "shift_status", RULES_MANAGE, status_schema),
             settings_op!("people.attendance.location.create", "Add a clocking location", "location", RULES_MANAGE, location_schema),
             settings_op!("people.attendance.location.status", "Set a clocking location status", "location_status", RULES_MANAGE, status_schema),

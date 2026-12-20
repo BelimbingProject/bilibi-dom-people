@@ -176,6 +176,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 starts_at: jiff::civil::time(8, 0, 0, 0),
                 ends_at: jiff::civil::time(17, 0, 0, 0),
                 break_minutes: 60,
+                break_window: None,
             },
         )
         .await

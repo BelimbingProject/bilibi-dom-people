@@ -187,6 +187,7 @@ pub async fn run(url: &str) -> Result<()> {
                     starts_at: "08:00".parse().map_err(|_| Error::Invalid)?,
                     ends_at: "17:00".parse().map_err(|_| Error::Invalid)?,
                     break_minutes: 60,
+                    break_window: None,
                 },
             )
             .await,

@@ -109,6 +109,65 @@ struct PublishInput {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BulkEntryInput {
+    employee_id: i64,
+    on_date: String,
+    kind: String,
+    #[serde(default)]
+    shift_template_id: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BulkPlanInput {
+    company_id: i64,
+    entries: Vec<BulkEntryInput>,
+}
+/// At most this many employee days in one bulk plan.
+const MAX_BULK_ROSTER: usize = 100;
+
+fn bulk_entries(input: &BulkPlanInput) -> bilibi_agent_api::Result<Vec<(i64, Date, RosterValue)>> {
+    if input.entries.is_empty() || input.entries.len() > MAX_BULK_ROSTER {
+        return Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+            "entries",
+            "must hold 1 to 100 employee days",
+        )])));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut entries = Vec::with_capacity(input.entries.len());
+    for entry in &input.entries {
+        if entry.employee_id <= 0 {
+            return Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+                "employee_id",
+                "must be a positive employment id",
+            )])));
+        }
+        let on_date = date("on_date", &entry.on_date)?;
+        if !seen.insert((entry.employee_id, on_date)) {
+            return Err(refusal(AttendanceError::Invalid(vec![FieldError::new(
+                "entries",
+                "must not repeat an employee day",
+            )])));
+        }
+        entries.push((
+            entry.employee_id,
+            on_date,
+            roster_value(&entry.kind, entry.shift_template_id)?,
+        ));
+    }
+    Ok(entries)
+}
+
+/// The planned roster value as the commit will store it.
+fn roster_json(value: RosterValue) -> Value {
+    match value {
+        RosterValue::Shift(id) => json!({"kind": "shift", "shift_template_id": id}),
+        RosterValue::Rest => json!({"kind": "rest"}),
+        RosterValue::None => json!({"kind": "none"}),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClockBody {
     company_id: i64,
     event_type: String,
@@ -143,8 +202,11 @@ struct DecideBody {
     note: Option<String>,
 }
 
-fn roster_value(input: &PlanInput) -> bilibi_agent_api::Result<RosterValue> {
-    let field = match (input.kind.as_str(), input.shift_template_id) {
+fn roster_value(
+    kind: &str,
+    shift_template_id: Option<i64>,
+) -> bilibi_agent_api::Result<RosterValue> {
+    let field = match (kind, shift_template_id) {
         ("none", None) => return Ok(RosterValue::None),
         ("rest", None) => return Ok(RosterValue::Rest),
         ("shift", Some(id)) if id > 0 => return Ok(RosterValue::Shift(id)),
@@ -200,12 +262,23 @@ impl WriteHandler for WorkflowWrite {
                 "plan" => {
                     let input: PlanInput = parse(value)?;
                     let on_date = date("on_date", &input.on_date)?;
-                    let roster = match roster_value(&input)? {
-                        RosterValue::Shift(id) => json!({"kind": "shift", "shift_template_id": id}),
-                        RosterValue::Rest => json!({"kind": "rest"}),
-                        RosterValue::None => json!({"kind": "none"}),
-                    };
+                    let roster = roster_json(roster_value(&input.kind, input.shift_template_id)?);
                     json!({"employee_id": input.employee_id, "on_date": on_date.to_string(), "roster": roster})
+                }
+                "plan_bulk" => {
+                    let input: BulkPlanInput = parse(value)?;
+                    let entries = bulk_entries(&input)?;
+                    json!({
+                        "count": entries.len(),
+                        "entries": entries
+                            .iter()
+                            .map(|(employee, on_date, value)| json!({
+                                "employee_id": employee,
+                                "on_date": on_date.to_string(),
+                                "roster": roster_json(*value),
+                            }))
+                            .collect::<Vec<_>>(),
+                    })
                 }
                 "publish" => {
                     let input: PublishInput = parse(value)?;
@@ -271,7 +344,7 @@ impl WriteHandler for WorkflowWrite {
                             input.company_id,
                             input.employee_id,
                             date("on_date", &input.on_date)?,
-                            roster_value(&input)?,
+                            roster_value(&input.kind, input.shift_template_id)?,
                         )
                         .await
                         .map_err(refusal)?;
@@ -280,6 +353,28 @@ impl WriteHandler for WorkflowWrite {
                         crate::rosters::Applied::Unchanged(entry) => (entry, false),
                     };
                     Ok(json!({"entry": entry, "changed": changed}).into())
+                }
+                "plan_bulk" => {
+                    let input: BulkPlanInput = parse(value)?;
+                    let entries = bulk_entries(&input)?;
+                    let applied = facade
+                        .plan_roster_entries_in(tx, scope, input.company_id, &entries)
+                        .await
+                        .map_err(refusal)?;
+                    let mut planned = Vec::with_capacity(applied.len());
+                    for ((employee, on_date, _), applied) in entries.iter().zip(applied) {
+                        let (entry, changed) = match applied {
+                            crate::rosters::Applied::Wrote(entry) => (entry, true),
+                            crate::rosters::Applied::Unchanged(entry) => (entry, false),
+                        };
+                        planned.push(json!({
+                            "employee_id": employee,
+                            "on_date": on_date.to_string(),
+                            "entry": entry,
+                            "changed": changed,
+                        }));
+                    }
+                    Ok(json!({"entries": planned}).into())
                 }
                 "publish" => {
                     let input: PublishInput = parse(value)?;
@@ -411,6 +506,28 @@ fn plan_schema() -> Value {
         }),
     )
 }
+fn bulk_plan_schema() -> Value {
+    object(
+        &["company_id", "entries"],
+        json!({
+            "company_id": {"type": "integer", "minimum": 1},
+            "entries": {
+                "type": "array",
+                "description": "Employee days to plan in one transaction (1 to 100); each employee day appears once.",
+                "items": {
+                    "type": "object",
+                    "required": ["employee_id", "on_date", "kind"],
+                    "properties": {
+                        "employee_id": {"type": "integer", "minimum": 1},
+                        "on_date": {"type": "string", "format": "date"},
+                        "kind": {"type": "string", "enum": ["none", "rest", "shift"]},
+                        "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift. Omit for rest or none."}
+                    }
+                }
+            }
+        }),
+    )
+}
 fn publish_schema() -> Value {
     object(
         &["company_id", "from", "to"],
@@ -477,6 +594,7 @@ inventory::submit! {
         operations: &[
             workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
             workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
+            workflow_op!("people.attendance.roster.plan_bulk", "Plan many roster entries", "plan_bulk", ROSTER_MANAGE, bulk_plan_schema, Channels::Every),
             workflow_op!("people.attendance.self.clock", "Record a self clock event", "clock", SELF_VIEW, clock_schema, Channels::Only {
                 channels: &[Channel::Web, Channel::Api, Channel::Mcp],
                 reason: "Self clocking requires an interactive request.",

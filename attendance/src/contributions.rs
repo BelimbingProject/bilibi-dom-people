@@ -77,7 +77,7 @@ inventory::submit! {
         migrations: &[(
             "people-attendance-001-core",
             include_str!("../migrations/001-core.sql"),
-        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql"))],
+        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql"))],
         services: &[Service {
             id: SERVICE,
             factory: |services| {

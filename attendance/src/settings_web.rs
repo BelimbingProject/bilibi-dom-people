@@ -304,9 +304,10 @@ impl State {
                             .slot(
                                 "minutes",
                                 Html::text(&format!(
-                                    "{} min, break {} min",
+                                    "{} min, break {}",
                                     s.span_minutes(),
-                                    s.break_minutes
+                                    s.break_window()
+                                        .unwrap_or_else(|| format!("{} min", s.break_minutes))
                                 )),
                             )
                             .slot(
@@ -322,15 +323,19 @@ impl State {
                             )
                             .slot(
                                 "actions",
-                                button(
-                                    "set_status",
-                                    if s.status == "active" {
-                                        "Retire"
-                                    } else {
-                                        "Reactivate"
-                                    },
-                                    s.id,
-                                )?,
+                                Html::raw(format!(
+                                    "{}{}",
+                                    button("edit", "Edit", s.id)?,
+                                    button(
+                                        "set_status",
+                                        if s.status == "active" {
+                                            "Retire"
+                                        } else {
+                                            "Reactivate"
+                                        },
+                                        s.id,
+                                    )?
+                                )),
                             ),
                     );
                 }
@@ -569,6 +574,7 @@ impl State {
                 } else {
                     "create"
                 };
+                let edited = self.form.contains_key("id");
                 let result = self
                     .create(db, scope, credential, company, event_name)
                     .await;
@@ -579,6 +585,7 @@ impl State {
                             StatusKind::Success,
                             match self.area {
                                 Area::Rules => "Attendance rules saved.",
+                                Area::Shifts if edited => "Shift template updated.",
                                 Area::Shifts => "Shift template added.",
                                 Area::Locations => "Clocking location added.",
                                 Area::Allowances => "Allowance rule added.",
@@ -586,6 +593,49 @@ impl State {
                         );
                     }
                     Err(e) => self.refused(e, true)?,
+                }
+            }
+            "edit" if self.area == Area::Shifts => {
+                let id = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.parse::<i64>().ok());
+                if let (Some(id), Some(company)) = (id, self.company) {
+                    // Read the template again from the owner, never from submitted values.
+                    match self
+                        .core
+                        .attendance
+                        .list_shift_templates(db, scope, company)
+                        .await
+                    {
+                        Ok(rows) => {
+                            if let Some(t) = rows.into_iter().find(|s| s.id == id) {
+                                let starts_at = t.starts_at();
+                                let ends_at = t.ends_at();
+                                self.form = HashMap::from([
+                                    ("id".into(), t.id.to_string()),
+                                    ("code".into(), t.code),
+                                    ("name".into(), t.name),
+                                    ("starts_at".into(), starts_at),
+                                    ("ends_at".into(), ends_at),
+                                    ("break_minutes".into(), t.break_minutes.to_string()),
+                                    (
+                                        "break_window_start".into(),
+                                        t.break_window_start_minute
+                                            .map(crate::shifts::clock)
+                                            .unwrap_or_default(),
+                                    ),
+                                    (
+                                        "break_window_end".into(),
+                                        t.break_window_end_minute
+                                            .map(crate::shifts::clock)
+                                            .unwrap_or_default(),
+                                    ),
+                                ]);
+                            }
+                        }
+                        Err(e) => self.refused(e, false)?,
+                    }
                 }
             }
             "set_status" | "retire" => {
@@ -759,18 +809,36 @@ impl State {
                     starts_at: v("starts_at").parse::<Time>().map_err(|_| bad())?,
                     ends_at: v("ends_at").parse::<Time>().map_err(|_| bad())?,
                     break_minutes: v("break_minutes").parse().map_err(|_| bad())?,
+                    break_window: match (
+                        v("break_window_start").trim(),
+                        v("break_window_end").trim(),
+                    ) {
+                        ("", "") => None,
+                        (start, end) if !start.is_empty() && !end.is_empty() => Some((
+                            start.parse::<Time>().map_err(|_| bad())?,
+                            end.parse::<Time>().map_err(|_| bad())?,
+                        )),
+                        _ => return Err(bad()),
+                    },
                 };
-                (
-                    "people.attendance.shift.create",
-                    json!({
-                        "company_id": company,
-                        "code": shift.code,
-                        "name": shift.name,
-                        "starts_at": shift.starts_at.to_string(),
-                        "ends_at": shift.ends_at.to_string(),
-                        "break_minutes": shift.break_minutes
-                    }),
-                )
+                let mut input = json!({
+                    "company_id": company,
+                    "code": shift.code,
+                    "name": shift.name,
+                    "starts_at": shift.starts_at.to_string(),
+                    "ends_at": shift.ends_at.to_string(),
+                    "break_minutes": shift.break_minutes
+                });
+                if let Some((from, to)) = shift.break_window {
+                    input["break_window_start"] = json!(from.to_string());
+                    input["break_window_end"] = json!(to.to_string());
+                }
+                if v("id").is_empty() {
+                    ("people.attendance.shift.create", input)
+                } else {
+                    input["id"] = json!(v("id").parse::<i64>().map_err(|_| bad())?);
+                    ("people.attendance.shift.update", input)
+                }
             }
             Area::Locations => {
                 let location = NewClockingLocation {
@@ -908,6 +976,28 @@ impl State {
                     "0".into(),
                 )
                 .attr("min", "0"),
+                Field::in_form("form", "break_window_start")
+                    .id("attendance-shifts-break-window-start".to_owned())
+                    .label("Break window starts")
+                    .wrapper_class("mb-0")
+                    .kind(InputKind::Time)
+                    .value(
+                        self.form
+                            .get("break_window_start")
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
+                Field::in_form("form", "break_window_end")
+                    .id("attendance-shifts-break-window-end".to_owned())
+                    .label("Break window ends")
+                    .wrapper_class("mb-0")
+                    .kind(InputKind::Time)
+                    .value(
+                        self.form
+                            .get("break_window_end")
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
             ]),
             Area::Locations => fields.extend([
                 field("latitude", "Latitude", InputKind::Text, String::new())
@@ -1117,6 +1207,7 @@ impl State {
                 variant: if matches!(self.area, Area::Rules | Area::Allowances) { ButtonVariant::Primary } else { ButtonVariant::Secondary },
                 body: Html::text(match self.area {
                     Area::Rules => "Save rules",
+                    Area::Shifts if self.form.contains_key("id") => "Save shift template",
                     Area::Shifts => "Add shift template",
                     Area::Locations => "Add clocking location",
                     Area::Allowances => "Add rule",

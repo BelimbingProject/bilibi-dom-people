@@ -400,6 +400,109 @@ async fn run(url: &str) -> Result<()> {
         format!("expected created shift_template metadata, got {shift_commit}"),
     )?;
 
+    let shift_id = shift_commit["results"][0]["result"]["result"]["id"]
+        .as_i64()
+        .ok_or_else(|| fail("missing shift id"))?;
+
+    // 8. shift.update rewrites the same template in place, with a break window.
+    let update = [op(
+        "people.attendance.shift.update",
+        json!({
+            "company_id": crate::COMPANY,
+            "id": shift_id,
+            "code": "day",
+            "name": "Day shift edited",
+            "starts_at": "10:00",
+            "ends_at": "18:00",
+            "break_minutes": 0,
+            "break_window_start": "13:00",
+            "break_window_end": "15:00",
+        }),
+    )];
+    let update_plan = plans
+        .preview(&mut db, &authority, &update)
+        .await
+        .map_err(fail)?;
+    check(
+        update_plan["valid"] == true
+            && update_plan["results"][0]["preview"]["result"]["break_window"]
+                .as_str()
+                .is_some_and(|window| window.starts_with("13:00")),
+        format!("expected the break window in the update preview, got {update_plan}"),
+    )?;
+    let update_commit = plans
+        .commit(&mut db, &manager, &authority, &update)
+        .await
+        .map_err(fail)?;
+    check(
+        update_commit["results"][0]["result"]["result"]["id"] == shift_id
+            && update_commit["results"][0]["result"]["result"]["break_window_end_minute"]
+                == 15 * 60,
+        format!("expected the same template rewritten, got {update_commit}"),
+    )?;
+
+    // 9. roster.plan_bulk plans a week of one employee in one reviewed step.
+    let days = [
+        "2026-01-05",
+        "2026-01-06",
+        "2026-01-07",
+        "2026-01-08",
+        "2026-01-09",
+    ];
+    let entries: Vec<Value> = days
+        .iter()
+        .map(|day| {
+            json!({"employee_id": employee.id, "on_date": day, "kind": "shift", "shift_template_id": shift_id})
+        })
+        .collect();
+    let bulk = [op(
+        "people.attendance.roster.plan_bulk",
+        json!({"company_id": crate::COMPANY, "entries": entries}),
+    )];
+    let bulk_plan = plans
+        .preview(&mut db, &authority, &bulk)
+        .await
+        .map_err(fail)?;
+    check(
+        bulk_plan["valid"] == true
+            && bulk_plan["results"][0]["preview"]["result"]["count"] == 5
+            && bulk_plan["results"][0]["preview"]["result"]["entries"][0]["roster"]["kind"]
+                == "shift",
+        format!("expected five planned employee days, got {bulk_plan}"),
+    )?;
+    let repeated = [op(
+        "people.attendance.roster.plan_bulk",
+        json!({"company_id": crate::COMPANY, "entries": [entries[0], entries[0]]}),
+    )];
+    let repeated_plan = plans
+        .preview(&mut db, &authority, &repeated)
+        .await
+        .map_err(fail)?;
+    check(
+        repeated_plan["valid"] == false,
+        format!("expected a repeated employee day to fail the plan, got {repeated_plan}"),
+    )?;
+    let bulk_commit = plans
+        .commit(&mut db, &manager, &authority, &bulk)
+        .await
+        .map_err(fail)?;
+    check(
+        bulk_commit["results"][0]["result"]["result"]["entries"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 5 && rows.iter().all(|row| row["changed"] == true)),
+        format!("expected five new roster entries, got {bulk_commit}"),
+    )?;
+    let replay = plans
+        .commit(&mut db, &manager, &authority, &bulk)
+        .await
+        .map_err(fail)?;
+    check(
+        replay["results"][0]["result"]["result"]["entries"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["changed"] == false)),
+        format!("expected the bulk replay to change nothing, got {replay}"),
+    )?;
+
     println!(
         "People agent proof ready: {}",
         json!({"company": crate::COMPANY, "run": run_id, "employee": employee.id, "period": period.id})

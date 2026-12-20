@@ -247,6 +247,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(9, 0, 0, 0),
                     ends_at: time(18, 0, 0, 0),
                     break_minutes: 60,
+                    break_window: None,
                 },
             )
             .await,
@@ -264,6 +265,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(22, 0, 0, 0),
                     ends_at: time(6, 0, 0, 0),
                     break_minutes: 30,
+                    break_window: None,
                 },
             )
             .await,
@@ -289,6 +291,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(8, 0, 0, 0),
                     ends_at: time(17, 0, 0, 0),
                     break_minutes: 0,
+                    break_window: None,
                 },
             )
             .await,
@@ -306,6 +309,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(9, 0, 0, 0),
                     ends_at: time(9, 0, 0, 0),
                     break_minutes: 0,
+                    break_window: None,
                 },
             )
             .await,
@@ -323,6 +327,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(9, 0, 0, 0),
                     ends_at: time(11, 0, 0, 0),
                     break_minutes: 180,
+                    break_window: None,
                 },
             )
             .await,
@@ -340,6 +345,7 @@ async fn run(url: &str) -> Result<()> {
                     starts_at: time(9, 0, 0, 0),
                     ends_at: time(10, 0, 0, 0),
                     break_minutes: 0,
+                    break_window: None,
                 },
             )
             .await,
