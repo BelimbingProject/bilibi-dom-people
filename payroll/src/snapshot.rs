@@ -167,7 +167,10 @@ impl Payroll {
             store::list(tx.sql(), scope, company, Kind::EmployeeRate).await?;
         let rates: Vec<_> = rates
             .into_iter()
-            .filter(|r| effective(&period, &r.effective_from, r.effective_to.as_deref()))
+            .filter(|r| {
+                ids.contains(&r.item_id)
+                    && effective(&period, &r.effective_from, r.effective_to.as_deref())
+            })
             .collect();
         let snapshot = json!({"period":period,"items":items,"classifications":classifications,"mappings":mappings,"attendance_mappings":attendance_mappings,"employee_rates":rates,"unmapped_sources":unmapped_sources});
         store::insert(tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await

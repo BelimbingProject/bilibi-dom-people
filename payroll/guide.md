@@ -20,7 +20,7 @@ Find the runs you already have with `people.payroll.run.list`, and read one with
 
 ## 2b. Give one employee their own rate
 
-`people.payroll.employee_rate.create` sets one employee's rate for one pay item over an effective range; `people.payroll.employee_rate.list` shows the history. A run uses the employee's rate in force on its pay date instead of the item's, so a salary is a rate, not a unit quantity. Ranges for the same employee and item cannot overlap, and a later rate never changes a run that was already created.
+`people.payroll.employee_rate.create` sets one employee's rate for one pay item over an effective range; `people.payroll.employee_rate.list` shows the history. A run uses the employee's rate in force on each contribution's date instead of the item's, so a salary is a rate, not a unit quantity. A later rate closes an open-ended earlier one the day before it starts; other overlaps are refused, and a later rate never changes a run that was already created.
 
 ## 3. Record contributions
 

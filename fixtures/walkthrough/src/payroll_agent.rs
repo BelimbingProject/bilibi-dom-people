@@ -182,7 +182,7 @@ async fn run(url: &str) -> Result<()> {
                 code: "2026-01".into(),
                 starts_on: date(2026, 1, 1),
                 ends_on: date(2026, 1, 31),
-                pay_on: date(2026, 1, 31),
+                pay_on: date(2026, 2, 1),
             },
         )
         .await
@@ -200,7 +200,7 @@ async fn run(url: &str) -> Result<()> {
                 item_id: item.id,
                 rate: Decimal::new(50, 0),
                 effective_from: date(2026, 1, 1),
-                effective_to: Some(date(2026, 1, 31)),
+                effective_to: None,
             },
         )
         .await
@@ -444,9 +444,12 @@ async fn run(url: &str) -> Result<()> {
         .map_err(fail)?;
     check(
         rates["result"].as_array().is_some_and(|rows| {
-            rows.len() == 2 && rows[0]["id"] == first_rate.id && rows[0]["rate"] == "50.000000"
+            rows.len() == 2
+                && rows[0]["id"] == first_rate.id
+                && rows[0]["rate"] == "50.000000"
+                && rows[0]["effective_to"] == "2026-01-31"
         }),
-        format!("expected both rate versions in history, got {rates}"),
+        format!("expected the first version closed by the raise, got {rates}"),
     )?;
 
     // 7. Attendance shift.create: a real preview and created metadata.

@@ -399,7 +399,7 @@ impl State {
         let mut body = heading(
             "payroll-rates",
             "Employee pay rates",
-            "One rate per employee and pay item. A run uses the rate in force on its pay date.",
+            "One rate per employee and pay item.",
         )?;
         body.push(
             &self.tables["rates"].render(
@@ -410,7 +410,7 @@ impl State {
                         row("rate", r.id)
                             .slot("employee", Html::text(&r.employee_id.to_string()))
                             .slot("item", Html::text(&item_name(&data.items, r.item_id)))
-                            .slot("rate", Html::text(&r.rate))
+                            .slot("rate", Html::text(&super::group_decimal(&r.rate)))
                             .slot(
                                 "effective",
                                 Html::text(&effective(
@@ -797,6 +797,7 @@ fn field_id(event: &str, key: &str) -> String {
         "create_classification" => "payroll-classification",
         "create_item" => "payroll-item",
         "create_period" => "payroll-period",
+        "create_employee_rate" => "payroll-employee-rate",
         "create_mapping" => "payroll-mapping",
         "create_run" => "payroll-run",
         _ => "payroll-attendance-mapping",

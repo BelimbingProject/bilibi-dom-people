@@ -520,6 +520,7 @@ impl State {
                 "create_item",
                 "create_period",
                 "create_mapping",
+                "create_employee_rate",
                 "create_run",
                 "confirm_freeze",
                 "prepare_lock",

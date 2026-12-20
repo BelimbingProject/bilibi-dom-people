@@ -201,6 +201,52 @@ pub(crate) async fn insert<T: DeserializeOwned>(
         .await?;
     decode(value)
 }
+/// Closes an open-ended version on `last_day` (text date), recorded as an
+/// updated change. The guard trigger permits only this update.
+pub(crate) async fn close(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    kind: Kind,
+    id: i64,
+    last_day: &str,
+) -> Result<()> {
+    let tenant = scope.tenant();
+    let table = kind.table();
+    let projection = kind.projection();
+    let old: Value = tx
+        .sql()
+        .query_one(
+            &format!("SELECT {projection} FROM {table} t WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"),
+            &[&tenant, &company, &id],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    let last_day = last_day.to_owned();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let new: Value = sql
+                .query_one(
+                    &format!("UPDATE {table} AS t SET effective_to=$4::text::date, updated_at=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {projection}"),
+                    &[&tenant, &company, &id, &last_day],
+                )
+                .await?
+                .get(0);
+            Ok((
+                (),
+                vec![Change {
+                    kind: table.into(),
+                    id,
+                    old,
+                    new,
+                }],
+            ))
+        })
+    })
+    .await?;
+    Ok(())
+}
 pub(crate) async fn lock_run(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,

@@ -572,17 +572,36 @@ impl Payroll {
             .await?;
         let existing: Vec<EmployeeRate> =
             store::list(tx.sql(), scope, company, Kind::EmployeeRate).await?;
-        if existing.iter().any(|r| {
-            r.employee_id == new.employee_id
-                && r.item_id == new.item_id
-                && input::overlaps(
-                    &from,
-                    to.as_deref(),
-                    &r.effective_from,
-                    r.effective_to.as_deref(),
-                )
-        }) {
-            return Err(PayrollError::OverlappingVersion);
+        let overlapping: Vec<&EmployeeRate> = existing
+            .iter()
+            .filter(|r| {
+                r.employee_id == new.employee_id
+                    && r.item_id == new.item_id
+                    && input::overlaps(
+                        &from,
+                        to.as_deref(),
+                        &r.effective_from,
+                        r.effective_to.as_deref(),
+                    )
+            })
+            .collect();
+        // A later version supersedes an open-ended earlier one by closing it
+        // the day before; any other overlap is refused.
+        let mut superseded = None;
+        for row in overlapping {
+            if row.effective_to.is_none() && row.effective_from.as_str() < from.as_str() {
+                superseded = Some(row.id);
+            } else {
+                return Err(PayrollError::OverlappingVersion);
+            }
+        }
+        if let Some(id) = superseded {
+            let last_day = new
+                .effective_from
+                .checked_sub(jiff::Span::new().days(1))
+                .map_err(|_| Error::Invalid)?
+                .to_string();
+            store::close(tx, scope, company, Kind::EmployeeRate, id, &last_day).await?;
         }
         store::insert(
             tx,

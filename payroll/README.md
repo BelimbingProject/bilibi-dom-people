@@ -49,7 +49,7 @@ Permanent locking and approval require 2FA when the Platform's policy calls for 
 
 A pay item carries one rate for every employee; a per-employee rate overrides it. Add one with `create_employee_rate` (agent: `people.payroll.employee_rate.create`) for an employment id, a pay item, an exact six-place rate and an effective range. Ranges for one employee and item cannot overlap, and the employee must be working in the company.
 
-A run freezes the rate versions effective in its period. Calculation prices each contribution at the employee's rate in force on the run's pay date, falling back to the item's rate when none applies. Later versions never rewrite a frozen run: its snapshot, lines and digest stay as they were. Read the history with `employee_rates` or `people.payroll.employee_rate.list`; the Payroll setup page lists it under Employee pay rates.
+A run freezes the rate versions effective in its period. Calculation prices each contribution at the employee's rate in force on that contribution's date, falling back to the item's rate when none applies. A later version supersedes an open-ended earlier one: creating it closes the earlier version the day before it starts. Any other overlap is refused. Later versions never rewrite a frozen run: its snapshot, lines and digest stay as they were. Read the history with `employee_rates` or `people.payroll.employee_rate.list`; the Payroll setup page lists it under Employee pay rates.
 
 ## Accept contributions and calculate
 

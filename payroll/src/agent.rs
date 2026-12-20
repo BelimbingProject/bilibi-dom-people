@@ -143,6 +143,7 @@ fn field_name(key: &str) -> &'static str {
         "ends_on" => "ends_on",
         "evidence" => "evidence",
         "item_id" => "item_id",
+        "rate" => "rate",
         "mapping_source" => "mapping_source",
         "name" => "name",
         "on_date" => "on_date",
@@ -623,7 +624,7 @@ impl WriteHandler for PayrollWrite {
                         return Err(refusal(PayrollError::InvalidItem));
                     }
                 }
-                "mapping" | "employee_rate" => {
+                "mapping" => {
                     let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
                     let found: Option<Item> =
                         store::get(connection, scope, company_id, Kind::Item, id)
@@ -631,6 +632,16 @@ impl WriteHandler for PayrollWrite {
                             .map_err(refusal)?;
                     if found.is_none() {
                         return Err(refusal(PayrollError::InvalidMapping));
+                    }
+                }
+                "employee_rate" => {
+                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let found: Option<Item> =
+                        store::get(connection, scope, company_id, Kind::Item, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidItem));
                     }
                 }
                 "attendance" => {
