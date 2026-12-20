@@ -126,7 +126,6 @@ impl Area {
                 ("hours", "Hours"),
                 ("minutes", "Minutes"),
                 ("status", "Status"),
-                ("actions", "Actions"),
             ],
             Self::Locations => &[
                 ("name", "Name"),
@@ -293,51 +292,47 @@ impl State {
             }
             Area::Shifts => {
                 for s in a.list_shift_templates(db, scope, company).await? {
-                    self.rows.push(
-                        FlexRow::new(s.id.to_string())
-                            .slot("name", Html::text(&s.name))
-                            .slot("code", Html::text(&s.code))
-                            .slot(
-                                "hours",
-                                Html::text(&format!("{}–{}", s.starts_at(), s.ends_at())),
-                            )
-                            .slot(
-                                "minutes",
-                                Html::text(&format!(
-                                    "{} min, break {}",
-                                    s.span_minutes(),
-                                    s.break_window()
-                                        .unwrap_or_else(|| format!("{} min", s.break_minutes))
-                                )),
-                            )
-                            .slot(
-                                "status",
-                                html(&Badge::status(
-                                    if s.status == "active" {
-                                        BadgeKind::Success
-                                    } else {
-                                        BadgeKind::Neutral
-                                    },
-                                    &s.status,
-                                ))?,
-                            )
-                            .slot(
-                                "actions",
-                                Html::raw(format!(
-                                    "{}{}",
-                                    button("edit", "Edit", s.id)?,
-                                    button(
-                                        "set_status",
-                                        if s.status == "active" {
-                                            "Retire"
-                                        } else {
-                                            "Reactivate"
-                                        },
-                                        s.id,
-                                    )?
-                                )),
-                            ),
-                    );
+                    let mut row = FlexRow::new(s.id.to_string())
+                        .slot("name", Html::text(&s.name))
+                        .slot("code", Html::text(&s.code))
+                        .slot(
+                            "hours",
+                            Html::text(&format!("{}–{}", s.starts_at(), s.ends_at())),
+                        )
+                        .slot(
+                            "minutes",
+                            Html::text(&format!(
+                                "{} min, break {}",
+                                s.span_minutes(),
+                                s.break_window()
+                                    .unwrap_or_else(|| format!("{} min", s.break_minutes))
+                            )),
+                        )
+                        .slot(
+                            "status",
+                            html(&Badge::status(
+                                if s.status == "active" {
+                                    BadgeKind::Success
+                                } else {
+                                    BadgeKind::Neutral
+                                },
+                                &s.status,
+                            ))?,
+                        );
+                    row.actions = Html::raw(format!(
+                        "<span class=\"flex items-center gap-2\">{}{}</span>",
+                        button("edit", "Edit", s.id)?,
+                        button(
+                            "set_status",
+                            if s.status == "active" {
+                                "Retire"
+                            } else {
+                                "Reactivate"
+                            },
+                            s.id,
+                        )?
+                    ));
+                    self.rows.push(row);
                 }
             }
             Area::Locations => {
@@ -844,7 +839,12 @@ impl State {
                             start.parse::<Time>().map_err(|_| bad())?,
                             end.parse::<Time>().map_err(|_| bad())?,
                         )),
-                        _ => return Err(bad()),
+                        _ => {
+                            return Err(AttendanceError::Invalid(vec![crate::FieldError::new(
+                                "break_window",
+                                "must have both a start and an end",
+                            )]))
+                        }
                     },
                 };
                 let mut input = json!({
@@ -1171,6 +1171,10 @@ impl State {
             self.rows.clone(),
         );
         table.event = "grid";
+        if self.area == Area::Shifts {
+            table.actions = true;
+            table = table.phone_columns(&["name", "status", "code", "hours", "minutes"]);
+        }
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.caption = self.area.title();
@@ -1232,6 +1236,7 @@ impl State {
                 "{}{}",
                 if self.area == Area::Shifts && self.form.contains_key("id") {
                     html(&Button {
+                        button_type: "button",
                         event: "cancel_edit",
                         variant: ButtonVariant::Secondary,
                         body: Html::text("Cancel"),
