@@ -1,18 +1,20 @@
-//! Reviewed write for a company's working statuses. The page and AI Connect
-//! both call this operation; the commit uses the Workforce facade on the
+//! Reviewed writes for working statuses and employments. Pages and AI Connect
+//! share these operations; commits run through the Workforce facade on the
 //! plan's transaction.
+mod employment;
+
 use crate::{
-    Employment, FieldError, NewEmployment, Workforce, WorkforceError, EMPLOYMENT_MANAGE,
+    Employment, FieldError, Workforce, WorkforceError, EMPLOYEE_STATUSES, EMPLOYMENT_MANAGE,
     EMPLOYMENT_VIEW, MODULE, SETTINGS_MANAGE,
 };
 use bilibi_agent_api::{
-    Channels, Definitions, Handler, Operation, OperationClient, OperationFuture, WriteHandler,
-    DEFINITIONS,
+    Channels, Definitions, Guide, Handler, Operation, OperationClient, OperationFuture,
+    WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
-use jiff::civil::Date;
+use employment::{CreateEmployment, UpdateEmployment};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -30,14 +32,14 @@ pub(super) fn bind(facade: Arc<Workforce>) -> bilibi_module_registry::Result<()>
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static Workforce> {
+pub(crate) fn facade() -> bilibi_agent_api::Result<&'static Workforce> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: WorkforceError) -> bilibi_agent_api::Error {
+pub(crate) fn refusal(error: WorkforceError) -> bilibi_agent_api::Error {
     match error {
         WorkforceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         WorkforceError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -134,7 +136,7 @@ fn field_name(field: &str) -> &'static str {
 }
 
 /// Record text stays out of an AI result unless the caller holds employment view.
-async fn visible(
+pub(crate) async fn visible(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -145,6 +147,9 @@ async fn visible(
     }
     let mut detail = json!({
         "id": row.id,
+        "company_id": row.platform_company_id,
+        "person_id": row.person_id,
+        "affiliation_id": row.affiliation_id,
         "employee_number": row.employee_number,
         "employment_type": row.employment_type,
         "status": row.status,
@@ -159,27 +164,13 @@ async fn visible(
     detail
 }
 
-fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> bilibi_agent_api::Result<T> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> bilibi_agent_api::Result<T> {
     serde_json::from_value(value.clone()).map_err(|_| {
         bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
             "workforce".into(),
             vec!["is invalid".into()],
         )]))
     })
-}
-
-fn optional_date(
-    field: &'static str,
-    value: Option<String>,
-) -> Result<Option<Date>, WorkforceError> {
-    match value {
-        None => Ok(None),
-        Some(text) if text.trim().is_empty() => Ok(None),
-        Some(text) => text
-            .parse::<Date>()
-            .map(Some)
-            .map_err(|_| WorkforceError::Invalid(vec![FieldError::new(field, "is invalid")])),
-    }
 }
 
 #[derive(Deserialize)]
@@ -237,183 +228,6 @@ impl WriteHandler for Replace {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateBody {
-    company_id: i64,
-    person_id: i64,
-    affiliation_id: i64,
-    #[serde(default)]
-    employee_number: Option<String>,
-    employment_type: String,
-    status: String,
-    #[serde(default)]
-    employment_start: Option<String>,
-    #[serde(default)]
-    employment_end: Option<String>,
-    #[serde(default)]
-    supervisor_employment_id: Option<i64>,
-}
-impl CreateBody {
-    fn employment(&self) -> Result<NewEmployment, WorkforceError> {
-        let mut errors = Vec::new();
-        let start = match optional_date("employment_start", self.employment_start.clone()) {
-            Ok(date) => date,
-            Err(WorkforceError::Invalid(found)) => {
-                errors.extend(found);
-                None
-            }
-            Err(error) => return Err(error),
-        };
-        let end = match optional_date("employment_end", self.employment_end.clone()) {
-            Ok(date) => date,
-            Err(WorkforceError::Invalid(found)) => {
-                errors.extend(found);
-                None
-            }
-            Err(error) => return Err(error),
-        };
-        if !errors.is_empty() {
-            return Err(WorkforceError::Invalid(errors));
-        }
-        let mut new = NewEmployment::new(
-            self.person_id,
-            self.affiliation_id,
-            self.employee_number.clone().unwrap_or_default(),
-            self.employment_type.clone(),
-            self.status.clone(),
-        );
-        if self
-            .employee_number
-            .as_deref()
-            .is_none_or(|number| number.trim().is_empty())
-        {
-            new.employee_number = None;
-        }
-        new.employment_start = start;
-        new.employment_end = end;
-        new.supervisor_employment_id = self.supervisor_employment_id;
-        Ok(new)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateBody {
-    company_id: i64,
-    employee_id: i64,
-    version: i64,
-    field: String,
-    value: String,
-}
-
-struct CreateEmployment;
-impl WriteHandler for CreateEmployment {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn audit_as_operation(&self) -> bool {
-        true
-    }
-    fn requires_single_owner_plan(&self) -> bool {
-        true
-    }
-    fn preview<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let body = parse::<CreateBody>(value)?;
-            let connection = client.sql_client().await?;
-            crate::authorization::authorize(connection, scope, body.company_id, EMPLOYMENT_MANAGE)
-                .await
-                .map_err(refusal)?;
-            crate::authorization::authorize_workspace_employment(
-                connection,
-                scope,
-                body.company_id,
-                false,
-                false,
-            )
-            .await
-            .map_err(refusal)?;
-            Ok(json!({"company_id": body.company_id}).into())
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let body = parse::<CreateBody>(value)?;
-            let new = body.employment().map_err(refusal)?;
-            let row = facade()?
-                .create_employment_in(tx, scope, body.company_id, &new, true)
-                .await
-                .map_err(refusal)?;
-            Ok(visible(tx, scope, body.company_id, &row).await.into())
-        })
-    }
-}
-
-struct UpdateEmployment;
-impl WriteHandler for UpdateEmployment {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn audit_as_operation(&self) -> bool {
-        true
-    }
-    fn requires_single_owner_plan(&self) -> bool {
-        true
-    }
-    fn preview<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let body = parse::<UpdateBody>(value)?;
-            let connection = client.sql_client().await?;
-            crate::authorization::authorize(connection, scope, body.company_id, EMPLOYMENT_MANAGE)
-                .await
-                .map_err(refusal)?;
-            crate::authorization::authorize_workspace_employment(
-                connection,
-                scope,
-                body.company_id,
-                true,
-                body.field == "department_id",
-            )
-            .await
-            .map_err(refusal)?;
-            Ok(json!({"company_id": body.company_id}).into())
-        })
-    }
-    fn commit<'a>(
-        &'a self,
-        tx: &'a mut MutationTransaction<'_>,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let body = parse::<UpdateBody>(value)?;
-            let change = crate::employments::field_change(&body.field, &body.value, body.version)
-                .map_err(refusal)?;
-            let row = facade()?
-                .update_employment_in(tx, scope, body.company_id, body.employee_id, &change, true)
-                .await
-                .map_err(refusal)?;
-            Ok(visible(tx, scope, body.company_id, &row).await.into())
-        })
-    }
-}
-
 fn schema() -> Value {
     json!({
         "type": "object",
@@ -422,7 +236,7 @@ fn schema() -> Value {
             "company_id": {"type": "integer", "minimum": 1},
             "statuses": {
                 "type": "array",
-                "items": {"type": "string", "enum": ["pending", "probation", "active", "inactive", "terminated"]}
+                "items": {"type": "string", "enum": EMPLOYEE_STATUSES}
             }
         }
     })
@@ -431,30 +245,56 @@ fn schema() -> Value {
 fn output() -> Value {
     json!({"type": "object"})
 }
+
 fn employment_create_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["company_id", "person_id", "affiliation_id", "employment_type", "status"],
+        "required": ["company_id", "employment_type", "status"],
         "properties": {
-            "company_id": {"type": "integer"},
-            "person_id": {"type": "integer"},
-            "affiliation_id": {"type": "integer"},
-            "employee_number": {"type": "string", "nullable": true},
-            "employment_type": {"type": "string"},
-            "status": {"type": "string"},
-            "employment_start": {"type": "string", "nullable": true},
-            "employment_end": {"type": "string", "nullable": true},
-            "supervisor_employment_id": {"type": "integer", "nullable": true}
+            "company_id": {"type": "integer", "minimum": 1},
+            "person_id": {
+                "type": "integer",
+                "minimum": 1,
+                "nullable": true,
+                "description": "Person ID, or {\"$ref\":\"N.id\"} from an earlier core.affiliation.contact.create or core.person.create step. When affiliation_id is omitted, Workforce resolves the person's linked affiliation at this company."
+            },
+            "affiliation_id": {
+                "type": "integer",
+                "minimum": 1,
+                "nullable": true,
+                "description": "Optional affiliation ID at this company, or {\"$ref\":\"N.id\"} from an earlier core.affiliation.create step. Omit when person_id has a single available linked affiliation at this company."
+            },
+            "employee_number": {
+                "type": "string",
+                "maxLength": 255,
+                "nullable": true,
+                "description": "Optional company-unique employee number. Generated as E-NNNNNN when omitted."
+            },
+            "employment_type": {
+                "type": "string",
+                "maxLength": 255,
+                "description": "Active employment_type code for the company (check with people.reference_data.entry.list or create one with people.reference_data.entry.create)."
+            },
+            "status": {"type": "string", "enum": EMPLOYEE_STATUSES},
+            "employment_start": {"type": "string", "format": "date", "nullable": true},
+            "employment_end": {"type": "string", "format": "date", "nullable": true},
+            "supervisor_employment_id": {
+                "type": "integer",
+                "minimum": 1,
+                "nullable": true,
+                "description": "Optional working supervisor employment ID, or {\"$ref\":\"N.id\"} from an earlier people.workforce.employment.create step."
+            }
         }
     })
 }
+
 fn employment_update_schema() -> Value {
     json!({
         "type": "object",
         "required": ["company_id", "employee_id", "version", "field", "value"],
         "properties": {
-            "company_id": {"type": "integer"},
-            "employee_id": {"type": "integer"},
+            "company_id": {"type": "integer", "minimum": 1},
+            "employee_id": {"type": "integer", "minimum": 1},
             "version": {"type": "integer"},
             "field": {"type": "string"},
             "value": {"type": "string"}
@@ -480,7 +320,7 @@ inventory::submit! {
             Operation {
                 key: "people.workforce.employment.create",
                 title: "Create employment",
-                summary: "Create an employment from a person and their affiliation with the company; the employee number is generated when omitted.",
+                summary: "Create an employment for a person affiliated with the company; resolves affiliation_id from person_id when omitted and generates employee_number when omitted.",
                 keywords: &["workforce", "employment", "employee", "create"],
                 capability: EMPLOYMENT_MANAGE,
                 input: employment_create_schema,
@@ -502,6 +342,13 @@ inventory::submit! {
                 step_up: &[],
             },
         ],
-        guides: &[],
+        guides: &[Guide {
+            key: "people.workforce.employment",
+            title: "Create and update employments",
+            summary: "Check or create employment types, chain contact and employment creation in one plan via $ref, and update employment fields.",
+            keywords: &["workforce", "employment", "employee", "employment_type", "affiliation", "contact"],
+            capability: EMPLOYMENT_MANAGE,
+            body: include_str!("../../employment-guide.md"),
+        }],
     })
 }

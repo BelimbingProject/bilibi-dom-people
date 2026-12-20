@@ -15,8 +15,9 @@ use bilibi_tenancy::Scope;
 use bilibi_ui::page::PageService;
 use std::sync::Arc;
 
-/// Adds entries, aliases and calendar exceptions, and opens the page. No role
-/// is granted it by default, as in Bilimbi: an administrator assigns it.
+/// Reads a company's reference entries through AI Connect.
+pub const VIEW: &str = "people.references.view";
+/// Adds entries, aliases and calendar exceptions, and opens the page.
 pub const MANAGE: &str = "people.references.manage";
 
 /// The company chooser, and the page of one company's references.
@@ -80,8 +81,8 @@ inventory::submit! {
     Contribution::new(VOCABULARY, "people/reference_data.vocabulary", provenance!(), &VocabularyContribution {
         domains: &[],
         verbs: &[],
-        capabilities: &[C::tenant(MANAGE)],
-        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[MANAGE] }, bilibi_authz::RoleDefinition::staff(&[MANAGE])],
+        capabilities: &[C::tenant(VIEW), C::tenant(MANAGE)],
+        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, MANAGE] }, bilibi_authz::RoleDefinition::staff(&[VIEW, MANAGE])],
         system_principals: &[],
     })
 }

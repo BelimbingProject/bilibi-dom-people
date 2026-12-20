@@ -156,9 +156,11 @@ characters. The shared employment operations check active choices through [`empl
 
 ### Shared employment operations
 
-The Employees page and AI Connect use the same Workforce operations. Both require `people.workforce.employment.manage` and `people.employees.view`. Creation also requires `admin.person.list` and `admin.affiliation.list`. Editing requires `people.workforce.employment.view`, and a department edit also requires `admin.company.view`.
+The Employees page and AI Connect use the same Workforce operations (`people.workforce.employment.create` and `people.workforce.employment.update`, guide `people.workforce.employment` in `employment-guide.md`). Both require `people.workforce.employment.manage` and `people.employees.view`. Creation also requires `admin.person.list` and `admin.affiliation.list`. Editing requires `people.workforce.employment.view`, and a department edit also requires `admin.company.view`.
 
-The result always includes the employment ID. With employment view it includes the employment number, type, status, dates, supervisor and version. With company view as well it includes the department ID. Internal metadata stays private.
+Plan preview validates the full input shape, archived-company standing, active `employment_type` choices (naming `people.reference_data.entry.list` and `people.reference_data.entry.create` when a choice is missing), uniqueness and reference checks, and returns the reviewed fields. `people.workforce.employment.create` declares its created `employment` record at `/id` and accepts same-plan `$ref` links on `person_id` (`"person"`), `affiliation_id` (`"affiliation"`), and `supervisor_employment_id` (`"employment"`). When `affiliation_id` is omitted, it resolves the person's sole available linked affiliation at the company through Core Affiliation before taking Core's `lock_for_employment_at` proof inside the transaction; when `person_id` is omitted, it derives it from the linked affiliation's standing. Multi-step plans can therefore create a contact (`core.affiliation.contact.create` or `core.person.create` + `core.affiliation.create`), add a custom `employment_type` (`people.reference_data.entry.create`), and create the employment together in one plan.
+
+The result always includes the employment ID. With employment view it includes the company, person, affiliation, employment number, type, status, dates, supervisor and version. With company view as well it includes the department ID. Internal metadata stays private.
 
 ### `create_employment`
 

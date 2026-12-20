@@ -31,11 +31,23 @@ character(s)`, `has already been taken`).
 | --- | --- | --- |
 | `list(company, kind)` | none | The company's entries of one kind by label, active or not |
 | `list_entries(company)` | none | Every entry, by kind and label |
+| `list_entries_on(client, scope, company, kind)` | none | Every entry (or one kind) on a caller's connection or transaction |
 | `list_aliases(company)` | none | Every alias, by entry and label |
 | `list_calendar_exceptions(company)` | none | Every calendar exception in date order, for Leave's counted dates |
 | `create_entry(company, NewEntry)` | `people.references.manage` | Adds an entry: kind (80 characters), code (100) unique per company and kind, label (200) |
 | `add_alias(company, entry_id, label)` | `people.references.manage` | Adds an alias (200); it takes the entry's kind and is unique per kind within the company |
 | `create_calendar_exception(company, NewCalendarException)` | `people.references.manage` | Adds a date with a label (200); a date and label are unique within the company |
+
+## Agent API operations
+
+| Operation | Kind | Capability | Does |
+| --- | --- | --- | --- |
+| `people.reference_data.entry.list` | Read | `people.references.view` | Lists bounded reference entries for `company_id`, with optional `kind`, `include_inactive` (default `false`), `page` and `page_size` (1–100, default 50). Includes unsuppressed starter `employment_type` choices (`id: null, starter: true`) alongside company rows (`starter: false`). |
+| `people.reference_data.entry.create` | Safe write | `people.references.manage` | Adds an entry (declares created `reference_entry` at `/id`), validates fields, archived company and duplicate `(company_id, kind, code)` at plan preview, and can share a multi-step plan with `people.workforce.employment.create`. |
+| `people.reference_data.alias.add` | Safe write | `people.references.manage` | Adds an alias (declares created `reference_alias` at `/id`), accepts `entry_id` as a `$ref` to an earlier `entry.create` step, and validates label and duplicates at plan preview. |
+| `people.reference_data.exception.create` | Safe write | `people.references.manage` | Adds a calendar exception (declares created `calendar_exception` at `/id`) and validates date, label and duplicates at plan preview. |
+
+Guide: `people.reference_data` (`guide.md`).
 
 The reads are company configuration and need no capability, so Leave can read
 the calendar exceptions without a grant; they cover any company of the tenant,
@@ -44,7 +56,7 @@ actor and the company when it runs (Workforce's `authorization::authorize`),
 so a revoked grant refuses the very next write, takes the company's writable
 lock inside its mutation transaction (an archived company is
 `CompanyArchived`) and records the row as a created `Change`. Values are
-trimmed before they are checked. Tenant Owner and Staff hold `people.references.manage`; Bilimbi gave it to no role.
+trimmed before they are checked. Tenant Owner and Staff hold `people.references.view` and `people.references.manage`; Bilimbi gave manage to no role.
 
 ## Schema
 
