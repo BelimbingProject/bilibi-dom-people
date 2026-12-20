@@ -230,8 +230,15 @@ impl Attendance {
         let mut planned = Vec::with_capacity(entries.len());
         for (employee_id, on_date, value) in entries {
             planned.push(
-                self.plan_roster_entry_locked(tx, scope, company_id, *employee_id, *on_date, *value)
-                    .await?,
+                self.plan_roster_entry_locked(
+                    tx,
+                    scope,
+                    company_id,
+                    *employee_id,
+                    *on_date,
+                    *value,
+                )
+                .await?,
             );
         }
         Ok(planned)
