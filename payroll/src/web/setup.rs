@@ -406,7 +406,7 @@ impl State {
         let mut body = heading(
             "payroll-rates",
             "Employee pay rates",
-            "One rate per employee and pay item. A new version ends an earlier open-ended one the day before.",
+            "One rate per employee and pay item.",
         )?;
         body.push(
             &self.tables["rates"].render(
