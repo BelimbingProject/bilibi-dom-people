@@ -768,6 +768,9 @@ fn text(value: &Value, key: &str) -> String {
 fn render(template: &impl askama::Template) -> Result<Html> {
     Html::render(template).map_err(|_| Error::Internal)
 }
+pub(super) fn currency_options(currencies: &[String]) -> Vec<(String, String)> {
+    currencies.iter().map(|c| (c.clone(), c.clone())).collect()
+}
 fn row(prefix: &str, id: i64) -> FlexRow {
     FlexRow {
         dom_id: Some(format!("{prefix}-{id}")),

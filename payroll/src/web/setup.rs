@@ -424,7 +424,14 @@ impl State {
                 "rates-empty",
             )?,
         );
-        if self.can_manage {
+        if self.can_manage && data.items.is_empty() {
+            body.push(&render(&ActionLink {
+                id: "rate-item-hint",
+                href: "#payroll-items",
+                body: Html::text("Add a pay item before assigning rates."),
+                ..ActionLink::default()
+            })?);
+        } else if self.can_manage {
             let e = "create_employee_rate";
             let mut fields = vec![
                 self.field(e, "record", "employee_id", "Employment id")
@@ -781,9 +788,6 @@ pub(super) fn item_name(items: &[crate::Item], id: i64) -> String {
         .find(|i| i.id == id)
         .map(|i| i.name.clone())
         .unwrap_or_else(|| "Unavailable item".into())
-}
-fn currency_options(currencies: &[String]) -> Vec<(String, String)> {
-    currencies.iter().map(|c| (c.clone(), c.clone())).collect()
 }
 
 // Phoenix's original form prefixes remain the stable focus/error targets.
