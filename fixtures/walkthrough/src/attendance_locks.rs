@@ -152,6 +152,7 @@ pub(super) async fn run(
                         starts_at: jiff::civil::time(8, 0, 0, 0),
                         ends_at: jiff::civil::time(16, 0, 0, 0),
                         break_minutes: 0,
+                        break_window: None,
                     },
                 )
                 .await

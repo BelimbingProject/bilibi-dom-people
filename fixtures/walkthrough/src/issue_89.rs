@@ -260,6 +260,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     starts_at: time(9, 0, 0, 0),
                     ends_at: time(17, 0, 0, 0),
                     break_minutes: 60,
+                    break_window: None,
                 },
             )
             .await,

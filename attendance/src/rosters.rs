@@ -214,6 +214,44 @@ impl Attendance {
         value: RosterValue,
     ) -> Result<Applied<Option<RosterEntry>>> {
         lock(tx, scope, company_id, ROSTER_MANAGE).await?;
+        self.plan_roster_entry_locked(tx, scope, company_id, employee_id, on_date, value)
+            .await
+    }
+    /// Many entries for one company in one transaction: one lock, one plan
+    /// slot, and all entries commit or none do.
+    pub(crate) async fn plan_roster_entries_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        entries: &[(i64, Date, RosterValue)],
+    ) -> Result<Vec<Applied<Option<RosterEntry>>>> {
+        lock(tx, scope, company_id, ROSTER_MANAGE).await?;
+        let mut planned = Vec::with_capacity(entries.len());
+        for (employee_id, on_date, value) in entries {
+            planned.push(
+                self.plan_roster_entry_locked(
+                    tx,
+                    scope,
+                    company_id,
+                    *employee_id,
+                    *on_date,
+                    *value,
+                )
+                .await?,
+            );
+        }
+        Ok(planned)
+    }
+    async fn plan_roster_entry_locked(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        on_date: Date,
+        value: RosterValue,
+    ) -> Result<Applied<Option<RosterEntry>>> {
         self.workforce
             .lock_working_employee(tx, scope, company_id, employee_id)
             .await?;

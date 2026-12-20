@@ -506,6 +506,55 @@ impl Attendance {
         shifts::insert(tx, scope.tenant(), company_id, valid).await
     }
 
+    /// Rewrites a shift template's code, name, hours and break
+    /// (`people.attendance.rules.manage`). Rostered days keep the template
+    /// id, so planned and published entries follow the new hours. Refused
+    /// values are `Invalid` field errors; a template of another company or
+    /// missing is `NotFound`.
+    pub async fn update_shift_template(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company_id: i64,
+        template_id: i64,
+        new: &NewShiftTemplate,
+    ) -> Result<ShiftTemplate> {
+        let client = db.get_mut().await.map_err(Error::from)?;
+        bilibi_people_workforce::authorization::authorize(
+            &**client,
+            scope,
+            company_id,
+            RULES_MANAGE,
+        )
+        .await?;
+        shifts::validate(new).map_err(AttendanceError::Invalid)?;
+        let mut tx = self
+            .mutations
+            .begin(
+                client,
+                scope.mutation_context("people.attendance.update_shift_template"),
+            )
+            .await?;
+        let template = self
+            .update_shift_template_in(&mut tx, scope, company_id, template_id, new)
+            .await?;
+        tx.commit().await?;
+        Ok(template)
+    }
+
+    pub(crate) async fn update_shift_template_in(
+        &self,
+        tx: &mut bilibi_database::MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        template_id: i64,
+        new: &NewShiftTemplate,
+    ) -> Result<ShiftTemplate> {
+        let valid = shifts::validate(new).map_err(AttendanceError::Invalid)?;
+        access::lock_rules_company(tx, scope, company_id).await?;
+        shifts::update(tx, scope, company_id, template_id, valid).await
+    }
+
     /// Retires or reactivates a shift template
     /// (`people.attendance.rules.manage`): `status` is `active` or
     /// `retired`, else `InvalidStatus`; a template of another company or
