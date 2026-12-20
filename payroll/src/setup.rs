@@ -23,6 +23,51 @@ impl Payroll {
             runs: store::list(&**c, scope, company, Kind::Run).await?,
         })
     }
+    /// Every frozen run; requires VIEW on a live company. Newest run last.
+    pub async fn runs(&self, db: &Db, scope: &Scope, company: i64) -> Result<Vec<Run>> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.authorize(&**c, scope, company, VIEW).await?;
+        self.runs_on(&**c, scope, company).await
+    }
+    /// One run with its frozen snapshot; requires VIEW on a live company.
+    pub async fn run(&self, db: &Db, scope: &Scope, company: i64, run_id: i64) -> Result<Run> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.authorize(&**c, scope, company, VIEW).await?;
+        self.run_on(&**c, scope, company, run_id).await
+    }
+    /// Runs on an already-authorized connection (the caller checked the grant).
+    pub(crate) async fn runs_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+    ) -> Result<Vec<Run>> {
+        store::list(c, scope, company, Kind::Run).await
+    }
+    /// One run on an already-authorized connection (the caller checked the grant).
+    pub(crate) async fn run_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+    ) -> Result<Run> {
+        store::get(c, scope, company, Kind::Run, run_id)
+            .await?
+            .ok_or(PayrollError::NotFound)
+    }
+    /// One pay window on an already-authorized connection.
+    pub(crate) async fn period_on(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        period_id: i64,
+    ) -> Result<Period> {
+        store::get(c, scope, company, Kind::Period, period_id)
+            .await?
+            .ok_or(PayrollError::RunUnavailable)
+    }
     /// Both settings change atomically. Currency codes are explicit, uppercase and deduplicated.
     pub async fn put_settings(
         &self,

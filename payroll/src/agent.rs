@@ -1,14 +1,15 @@
 //! Reviewed payroll writes. The pages and AI Connect both call these operations.
 //! The commit runs the Payroll facade on the plan's transaction.
 use crate::agent_input::*;
+use crate::store::{self, Kind};
 use crate::{
-    Applied, NewAttendanceAllowanceMapping, NewClassification, NewContribution, NewItem,
-    NewMapping, NewPeriod, Payroll, PayrollError, APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE,
-    MODULE, VIEW,
+    Applied, Classification, Item, NewAttendanceAllowanceMapping, NewClassification,
+    NewContribution, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run, APPROVE,
+    ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{
-    plans::PlanAuthority, Channels, Definitions, Handler, Operation, OperationClient,
-    OperationFuture, PrepareFuture, WriteHandler, DEFINITIONS,
+    plans::PlanAuthority, Channels, CreatedRecord, Definitions, Guide, Handler, Operation,
+    OperationClient, OperationFuture, PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -227,6 +228,78 @@ fn contribution(
     })
 }
 
+/// What a plan or list shows about a frozen run without its whole snapshot.
+fn run_plan(run: &Run) -> Value {
+    let period = &run.snapshot["period"];
+    json!({
+        "run_id": run.id,
+        "period_id": run.period_id,
+        "period_code": period["code"],
+        "starts_on": period["starts_on"],
+        "ends_on": period["ends_on"],
+        "pay_on": period["pay_on"],
+        "country": run.country,
+        "currency": run.currency,
+        "locked": run.locked_at.is_some(),
+        "locked_at": run.locked_at,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompanyInput {
+    company_id: i64,
+}
+
+struct ListRuns;
+impl ReadHandler for ListRuns {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input = parse::<CompanyInput>(value)?;
+            allow(client, scope, input.company_id, VIEW).await?;
+            let connection = client.sql_client().await?;
+            let runs = facade()?
+                .runs_on(connection, scope, input.company_id)
+                .await
+                .map_err(refusal)?;
+            let output: Vec<Value> = runs.iter().map(run_plan).collect();
+            Ok(json!(output).into())
+        })
+    }
+}
+
+struct GetRun;
+impl ReadHandler for GetRun {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input = parse::<RunInput>(value)?;
+            allow(client, scope, input.company_id, VIEW).await?;
+            let connection = client.sql_client().await?;
+            let run = facade()?
+                .run_on(connection, scope, input.company_id, input.run_id)
+                .await
+                .map_err(refusal)?;
+            Ok(json!(run).into())
+        })
+    }
+}
+
 fn saved<T: serde::Serialize>(applied: Applied<T>, id: impl FnOnce(&T) -> i64) -> (Value, Value) {
     let (row, changed) = match applied {
         Applied::Wrote(row) => (row, true),
@@ -270,6 +343,30 @@ impl WriteHandler for PayrollWrite {
     fn requires_single_owner_plan(&self) -> bool {
         true
     }
+    fn creates(&self) -> Option<CreatedRecord> {
+        let kind = match self.action {
+            "settings" | "lock" => return None,
+            "classification" => "payroll_classification",
+            "item" => "payroll_item",
+            "period" => "payroll_period",
+            "mapping" => "payroll_mapping",
+            "attendance" => "payroll_attendance_mapping",
+            "freeze" => "payroll_run",
+            "calculate" => "payroll_calculation",
+            "approve" | "reject" => "payroll_decision",
+            "intake" | "intake_mapped" | "intake_attendance" => "payroll_contribution",
+            _ => return None,
+        };
+        Some(CreatedRecord {
+            kind,
+            id_pointer: "/id",
+        })
+    }
+    /// Only the plain catalog creates are bulk import targets; a frozen run,
+    /// a calculation and a decision are steps, not rows to import.
+    fn creates_import_target(&self) -> bool {
+        !matches!(self.action, "freeze" | "calculate" | "approve" | "reject")
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -277,65 +374,240 @@ impl WriteHandler for PayrollWrite {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let company_id = match self.action {
-                "settings" => parse::<SettingsInput>(value)?.company_id,
+            // Parse every field the commit reads, then echo the row it would save
+            // and check the referenced records exist. Previews only read.
+            let (company_id, mut planned) = match self.action {
+                "settings" => {
+                    let input = parse::<SettingsInput>(value)?;
+                    (
+                        input.company_id,
+                        json!({"country": input.country, "currencies": input.currencies}),
+                    )
+                }
                 "classification" => {
                     let input = parse::<VersionInput>(value)?;
-                    date("effective_from", &input.effective_from)?;
-                    end_date(&input.effective_to)?;
-                    input.company_id
+                    (
+                        input.company_id,
+                        json!({
+                            "code": input.code,
+                            "name": input.name,
+                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
+                        }),
+                    )
                 }
                 "item" => {
                     let input = parse::<ItemInput>(value)?;
-                    date("effective_from", &input.effective_from)?;
-                    end_date(&input.effective_to)?;
-                    amount(&input.amount)?;
-                    input.company_id
+                    (
+                        input.company_id,
+                        json!({
+                            "code": input.code,
+                            "name": input.name,
+                            "classification_id": input.classification_id,
+                            "currency": input.currency,
+                            "amount": amount(&input.amount)?.to_string(),
+                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
+                        }),
+                    )
                 }
                 "period" => {
                     let input = parse::<PeriodInput>(value)?;
-                    date("starts_on", &input.starts_on)?;
-                    date("ends_on", &input.ends_on)?;
-                    date("pay_on", &input.pay_on)?;
-                    input.company_id
+                    (
+                        input.company_id,
+                        json!({
+                            "code": input.code,
+                            "starts_on": date("starts_on", &input.starts_on)?.to_string(),
+                            "ends_on": date("ends_on", &input.ends_on)?.to_string(),
+                            "pay_on": date("pay_on", &input.pay_on)?.to_string(),
+                        }),
+                    )
                 }
                 "mapping" => {
                     let input = parse::<MappingInput>(value)?;
-                    date("effective_from", &input.effective_from)?;
-                    end_date(&input.effective_to)?;
-                    input.company_id
+                    (
+                        input.company_id,
+                        json!({
+                            "source_kind": input.source_kind,
+                            "source_key": input.source_key,
+                            "item_id": input.item_id,
+                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
+                        }),
+                    )
                 }
                 "attendance" => {
                     let input = parse::<AttendanceInput>(value)?;
-                    date("effective_from", &input.effective_from)?;
-                    end_date(&input.effective_to)?;
-                    input.company_id
+                    (
+                        input.company_id,
+                        json!({
+                            "attendance_rule_code": input.attendance_rule_code,
+                            "item_id": input.item_id,
+                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
+                        }),
+                    )
                 }
-                "freeze" => parse::<FreezeInput>(value)?.company_id,
-                "lock" | "calculate" => parse::<RunInput>(value)?.company_id,
-                "approve" | "reject" => parse::<DecideInput>(value)?.company_id,
+                "freeze" => {
+                    let input = parse::<FreezeInput>(value)?;
+                    (
+                        input.company_id,
+                        json!({"period_id": input.period_id, "currency": input.currency}),
+                    )
+                }
+                "lock" | "calculate" => {
+                    let input = parse::<RunInput>(value)?;
+                    (input.company_id, json!({"run_id": input.run_id}))
+                }
+                "approve" | "reject" => {
+                    let input = parse::<DecideInput>(value)?;
+                    (
+                        input.company_id,
+                        json!({
+                            "run_id": input.run_id,
+                            "reason": input.reason,
+                            "outcome": if self.action == "approve" { "approved" } else { "rejected" },
+                        }),
+                    )
+                }
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
-                    date("on_date", &input.on_date)?;
-                    units(&input.units)?;
-                    input.company_id
+                    let units = units(&input.units)?.to_string();
+                    (
+                        input.company_id,
+                        json!({
+                            "run_id": input.run_id,
+                            "contribution": {
+                                "employee_id": input.employee_id,
+                                "item_id": input.item_id,
+                                "source_key": input.source_key,
+                                "evidence": input.evidence,
+                                "on_date": date("on_date", &input.on_date)?.to_string(),
+                                "units": units,
+                                "direction": input.direction,
+                            },
+                        }),
+                    )
                 }
                 "intake_mapped" => {
                     let input = parse::<MappedInput>(value)?;
-                    date("on_date", &input.on_date)?;
-                    units(&input.units)?;
-                    input.company_id
+                    let units = units(&input.units)?.to_string();
+                    (
+                        input.company_id,
+                        json!({
+                            "run_id": input.run_id,
+                            "contribution": {
+                                "employee_id": input.employee_id,
+                                "source_kind": input.source_kind,
+                                "mapping_source": input.mapping_source,
+                                "source_key": input.source_key,
+                                "evidence": input.evidence,
+                                "on_date": date("on_date", &input.on_date)?.to_string(),
+                                "units": units,
+                                "direction": input.direction,
+                            },
+                        }),
+                    )
                 }
                 "intake_attendance" => {
                     let input = parse::<AllowanceInput>(value)?;
-                    date("on_date", &input.on_date)?;
-                    units(&input.units)?;
-                    input.company_id
+                    let units = units(&input.units)?.to_string();
+                    (
+                        input.company_id,
+                        json!({
+                            "run_id": input.run_id,
+                            "contribution": {
+                                "employee_id": input.employee_id,
+                                "mapping_source": input.mapping_source,
+                                "source_key": input.source_key,
+                                "evidence": input.evidence,
+                                "on_date": date("on_date", &input.on_date)?.to_string(),
+                                "units": units,
+                                "direction": input.direction,
+                            },
+                        }),
+                    )
                 }
                 _ => return Err(Error::Invalid.into()),
             };
             allow(client, scope, company_id, self.capability).await?;
-            Ok(json!({"company_id": company_id}).into())
+            let connection = client.sql_client().await?;
+            let payroll = facade()?;
+            planned["company_id"] = json!(company_id);
+            match self.action {
+                "freeze" => {
+                    let period_id = planned["period_id"].as_i64().ok_or(Error::Invalid)?;
+                    let currency = planned["currency"]
+                        .as_str()
+                        .ok_or(Error::Invalid)?
+                        .to_owned();
+                    let (country, currencies) = payroll
+                        .configuration(connection, scope, company_id)
+                        .await
+                        .map_err(refusal)?;
+                    if country.trim().is_empty() || !currencies.contains(&currency) {
+                        return Err(refusal(PayrollError::RunUnavailable));
+                    }
+                    let runs = payroll
+                        .runs_on(connection, scope, company_id)
+                        .await
+                        .map_err(refusal)?;
+                    if runs
+                        .iter()
+                        .any(|r| r.period_id == period_id && r.currency == currency)
+                    {
+                        return Err(refusal(PayrollError::RunUnavailable));
+                    }
+                    planned["period"] = json!(payroll
+                        .period_on(connection, scope, company_id, period_id)
+                        .await
+                        .map_err(refusal)?);
+                    planned["country"] = json!(country);
+                }
+                "lock" | "calculate" | "approve" | "reject" | "intake" | "intake_mapped"
+                | "intake_attendance" => {
+                    let run_id = planned["run_id"].as_i64().ok_or(Error::Invalid)?;
+                    let run = payroll
+                        .run_on(connection, scope, company_id, run_id)
+                        .await
+                        .map_err(refusal)?;
+                    planned["run"] = run_plan(&run);
+                }
+                "item" => {
+                    let id = planned["classification_id"]
+                        .as_i64()
+                        .ok_or(Error::Invalid)?;
+                    let found: Option<Classification> =
+                        store::get(connection, scope, company_id, Kind::Classification, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidItem));
+                    }
+                }
+                "mapping" => {
+                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let found: Option<Item> =
+                        store::get(connection, scope, company_id, Kind::Item, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidMapping));
+                    }
+                }
+                "attendance" => {
+                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let found: Option<Item> =
+                        store::get(connection, scope, company_id, Kind::Item, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidAttendanceMapping));
+                    }
+                }
+                _ => {}
+            }
+            Ok(planned.into())
         })
     }
     fn commit<'a>(
@@ -719,6 +991,10 @@ const DOCUMENT_CHANNELS: Channels = Channels::Only {
     reason: "Generating a payroll PDF reserves an Artifact outside the write transaction before linking provenance.",
 };
 
+fn company_schema() -> Value {
+    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
+}
+
 macro_rules! payroll_op {
     ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr) => {
         Operation {
@@ -748,6 +1024,31 @@ inventory::submit! {
             payroll_op!("people.payroll.period.create", "Add a pay period", "period", MANAGE, period_schema, &[]),
             payroll_op!("people.payroll.mapping.create", "Add a pay-item mapping", "mapping", MANAGE, mapping_schema, &[]),
             payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema, &[]),
+            Operation {
+                key: "people.payroll.run.list",
+                title: "List payroll runs",
+                summary: "List a company's frozen payroll runs with their period, currency and lock state.",
+                keywords: &["payroll", "run", "list", "period", "setup"],
+                capability: VIEW,
+                input: company_schema,
+                output: || json!({"type": "array", "description": "Runs in stable id order: {run_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, locked_at}."}),
+                handler: Handler::Read(&ListRuns),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            Operation {
+                key: "people.payroll.run.get",
+                title: "Read a payroll run",
+                summary: "Read one frozen payroll run, its snapshot and lock state.",
+                keywords: &["payroll", "run", "read", "detail", "snapshot"],
+                capability: VIEW,
+                input: run_schema,
+                output: || json!({"type": "object", "description": "The run: id, period_id, country, currency, snapshot, locked_at and locked_by_actor_id."}),
+                handler: Handler::Read(&GetRun),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            payroll_op!("people.payroll.run.create", "Create a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),
             payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
@@ -781,6 +1082,13 @@ inventory::submit! {
                 step_up: &[],
             },
         ],
-        guides: &[],
+        guides: &[Guide {
+            key: "people.payroll",
+            title: "Payroll runs",
+            summary: "Set up pay definitions, create a run for a period, record contributions, calculate, get it approved and produce payslips.",
+            keywords: &["payroll", "run", "salary", "payslip", "contribution", "calculate", "approve"],
+            capability: VIEW,
+            body: include_str!("../guide.md"),
+        }],
     })
 }
