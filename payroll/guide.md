@@ -18,6 +18,10 @@ Definitions are append-only. Add a new version with new effective dates instead 
 
 Find the runs you already have with `people.payroll.run.list`, and read one with `people.payroll.run.get`. Each shows its period, currency and whether it is locked.
 
+## 2b. Give one employee their own rate
+
+`people.payroll.employee_rate.create` sets one employee's rate for one pay item over an effective range; `people.payroll.employee_rate.list` shows the history. A run uses the employee's rate in force on each contribution's date instead of the item's, so a salary is a rate, not a unit quantity. A later rate closes an open-ended earlier one the day before it starts; other overlaps are refused, and a later rate never changes a run that was already created.
+
 ## 3. Record contributions
 
 `people.payroll.run.intake` records one earning, deduction or employer contribution for an employment id against a frozen pay item. `people.payroll.run.intake_mapped` picks the item from a frozen Leave or Claims mapping, and `people.payroll.run.intake_attendance` earns at the rate of a frozen Attendance allowance mapping. Use a stable `source_key` per fact: repeating the same key and facts returns the original row. The date must fall inside the period and the item's effective dates, and the employee must still be working in the company.

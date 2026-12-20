@@ -14,12 +14,14 @@ impl Runs {
     pub(crate) fn new(
         payroll: Arc<Payroll>,
         currencies: Arc<bilibi_currency::Currencies>,
+        workforce: Arc<bilibi_people_workforce::Workforce>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         Self(Arc::new(Core {
             display: bilibi_datetime::DisplayPolicy::new(payroll.settings.clone()),
             payroll,
             currencies,
+            workforce,
             contracts,
         }))
     }

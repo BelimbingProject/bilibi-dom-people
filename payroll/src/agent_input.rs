@@ -34,6 +34,17 @@ pub(crate) struct ItemInput {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct EmployeeRateInput {
+    pub(crate) company_id: i64,
+    pub(crate) employee_id: i64,
+    pub(crate) item_id: i64,
+    pub(crate) rate: String,
+    pub(crate) effective_from: String,
+    #[serde(default)]
+    pub(crate) effective_to: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PeriodInput {
     pub(crate) company_id: i64,
     pub(crate) code: String,
@@ -154,6 +165,16 @@ pub(crate) fn item_schema() -> Value {
         "classification_id":{"type":"integer","minimum":1},
         "currency":{"type":"string","maxLength":3},
         "amount":{"type":"string","maxLength":40},
+        "effective_from":{"type":"string","format":"date"},
+        "effective_to":{"type":"string","format":"date"}
+    }})
+}
+pub(crate) fn employee_rate_schema() -> Value {
+    json!({"type":"object","required":["company_id","employee_id","item_id","rate","effective_from"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1,"description":"A current working employment id in the company."},
+        "item_id":{"type":"integer","minimum":1,"description":"The pay item this rate is for."},
+        "rate":{"type":"string","maxLength":40,"description":"Exact decimal rate per unit, at most six decimal places."},
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"}
     }})

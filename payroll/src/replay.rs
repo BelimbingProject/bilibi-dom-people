@@ -1,5 +1,5 @@
 //! Bilimbi Payroll.Replay: pure exact arithmetic over frozen data, no live reads.
-use crate::{Contribution, Item, PayrollError, Result, Run};
+use crate::{Contribution, EmployeeRate, Item, PayrollError, Result, Run};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,11 @@ pub(crate) fn amount(text: &str) -> Result<Decimal> {
 }
 pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
+    // Runs frozen before employee rates existed carry no key; they keep the item rate.
+    let rates: Vec<EmployeeRate> = match run.snapshot.get("employee_rates") {
+        Some(value) if !value.is_null() => crate::store::decode(value.clone())?,
+        _ => Vec::new(),
+    };
     let mut lines = Vec::new();
     let mut totals: BTreeMap<i64, [Decimal; 3]> = BTreeMap::new();
     for input in inputs {
@@ -49,10 +54,17 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
             .ok_or(PayrollError::IntakeUnavailable)?;
         let units =
             Decimal::from_str_exact(&input.units).map_err(|_| PayrollError::DecimalRange)?;
-        let product = multiply(&item.amount, units)?;
+        // The employee's own rate in force on the contribution's date wins
+        // over the item's.
+        let rate = rates
+            .iter()
+            .find(|r| in_force(r, input.employee_id, input.item_id, &input.on_date))
+            .map(|r| r.rate.as_str())
+            .unwrap_or(&item.amount);
+        let product = multiply(rate, units)?;
         let mut line = serde_json::to_value(input).map_err(|_| bilibi_database::Error::Internal)?;
         line["item_code"] = json!(item.code);
-        line["rate"] = json!(item.amount);
+        line["rate"] = json!(rate);
         line["amount"] = json!(product.to_string());
         lines.push(line);
         let index = match input.direction.as_str() {
@@ -72,6 +84,31 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
     }).collect::<Result<Vec<_>>>()?;
     Ok(json!({"version":1,"lines":lines,"totals":totals}))
 }
+/// A rate version covers this employee, item and date.
+fn in_force(rate: &EmployeeRate, employee_id: i64, item_id: i64, on_date: &str) -> bool {
+    rate.employee_id == employee_id
+        && rate.item_id == item_id
+        && rate.effective_from.as_str() <= on_date
+        && rate.effective_to.as_deref().is_none_or(|to| on_date <= to)
+}
+
+/// The frozen employee rate for one contribution date, if the snapshot has one.
+pub(crate) fn frozen_rate(
+    snapshot: &Value,
+    employee_id: i64,
+    item_id: i64,
+    on_date: &str,
+) -> Result<Option<String>> {
+    let rates: Vec<EmployeeRate> = match snapshot.get("employee_rates") {
+        Some(value) if !value.is_null() => crate::store::decode(value.clone())?,
+        _ => Vec::new(),
+    };
+    Ok(rates
+        .iter()
+        .find(|r| in_force(r, employee_id, item_id, on_date))
+        .map(|r| r.rate.clone()))
+}
+
 /// Explicitly sort at every object level, even if another crate enables
 /// serde_json/preserve_order later. Arrays retain their documented order.
 pub(crate) fn canonical(value: &Value) -> String {

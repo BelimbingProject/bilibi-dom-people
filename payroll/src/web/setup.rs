@@ -16,6 +16,7 @@ struct View<'a> {
     items: Html,
     periods: Html,
     mappings: Html,
+    rates: Html,
     runs: Html,
     confirm: Html,
     mappings_focus: bool,
@@ -91,6 +92,25 @@ impl State {
                     value["amount"] = serde_json::json!(d.get("amount"));
                     ("people.payroll.item.create", value)
                 }
+                "create_employee_rate" => {
+                    let employee_id = d.id("employee_id").ok_or(PayrollError::EmployeeNotFound)?;
+                    let item_id = d.id("item_id").ok_or(PayrollError::InvalidItem)?;
+                    let rate: rust_decimal::Decimal = d
+                        .get("rate")
+                        .parse()
+                        .map_err(|_| PayrollError::InvalidItem)?;
+                    let mut value = serde_json::json!({
+                        "company_id": company,
+                        "employee_id": employee_id,
+                        "item_id": item_id,
+                        "rate": rate.to_string(),
+                        "effective_from": d.date("effective_from")?.to_string(),
+                    });
+                    if let Some(to) = d.until()? {
+                        value["effective_to"] = serde_json::json!(to.to_string());
+                    }
+                    ("people.payroll.employee_rate.create", value)
+                }
                 "create_period" => {
                     let starts_on = d.date("starts_on")?;
                     let ends_on = d.date("ends_on")?;
@@ -153,6 +173,7 @@ impl State {
             items: Html::EMPTY,
             periods: Html::EMPTY,
             mappings: Html::EMPTY,
+            rates: Html::EMPTY,
             runs: Html::EMPTY,
             confirm: self.confirm()?,
             mappings_focus: self.operation == "mappings",
@@ -163,6 +184,7 @@ impl State {
             view.items = self.items(data)?;
             view.periods = self.periods(data)?;
             view.mappings = self.mappings(data)?;
+            view.rates = self.rates(data)?;
             view.runs = self.runs(data)?;
         }
         view.render().map_err(|_| Error::Internal)
@@ -370,6 +392,93 @@ impl State {
                     ],
                 "Add period",
             )?);
+        }
+        card("", body)
+    }
+    fn employee_label(&self, id: i64) -> String {
+        self.employees
+            .iter()
+            .find(|(value, _)| *value == id.to_string())
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+    fn rates(&self, data: &Setup) -> Result<Html> {
+        let mut body = heading(
+            "payroll-rates",
+            "Employee pay rates",
+            "One rate per employee and pay item.",
+        )?;
+        body.push(
+            &self.tables["rates"].render(
+                "Employee pay rates",
+                data.rates
+                    .iter()
+                    .map(|r| {
+                        row("rate", r.id)
+                            .slot("employee", Html::text(&self.employee_label(r.employee_id)))
+                            .slot("item", Html::text(&item_name(&data.items, r.item_id)))
+                            .slot(
+                                "rate",
+                                Html::text(&format!(
+                                    "{} {}",
+                                    super::group_decimal(&r.rate),
+                                    data.items
+                                        .iter()
+                                        .find(|i| i.id == r.item_id)
+                                        .map(|i| i.currency.as_str())
+                                        .unwrap_or("")
+                                )),
+                            )
+                            .slot(
+                                "effective",
+                                Html::text(&effective(
+                                    &r.effective_from,
+                                    r.effective_to.as_deref(),
+                                )),
+                            )
+                    })
+                    .collect(),
+                "No employee pay rates yet.",
+                "rates-empty",
+            )?,
+        );
+        if self.can_manage && data.items.is_empty() {
+            body.push(&render(&ActionLink {
+                id: "rate-item-hint",
+                href: "#payroll-items",
+                body: Html::text("Add a pay item before assigning rates."),
+                ..ActionLink::default()
+            })?);
+        } else if self.can_manage {
+            let e = "create_employee_rate";
+            let employee = if self.employees.is_empty() {
+                self.field(e, "record", "employee_id", "Employment id")
+                    .required()
+            } else {
+                self.select(
+                    e,
+                    "record",
+                    "employee_id",
+                    "Employee",
+                    self.employees.clone(),
+                )
+            };
+            let mut fields = vec![
+                employee,
+                self.select(
+                    e,
+                    "record",
+                    "item_id",
+                    "Pay item",
+                    data.items
+                        .iter()
+                        .map(|r| (r.id.to_string(), format!("{} · {}", r.name, r.currency)))
+                        .collect(),
+                ),
+                self.field(e, "record", "rate", "Exact rate").required(),
+            ];
+            fields.extend(self.dates(e, "record"));
+            body.push(&self.form("employee-rate-form", e, fields, "Add employee rate")?);
         }
         card("", body)
     }
@@ -709,9 +818,6 @@ pub(super) fn item_name(items: &[crate::Item], id: i64) -> String {
         .map(|i| i.name.clone())
         .unwrap_or_else(|| "Unavailable item".into())
 }
-fn currency_options(currencies: &[String]) -> Vec<(String, String)> {
-    currencies.iter().map(|c| (c.clone(), c.clone())).collect()
-}
 
 // Phoenix's original form prefixes remain the stable focus/error targets.
 fn field_id(event: &str, key: &str) -> String {
@@ -720,6 +826,7 @@ fn field_id(event: &str, key: &str) -> String {
         "create_classification" => "payroll-classification",
         "create_item" => "payroll-item",
         "create_period" => "payroll-period",
+        "create_employee_rate" => "payroll-employee-rate",
         "create_mapping" => "payroll-mapping",
         "create_run" => "payroll-run",
         _ => "payroll-attendance-mapping",

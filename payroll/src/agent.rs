@@ -3,9 +3,9 @@
 use crate::agent_input::*;
 use crate::store::{self, Kind};
 use crate::{
-    Applied, Classification, Item, NewAttendanceAllowanceMapping, NewClassification,
-    NewContribution, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run, APPROVE,
-    ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
+    Applied, Classification, EmployeeRate, Item, NewAttendanceAllowanceMapping, NewClassification,
+    NewContribution, NewEmployeeRate, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run,
+    APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     plans::PlanAuthority, Channels, CreatedRecord, Definitions, Guide, Handler, Operation,
@@ -143,6 +143,7 @@ fn field_name(key: &str) -> &'static str {
         "ends_on" => "ends_on",
         "evidence" => "evidence",
         "item_id" => "item_id",
+        "rate" => "rate",
         "mapping_source" => "mapping_source",
         "name" => "name",
         "on_date" => "on_date",
@@ -276,6 +277,30 @@ impl ReadHandler for ListRuns {
     }
 }
 
+struct ListEmployeeRates;
+impl ReadHandler for ListEmployeeRates {
+    fn owner(&self) -> &'static str {
+        MODULE
+    }
+    fn call<'a>(
+        &'a self,
+        client: &'a dyn OperationClient,
+        scope: &'a Scope,
+        value: &'a Value,
+    ) -> OperationFuture<'a> {
+        Box::pin(async move {
+            let input = parse::<CompanyInput>(value)?;
+            allow(client, scope, input.company_id, VIEW).await?;
+            let connection = client.sql_client().await?;
+            let rates = facade()?
+                .employee_rates_on(connection, scope, input.company_id)
+                .await
+                .map_err(refusal)?;
+            Ok(json!(rates).into())
+        })
+    }
+}
+
 struct GetRun;
 impl ReadHandler for GetRun {
     fn owner(&self) -> &'static str {
@@ -349,6 +374,7 @@ impl WriteHandler for PayrollWrite {
             "classification" => "payroll_classification",
             "item" => "payroll_item",
             "period" => "payroll_period",
+            "employee_rate" => "payroll_employee_rate",
             "mapping" => "payroll_mapping",
             "attendance" => "payroll_attendance_mapping",
             "freeze" => "payroll_run",
@@ -420,6 +446,19 @@ impl WriteHandler for PayrollWrite {
                             "starts_on": date("starts_on", &input.starts_on)?.to_string(),
                             "ends_on": date("ends_on", &input.ends_on)?.to_string(),
                             "pay_on": date("pay_on", &input.pay_on)?.to_string(),
+                        }),
+                    )
+                }
+                "employee_rate" => {
+                    let input = parse::<EmployeeRateInput>(value)?;
+                    (
+                        input.company_id,
+                        json!({
+                            "employee_id": input.employee_id,
+                            "item_id": input.item_id,
+                            "rate": amount(&input.rate)?.to_string(),
+                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
+                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
                         }),
                     )
                 }
@@ -595,6 +634,41 @@ impl WriteHandler for PayrollWrite {
                         return Err(refusal(PayrollError::InvalidMapping));
                     }
                 }
+                "employee_rate" => {
+                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let employee = planned["employee_id"].as_i64().ok_or(Error::Invalid)?;
+                    let from = planned["effective_from"]
+                        .as_str()
+                        .ok_or(Error::Invalid)?
+                        .to_owned();
+                    let to = planned["effective_to"].as_str().map(str::to_owned);
+                    let found: Option<Item> =
+                        store::get(connection, scope, company_id, Kind::Item, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidItem));
+                    }
+                    let existing: Vec<EmployeeRate> =
+                        store::list(connection, scope, company_id, Kind::EmployeeRate)
+                            .await
+                            .map_err(refusal)?;
+                    // A superseded open-ended version is allowed; any other overlap is not.
+                    if existing.iter().any(|r| {
+                        r.employee_id == employee
+                            && r.item_id == id
+                            && crate::input::overlaps(
+                                &from,
+                                to.as_deref(),
+                                &r.effective_from,
+                                r.effective_to.as_deref(),
+                            )
+                            && !(r.effective_to.is_none()
+                                && r.effective_from.as_str() < from.as_str())
+                    }) {
+                        return Err(refusal(PayrollError::OverlappingVersion));
+                    }
+                }
                 "attendance" => {
                     let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
                     let found: Option<Item> =
@@ -667,6 +741,28 @@ impl WriteHandler for PayrollWrite {
                                 classification_id: input.classification_id,
                                 currency: input.currency,
                                 amount: amount(&input.amount)?,
+                                effective_from: date("effective_from", &input.effective_from)?,
+                                effective_to: end_date(&input.effective_to)?,
+                            },
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    let receipt = json!({"id": row.id, "outcome": "saved"});
+                    visible(tx, scope, input.company_id, row, receipt)
+                        .await
+                        .map(Into::into)
+                }
+                "employee_rate" => {
+                    let input = parse::<EmployeeRateInput>(value)?;
+                    let row = payroll
+                        .create_employee_rate_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            &NewEmployeeRate {
+                                employee_id: input.employee_id,
+                                item_id: input.item_id,
+                                rate: amount(&input.rate)?,
                                 effective_from: date("effective_from", &input.effective_from)?,
                                 effective_to: end_date(&input.effective_to)?,
                             },
@@ -1021,6 +1117,19 @@ inventory::submit! {
             payroll_op!("people.payroll.settings.replace", "Replace payroll settings", "settings", MANAGE, settings_schema, &[]),
             payroll_op!("people.payroll.classification.create", "Add a pay classification", "classification", MANAGE, version_schema, &[]),
             payroll_op!("people.payroll.item.create", "Add a pay item", "item", MANAGE, item_schema, &[]),
+            Operation {
+                key: "people.payroll.employee_rate.list",
+                title: "List employee pay rates",
+                summary: "List a company's per-employee pay rates with their items and effective dates.",
+                keywords: &["payroll", "employee", "rate", "salary", "history"],
+                capability: VIEW,
+                input: company_schema,
+                output: || json!({"type": "array", "description": "Rate versions in stable id order: {id, employee_id, item_id, rate, effective_from, effective_to}."}),
+                handler: Handler::Read(&ListEmployeeRates),
+                channels: Channels::Every,
+                step_up: &[],
+            },
+            payroll_op!("people.payroll.employee_rate.create", "Add an employee pay rate", "employee_rate", MANAGE, employee_rate_schema, &[]),
             payroll_op!("people.payroll.period.create", "Add a pay period", "period", MANAGE, period_schema, &[]),
             payroll_op!("people.payroll.mapping.create", "Add a pay-item mapping", "mapping", MANAGE, mapping_schema, &[]),
             payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema, &[]),

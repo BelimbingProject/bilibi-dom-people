@@ -13,7 +13,7 @@ use bilibi_agent_api::{
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
-use bilibi_people_payroll::{NewClassification, NewItem, NewPeriod, Payroll};
+use bilibi_people_payroll::{NewClassification, NewEmployeeRate, NewItem, NewPeriod, Payroll};
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
 use bilibi_people_workforce::{NewEmployment, Workforce};
 use bilibi_tenancy::{ProofFuture, Scope};
@@ -188,6 +188,24 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
 
+    // The employee's own rate for this item: a run freezes it, and the
+    // calculation uses the version in force on the pay date.
+    let first_rate = payroll
+        .create_employee_rate(
+            &mut db,
+            &manager,
+            crate::COMPANY,
+            &NewEmployeeRate {
+                employee_id: employee.id,
+                item_id: item.id,
+                rate: Decimal::new(50, 0),
+                effective_from: date(2026, 1, 1),
+                effective_to: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+
     // The payroll guide is registered.
     let guide = registry
         .guide(&**db.get().await?, &manager, "people.payroll")
@@ -340,32 +358,117 @@ async fn run(url: &str) -> Result<()> {
     )?;
 
     // 6. Payroll create previews carry the saved row and created metadata.
-    let intake = plans
-        .preview(
+    let intake = [op(
+        "people.payroll.run.intake",
+        json!({
+            "company_id": crate::COMPANY,
+            "run_id": run_id,
+            "employee_id": employee.id,
+            "item_id": item.id,
+            "source_key": "agent-basic",
+            "evidence": "agent proof",
+            "on_date": "2026-01-15",
+            "units": "1.5",
+            "direction": "earning",
+        }),
+    )];
+    let intake_plan = plans
+        .preview(&mut db, &authority, &intake)
+        .await
+        .map_err(fail)?;
+    check(
+        intake_plan["valid"] == true
+            && intake_plan["results"][0]["preview"]["result"]["contribution"]["units"] == "1.5"
+            && intake_plan["results"][0]["preview"]["result"]["run"]["run_id"] == run_id,
+        format!("expected the planned contribution in the preview, got {intake_plan}"),
+    )?;
+
+    // 6b. The committed contribution calculates at the employee rate, and a
+    // later rate version never rewrites that calculation.
+    plans
+        .commit(&mut db, &manager, &authority, &intake)
+        .await
+        .map_err(fail)?;
+    payroll
+        .lock_run(&mut db, &manager, crate::COMPANY, run_id)
+        .await
+        .map_err(fail)?;
+    payroll
+        .calculate(&mut db, &manager, crate::COMPANY, run_id)
+        .await
+        .map_err(fail)?;
+    let output = payroll
+        .run_output(&mut db, &manager, crate::COMPANY, run_id)
+        .await
+        .map_err(fail)?;
+    let calculation = output
+        .calculation
+        .ok_or_else(|| fail("expected a calculation"))?;
+    let line = &calculation.snapshot["result"]["lines"][0];
+    check(
+        line["rate"] == "50.000000" && line["amount"] == "75.000000000000",
+        format!("expected the employee rate to price the line, got {line}"),
+    )?;
+    let digest = calculation.digest;
+    // The closing update stores a real instant whatever the session zone.
+    db.get()
+        .await?
+        .batch_execute("SET TIME ZONE 'Asia/Kuala_Lumpur'")
+        .await?;
+    payroll
+        .create_employee_rate(
             &mut db,
-            &authority,
-            &[op(
-                "people.payroll.run.intake",
-                json!({
-                    "company_id": crate::COMPANY,
-                    "run_id": run_id,
-                    "employee_id": employee.id,
-                    "item_id": item.id,
-                    "source_key": "agent-basic",
-                    "evidence": "agent proof",
-                    "on_date": "2026-01-15",
-                    "units": "1.5",
-                    "direction": "earning",
-                }),
-            )],
+            &manager,
+            crate::COMPANY,
+            &NewEmployeeRate {
+                employee_id: employee.id,
+                item_id: item.id,
+                rate: Decimal::new(60, 0),
+                effective_from: date(2026, 2, 1),
+                effective_to: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let after = payroll
+        .run_output(&mut db, &manager, crate::COMPANY, run_id)
+        .await
+        .map_err(fail)?;
+    check(
+        after.calculation.is_some_and(|c| c.digest == digest),
+        "expected a later rate version to leave the past calculation unchanged",
+    )?;
+    let clock = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT extract(epoch FROM updated_at)::bigint AS at, extract(epoch FROM now())::bigint AS now FROM people_payroll_employee_rates WHERE id=$1",
+            &[&first_rate.id],
+        )
+        .await?;
+    let (at, now): (i64, i64) = (clock.get("at"), clock.get("now"));
+    check(
+        (now - at).abs() < 120,
+        format!("expected a real closing instant in any session zone, got {at} vs {now}"),
+    )?;
+    db.get().await?.batch_execute("SET TIME ZONE 'UTC'").await?;
+    let rates = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.employee_rate.list",
+            &json!({"company_id": crate::COMPANY}),
         )
         .await
         .map_err(fail)?;
     check(
-        intake["valid"] == true
-            && intake["results"][0]["preview"]["result"]["contribution"]["units"] == "1.5"
-            && intake["results"][0]["preview"]["result"]["run"]["run_id"] == run_id,
-        format!("expected the planned contribution in the preview, got {intake}"),
+        rates["result"].as_array().is_some_and(|rows| {
+            rows.len() == 2
+                && rows[0]["id"] == first_rate.id
+                && rows[0]["rate"] == "50.000000"
+                && rows[0]["effective_to"] == "2026-01-31"
+        }),
+        format!("expected the first version closed by the raise, got {rates}"),
     )?;
 
     // 7. Attendance shift.create: a real preview and created metadata.

@@ -32,6 +32,20 @@ pub struct Item {
     pub effective_from: String,
     pub effective_to: Option<String>,
 }
+/// A per-employee rate for one pay item over an inclusive interval; `rate`
+/// is an exact six-place decimal string.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EmployeeRate {
+    pub id: i64,
+    pub created_by_actor_id: i64,
+    pub inserted_at: String,
+    pub updated_at: String,
+    pub employee_id: i64,
+    pub item_id: i64,
+    pub rate: String,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+}
 /// A nonoverlapping pay window with its explicit payment date.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Period {
@@ -101,6 +115,14 @@ pub struct NewItem {
     pub effective_to: Option<Date>,
 }
 #[derive(Clone, Debug)]
+pub struct NewEmployeeRate {
+    pub employee_id: i64,
+    pub item_id: i64,
+    pub rate: Decimal,
+    pub effective_from: Date,
+    pub effective_to: Option<Date>,
+}
+#[derive(Clone, Debug)]
 pub struct NewPeriod {
     pub code: String,
     pub starts_on: Date,
@@ -130,6 +152,7 @@ pub struct Setup {
     pub items: Vec<Item>,
     pub periods: Vec<Period>,
     pub mappings: Vec<Mapping>,
+    pub rates: Vec<EmployeeRate>,
     pub runs: Vec<Run>,
 }
 #[derive(Clone, Debug, Serialize)]

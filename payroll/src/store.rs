@@ -18,6 +18,7 @@ pub(crate) enum Kind {
     Decision,
     Entry,
     Document,
+    EmployeeRate,
 }
 impl Kind {
     pub(crate) fn table(self) -> &'static str {
@@ -33,6 +34,7 @@ impl Kind {
             Self::Decision => "people_payroll_decisions",
             Self::Entry => "people_payroll_calculation_entries",
             Self::Document => "people_payroll_documents",
+            Self::EmployeeRate => "people_payroll_employee_rates",
         }
     }
     fn fields(self) -> &'static [&'static str] {
@@ -82,6 +84,13 @@ impl Kind {
                 "amount",
             ],
             Self::Document => &["run_id", "employee_id", "artifact_id", "kind"],
+            Self::EmployeeRate => &[
+                "employee_id",
+                "item_id",
+                "rate",
+                "effective_from",
+                "effective_to",
+            ],
         }
     }
     fn projection(self) -> String {
@@ -92,7 +101,7 @@ impl Kind {
             Self::Calculation | Self::Decision | Self::Document => base.to_owned(),
             Self::Period => format!("{base} || jsonb_build_object('starts_on',to_char(t.starts_on,'YYYY-MM-DD'),'ends_on',to_char(t.ends_on,'YYYY-MM-DD'),'pay_on',to_char(t.pay_on,'YYYY-MM-DD'))"),
             Self::Run => format!("{base} || jsonb_build_object('locked_at',to_char(t.locked_at,'YYYY-MM-DD\"T\"HH24:MI:SS'))"),
-            _ => format!("{base} || jsonb_build_object('effective_from',to_char(t.effective_from,'YYYY-MM-DD'),'effective_to',to_char(t.effective_to,'YYYY-MM-DD')){}", if matches!(self, Self::Item) { " || jsonb_build_object('amount',t.amount::text)" } else { "" }),
+            _ => format!("{base} || jsonb_build_object('effective_from',to_char(t.effective_from,'YYYY-MM-DD'),'effective_to',to_char(t.effective_to,'YYYY-MM-DD')){}", match self { Self::Item => " || jsonb_build_object('amount',t.amount::text)", Self::EmployeeRate => " || jsonb_build_object('rate',t.rate::text)", _ => "" }),
         }
     }
 }
@@ -155,7 +164,7 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                 | "on_date" => "::text::date",
                 "classification_id" | "item_id" | "period_id" | "run_id" | "employee_id"
                 | "contribution_id" => "::bigint",
-                "amount" | "units" => "::numeric",
+                "amount" | "units" | "rate" => "::numeric",
                 "artifact_id" => "::uuid",
                 _ => "",
             };
@@ -191,6 +200,52 @@ pub(crate) async fn insert<T: DeserializeOwned>(
         })
         .await?;
     decode(value)
+}
+/// Closes an open-ended version on `last_day` (text date), recorded as an
+/// updated change. The guard trigger permits only this update.
+pub(crate) async fn close(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    kind: Kind,
+    id: i64,
+    last_day: &str,
+) -> Result<()> {
+    let tenant = scope.tenant();
+    let table = kind.table();
+    let projection = kind.projection();
+    let old: Value = tx
+        .sql()
+        .query_one(
+            &format!("SELECT {projection} FROM {table} t WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE"),
+            &[&tenant, &company, &id],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    let last_day = last_day.to_owned();
+    tx.mutate(move |sql| {
+        Box::pin(async move {
+            let new: Value = sql
+                .query_one(
+                    &format!("UPDATE {table} AS t SET effective_to=$4::text::date, updated_at=now() WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {projection}"),
+                    &[&tenant, &company, &id, &last_day],
+                )
+                .await?
+                .get(0);
+            Ok((
+                (),
+                vec![Change {
+                    kind: table.into(),
+                    id,
+                    old,
+                    new,
+                }],
+            ))
+        })
+    })
+    .await?;
+    Ok(())
 }
 pub(crate) async fn lock_run(
     tx: &mut MutationTransaction<'_>,

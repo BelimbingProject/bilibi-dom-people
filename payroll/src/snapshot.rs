@@ -163,7 +163,16 @@ impl Payroll {
         for (code, name) in mismatches {
             unmapped_sources.push(json!({"source_kind":"attendance","source_key":code,"name":name,"reason":"currency mismatch"}));
         }
-        let snapshot = json!({"period":period,"items":items,"classifications":classifications,"mappings":mappings,"attendance_mappings":attendance_mappings,"unmapped_sources":unmapped_sources});
+        let rates: Vec<EmployeeRate> =
+            store::list(tx.sql(), scope, company, Kind::EmployeeRate).await?;
+        let rates: Vec<_> = rates
+            .into_iter()
+            .filter(|r| {
+                ids.contains(&r.item_id)
+                    && effective(&period, &r.effective_from, r.effective_to.as_deref())
+            })
+            .collect();
+        let snapshot = json!({"period":period,"items":items,"classifications":classifications,"mappings":mappings,"attendance_mappings":attendance_mappings,"employee_rates":rates,"unmapped_sources":unmapped_sources});
         store::insert(tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await
     }
     /// Bilimbi's name for the same freeze; retained for page and follow-on callers.
