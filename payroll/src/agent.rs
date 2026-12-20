@@ -362,6 +362,11 @@ impl WriteHandler for PayrollWrite {
             id_pointer: "/id",
         })
     }
+    /// Only the plain catalog creates are bulk import targets; a frozen run,
+    /// a calculation and a decision are steps, not rows to import.
+    fn creates_import_target(&self) -> bool {
+        !matches!(self.action, "freeze" | "calculate" | "approve" | "reject")
+    }
     fn preview<'a>(
         &'a self,
         client: &'a dyn OperationClient,
@@ -580,7 +585,7 @@ impl WriteHandler for PayrollWrite {
                         return Err(refusal(PayrollError::InvalidItem));
                     }
                 }
-                "mapping" | "attendance" => {
+                "mapping" => {
                     let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
                     let found: Option<Item> =
                         store::get(connection, scope, company_id, Kind::Item, id)
@@ -588,6 +593,16 @@ impl WriteHandler for PayrollWrite {
                             .map_err(refusal)?;
                     if found.is_none() {
                         return Err(refusal(PayrollError::InvalidMapping));
+                    }
+                }
+                "attendance" => {
+                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let found: Option<Item> =
+                        store::get(connection, scope, company_id, Kind::Item, id)
+                            .await
+                            .map_err(refusal)?;
+                    if found.is_none() {
+                        return Err(refusal(PayrollError::InvalidAttendanceMapping));
                     }
                 }
                 _ => {}
