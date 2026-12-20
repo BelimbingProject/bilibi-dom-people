@@ -395,6 +395,13 @@ impl State {
         }
         card("", body)
     }
+    fn employee_label(&self, id: i64) -> String {
+        self.employees
+            .iter()
+            .find(|(value, _)| *value == id.to_string())
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
     fn rates(&self, data: &Setup) -> Result<Html> {
         let mut body = heading(
             "payroll-rates",
@@ -408,7 +415,7 @@ impl State {
                     .iter()
                     .map(|r| {
                         row("rate", r.id)
-                            .slot("employee", Html::text(&r.employee_id.to_string()))
+                            .slot("employee", Html::text(&self.employee_label(r.employee_id)))
                             .slot("item", Html::text(&item_name(&data.items, r.item_id)))
                             .slot("rate", Html::text(&super::group_decimal(&r.rate)))
                             .slot(
@@ -433,9 +440,20 @@ impl State {
             })?);
         } else if self.can_manage {
             let e = "create_employee_rate";
-            let mut fields = vec![
+            let employee = if self.employees.is_empty() {
                 self.field(e, "record", "employee_id", "Employment id")
-                    .required(),
+                    .required()
+            } else {
+                self.select(
+                    e,
+                    "record",
+                    "employee_id",
+                    "Employee",
+                    self.employees.clone(),
+                )
+            };
+            let mut fields = vec![
+                employee,
                 self.select(
                     e,
                     "record",

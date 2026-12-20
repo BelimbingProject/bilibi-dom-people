@@ -25,6 +25,7 @@ const NO_PERMISSION: &str = "You cannot change this company's payroll setup.";
 struct Core {
     payroll: Arc<Payroll>,
     currencies: Arc<bilibi_currency::Currencies>,
+    workforce: Arc<bilibi_people_workforce::Workforce>,
     display: bilibi_datetime::DisplayPolicy,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
 }
@@ -33,12 +34,14 @@ impl Pages {
     pub(crate) fn new(
         payroll: Arc<Payroll>,
         currencies: Arc<bilibi_currency::Currencies>,
+        workforce: Arc<bilibi_people_workforce::Workforce>,
         contracts: Arc<bilibi_agent_api::page::PageContracts>,
     ) -> Self {
         let display = bilibi_datetime::DisplayPolicy::new(payroll.settings.clone());
         Self(Arc::new(Core {
             payroll,
             currencies,
+            workforce,
             display,
             contracts,
         }))
@@ -207,6 +210,7 @@ struct State {
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     setup: Option<Setup>,
+    employees: Vec<(String, String)>,
     currency_options: Vec<bilibi_ui::Choice>,
     sources: Sources,
     attendance: Option<AttendanceAllowances>,
@@ -316,6 +320,7 @@ impl State {
             companies: vec![],
             company: None,
             setup: None,
+            employees: vec![],
             currency_options: vec![],
             sources: Sources::new(),
             attendance: None,
@@ -370,6 +375,25 @@ impl State {
                 "en",
             )
             .await?;
+        self.employees = match self.company_id {
+            Some(company) => self
+                .core
+                .workforce
+                .employees(&**c, scope, company)
+                .await
+                .ok()
+                .and_then(|read| read.require_current().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.reference.stable_id,
+                        format!("{} · {}", e.employee_number, e.display_name),
+                    )
+                })
+                .collect(),
+            None => vec![],
+        };
         self.setup = None;
         self.currency_options.clear();
         self.attendance = None;

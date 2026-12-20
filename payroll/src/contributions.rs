@@ -50,9 +50,9 @@ inventory::submit! { Module {
         crate::agent::bind(facade.clone())?;
         Ok(facade)
     } }, Service { id: crate::web::RUN_PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Runs::new(
-        s.get(SERVICE)?, s.get(bilibi_currency::SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
+        s.get(SERVICE)?, s.get(bilibi_currency::SERVICE)?, s.get(bilibi_people_workforce::SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
     ))))) }, Service { id: crate::web::PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-        s.get(SERVICE)?, s.get(bilibi_currency::SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
+        s.get(SERVICE)?, s.get(bilibi_currency::SERVICE)?, s.get(bilibi_people_workforce::SERVICE)?, s.get(bilibi_agent_api::page::SERVICE)?,
     ))))) }, Service { id: crate::download::SERVICE, factory: |s| Ok(Arc::new(
         bilibi_ui::download::DownloadService::<bilibi_tenancy::Scope, bilibi_database::Error>(
             Arc::new(crate::download::DocumentDownload { payroll: s.get(SERVICE)? })
