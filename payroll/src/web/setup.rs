@@ -406,7 +406,7 @@ impl State {
         let mut body = heading(
             "payroll-rates",
             "Employee pay rates",
-            "One rate per employee and pay item.",
+            "One rate per employee and pay item. A new version ends an earlier open-ended one the day before.",
         )?;
         body.push(
             &self.tables["rates"].render(
@@ -417,7 +417,18 @@ impl State {
                         row("rate", r.id)
                             .slot("employee", Html::text(&self.employee_label(r.employee_id)))
                             .slot("item", Html::text(&item_name(&data.items, r.item_id)))
-                            .slot("rate", Html::text(&super::group_decimal(&r.rate)))
+                            .slot(
+                                "rate",
+                                Html::text(&format!(
+                                    "{} {}",
+                                    super::group_decimal(&r.rate),
+                                    data.items
+                                        .iter()
+                                        .find(|i| i.id == r.item_id)
+                                        .map(|i| i.currency.as_str())
+                                        .unwrap_or("")
+                                )),
+                            )
                             .slot(
                                 "effective",
                                 Html::text(&effective(

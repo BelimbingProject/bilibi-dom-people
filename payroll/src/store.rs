@@ -228,7 +228,7 @@ pub(crate) async fn close(
         Box::pin(async move {
             let new: Value = sql
                 .query_one(
-                    &format!("UPDATE {table} AS t SET effective_to=$4::text::date, updated_at=(now() AT TIME ZONE 'UTC') WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {projection}"),
+                    &format!("UPDATE {table} AS t SET effective_to=$4::text::date, updated_at=now() WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {projection}"),
                     &[&tenant, &company, &id, &last_day],
                 )
                 .await?

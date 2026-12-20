@@ -410,6 +410,11 @@ async fn run(url: &str) -> Result<()> {
         format!("expected the employee rate to price the line, got {line}"),
     )?;
     let digest = calculation.digest;
+    // The closing update stores a real instant whatever the session zone.
+    db.get()
+        .await?
+        .batch_execute("SET TIME ZONE 'Asia/Kuala_Lumpur'")
+        .await?;
     payroll
         .create_employee_rate(
             &mut db,
@@ -433,6 +438,20 @@ async fn run(url: &str) -> Result<()> {
         after.calculation.is_some_and(|c| c.digest == digest),
         "expected a later rate version to leave the past calculation unchanged",
     )?;
+    let clock = db
+        .get()
+        .await?
+        .query_one(
+            "SELECT extract(epoch FROM updated_at)::bigint AS at, extract(epoch FROM now())::bigint AS now FROM people_payroll_employee_rates WHERE id=$1",
+            &[&first_rate.id],
+        )
+        .await?;
+    let (at, now): (i64, i64) = (clock.get("at"), clock.get("now"));
+    check(
+        (now - at).abs() < 120,
+        format!("expected a real closing instant in any session zone, got {at} vs {now}"),
+    )?;
+    db.get().await?.batch_execute("SET TIME ZONE 'UTC'").await?;
     let rates = registry
         .read(
             &mut db,

@@ -3,7 +3,7 @@
 use crate::agent_input::*;
 use crate::store::{self, Kind};
 use crate::{
-    Applied, Classification, Item, NewAttendanceAllowanceMapping, NewClassification,
+    Applied, Classification, EmployeeRate, Item, NewAttendanceAllowanceMapping, NewClassification,
     NewContribution, NewEmployeeRate, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run,
     APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
 };
@@ -636,12 +636,37 @@ impl WriteHandler for PayrollWrite {
                 }
                 "employee_rate" => {
                     let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
+                    let employee = planned["employee_id"].as_i64().ok_or(Error::Invalid)?;
+                    let from = planned["effective_from"]
+                        .as_str()
+                        .ok_or(Error::Invalid)?
+                        .to_owned();
+                    let to = planned["effective_to"].as_str().map(str::to_owned);
                     let found: Option<Item> =
                         store::get(connection, scope, company_id, Kind::Item, id)
                             .await
                             .map_err(refusal)?;
                     if found.is_none() {
                         return Err(refusal(PayrollError::InvalidItem));
+                    }
+                    let existing: Vec<EmployeeRate> =
+                        store::list(connection, scope, company_id, Kind::EmployeeRate)
+                            .await
+                            .map_err(refusal)?;
+                    // A superseded open-ended version is allowed; any other overlap is not.
+                    if existing.iter().any(|r| {
+                        r.employee_id == employee
+                            && r.item_id == id
+                            && crate::input::overlaps(
+                                &from,
+                                to.as_deref(),
+                                &r.effective_from,
+                                r.effective_to.as_deref(),
+                            )
+                            && !(r.effective_to.is_none()
+                                && r.effective_from.as_str() < from.as_str())
+                    }) {
+                        return Err(refusal(PayrollError::OverlappingVersion));
                     }
                 }
                 "attendance" => {
