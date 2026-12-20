@@ -26,7 +26,7 @@ mod port;
 mod store;
 mod web;
 
-pub use contributions::{MANAGE, REFERENCES_PATH};
+pub use contributions::{MANAGE, REFERENCES_PATH, VIEW};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary};
@@ -146,8 +146,20 @@ impl ReferenceData {
         company_id: i64,
     ) -> Result<Vec<Entry>> {
         let client = db.get().await.map_err(Error::from)?;
-        known_company(&**client, scope, company_id).await?;
-        store::entries(&**client, scope.tenant(), company_id, None).await
+        Self::list_entries_on(&**client, scope, company_id, None).await
+    }
+
+    /// Every entry of the company (optionally narrowed to one kind) on the
+    /// caller's connection or transaction, ordered by kind and label.
+    pub async fn list_entries_on(
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        kind: Option<&str>,
+    ) -> Result<Vec<Entry>> {
+        known_company(client, scope, company_id).await?;
+        let kind = kind.map(str::trim).filter(|k| !k.is_empty());
+        store::entries(client, scope.tenant(), company_id, kind).await
     }
 
     /// Every alias of the company, ordered by entry and label.

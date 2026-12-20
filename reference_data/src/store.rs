@@ -15,15 +15,15 @@ const LABEL_MAX: usize = 200;
 
 /// What a validated entry carries to its insert.
 pub(crate) struct ValidEntry {
-    kind: String,
-    code: String,
-    label: String,
-    active: bool,
+    pub(crate) kind: String,
+    pub(crate) code: String,
+    pub(crate) label: String,
+    pub(crate) active: bool,
 }
 /// What a validated calendar exception carries to its insert.
 pub(crate) struct ValidException {
-    on_date: Date,
-    label: String,
+    pub(crate) on_date: Date,
+    pub(crate) label: String,
 }
 
 /// A trimmed, required, bounded text field, in the words an Ecto changeset
@@ -199,24 +199,73 @@ pub(crate) async fn entry_kind(
     Ok(row.map(|row| row.get(0)))
 }
 
-pub(crate) async fn insert_entry(
-    tx: &mut MutationTransaction<'_>,
-    tenant: i64,
+pub(crate) async fn check_entry_unique(
+    client: &(impl GenericClient + Sync),
     company_id: i64,
-    valid: ValidEntry,
-) -> Result<Entry> {
-    let taken = tx
-        .sql()
+    kind: &str,
+    code: &str,
+) -> Result<()> {
+    let taken = client
         .query_opt(
             "SELECT 1 FROM people_reference_data_entries \
              WHERE company_id = $1 AND kind = $2 AND code = $3",
-            &[&company_id, &valid.kind, &valid.code],
+            &[&company_id, &kind, &code],
         )
         .await
         .map_err(Error::from)?;
     if taken.is_some() {
         return Err(invalid("code", "has already been taken"));
     }
+    Ok(())
+}
+
+pub(crate) async fn check_alias_unique(
+    client: &(impl GenericClient + Sync),
+    company_id: i64,
+    kind: &str,
+    label: &str,
+) -> Result<()> {
+    let taken = client
+        .query_opt(
+            "SELECT 1 FROM people_reference_data_aliases \
+             WHERE company_id = $1 AND kind = $2 AND label = $3",
+            &[&company_id, &kind, &label],
+        )
+        .await
+        .map_err(Error::from)?;
+    if taken.is_some() {
+        return Err(invalid("label", "has already been taken"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_exception_unique(
+    client: &(impl GenericClient + Sync),
+    company_id: i64,
+    on_date: &str,
+    label: &str,
+) -> Result<()> {
+    let taken = client
+        .query_opt(
+            "SELECT 1 FROM people_reference_data_calendar_overrides \
+             WHERE company_id = $1 AND on_date = $2::text::date AND label = $3",
+            &[&company_id, &on_date, &label],
+        )
+        .await
+        .map_err(Error::from)?;
+    if taken.is_some() {
+        return Err(invalid("label", "has already been taken"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn insert_entry(
+    tx: &mut MutationTransaction<'_>,
+    tenant: i64,
+    company_id: i64,
+    valid: ValidEntry,
+) -> Result<Entry> {
+    check_entry_unique(tx.sql(), company_id, &valid.kind, &valid.code).await?;
     let entry = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -269,18 +318,7 @@ pub(crate) async fn insert_alias(
     let Some(kind) = entry_kind(tx.sql(), tenant, company_id, entry_id).await? else {
         return Err(invalid("entry_id", "is invalid"));
     };
-    let taken = tx
-        .sql()
-        .query_opt(
-            "SELECT 1 FROM people_reference_data_aliases \
-             WHERE company_id = $1 AND kind = $2 AND label = $3",
-            &[&company_id, &kind, &label],
-        )
-        .await
-        .map_err(Error::from)?;
-    if taken.is_some() {
-        return Err(invalid("label", "has already been taken"));
-    }
+    check_alias_unique(tx.sql(), company_id, &kind, &label).await?;
     let alias = tx
         .mutate(move |sql| {
             Box::pin(async move {
@@ -320,18 +358,7 @@ pub(crate) async fn insert_exception(
     valid: ValidException,
 ) -> Result<CalendarException> {
     let on_date = valid.on_date.to_string();
-    let taken = tx
-        .sql()
-        .query_opt(
-            "SELECT 1 FROM people_reference_data_calendar_overrides \
-             WHERE company_id = $1 AND on_date = $2::text::date AND label = $3",
-            &[&company_id, &on_date, &valid.label],
-        )
-        .await
-        .map_err(Error::from)?;
-    if taken.is_some() {
-        return Err(invalid("label", "has already been taken"));
-    }
+    check_exception_unique(tx.sql(), company_id, &on_date, &valid.label).await?;
     let exception = tx
         .mutate(move |sql| {
             Box::pin(async move {

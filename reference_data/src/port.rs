@@ -7,11 +7,14 @@ use bilibi_ports::{on_client, PortClient, PortFuture, PortProvider, Value};
 use bilibi_tenancy::Scope;
 use serde_json::json;
 
+/// The `kind` key for employment types shared between Reference Data and Workforce.
+pub(crate) const EMPLOYMENT_TYPE_KIND: &str = "employment_type";
+
 /// The employment types a company starts with, so adding its first employee is
 /// never blocked by an empty picker. They are only offered: a company's own
 /// entry for a code (active or not) replaces the starter, and nothing is
 /// written to its reference data.
-const STARTERS: [(&str, &str); 3] = [
+pub(crate) const STARTERS: [(&str, &str); 3] = [
     ("full_time", "Full time"),
     ("part_time", "Part time"),
     ("contract", "Contract"),
@@ -34,7 +37,7 @@ impl PortProvider for EmploymentTypes {
                 c,
                 scope,
                 company,
-                "employment_type"
+                EMPLOYMENT_TYPE_KIND
             )
             .await)
             .map_err(|e| match e {
