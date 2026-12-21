@@ -223,7 +223,7 @@ pub(crate) async fn run(
         .all(|c| c.code != "revoked");
     prove(
         refused.html.contains("You cannot change this company")
-            && refused.html.contains("Read-only.")
+            && refused.html.contains("Read-only access")
             && not_written,
         "revoked grant refuses the next event and keeps the live page",
     )?;
@@ -266,7 +266,7 @@ pub(crate) async fn run(
     )?;
     let readonly = pages.0.render(request!("courses", viewer, &query)).await?;
     prove(
-        readonly.html.contains("Read-only.")
+        readonly.html.contains("Read-only access")
             && !readonly.html.contains("data-event=\"open_course\""),
         "reader sees catalog with withheld controls",
     )?;

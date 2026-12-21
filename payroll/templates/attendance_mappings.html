@@ -6,7 +6,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payroll-attendance-mappings-page") %}
-{% call ui::header(subtitle="Map each Attendance allowance rule code to a company pay item for an effective period. Versions are append-only.") %}Attendance pay-item mappings{% endcall %}
+{% call ui::header(subtitle="Maps Attendance allowance codes to pay items by date without overwriting past versions.") %}Attendance pay-item mappings{% endcall %}
 {% if has_companies %}
 {% call forms::form(id="payroll-mapping-company-form", event="select_company", change=true, class="mt-4") %}
 {% call forms::input(field=company) %}{% endcall %}
@@ -15,7 +15,7 @@
 {% if !has_company %}
 {% call lists::empty_state(e=bilibi_ui::EmptyState::missing("No active company is available for pay-item mappings.", "").id("payroll-mappings-no-company")) %}{% endcall %}
 {% elif !available %}
-{% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Attendance allowance sources are unavailable for this company.", "The company's workforce is not current.").id("payroll-mappings-unavailable")) %}{% endcall %}
+{% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Attendance allowance sources are unavailable for this company.", "Workforce data for this company is not current.").id("payroll-mappings-unavailable")) %}{% endcall %}
 {% else %}
 <div class="mt-5 space-y-5">
 {{ table }}

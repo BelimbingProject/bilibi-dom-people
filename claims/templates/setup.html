@@ -4,7 +4,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="people-claim-setup", variant=bilibi_ui::PageVariant::Form) %}
-{% call ui::header(subtitle="Currencies, claim types, assignments, and effective-dated limits for one company.") %}Claim policies{% endcall %}
+{% call ui::header() %}Claim policies{% endcall %}
 {{ company }}
 {% if available %}
 {% for section in sections %}

@@ -6,13 +6,13 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payroll-setup") %}
-{% call ui::header(subtitle="Periods, pay items and effective-dated mappings for one company.") %}Payroll setup{% endcall %}
+{% call ui::header() %}Payroll setup{% endcall %}
 {% if available %}
 <div class="mt-5 space-y-5">
 {% call forms::form(id="payroll-company", event="select_company", change=true) %}
 {% call forms::input(field=company) %}{% endcall %}
 {% endcall %}
-{% if withheld %}<p class="text-sm text-ink-muted">You can view this company's setup. A payroll operator can add records.</p>{% endif %}
+{% if withheld %}<p class="text-sm text-ink-muted">Read-only access, so ask a payroll operator to add records.</p>{% endif %}
 {{ policy }}
 {{ classifications }}
 {{ items }}

@@ -23,7 +23,7 @@ impl Command {
         match self {
             Self::Publish(_) => "Publish this proficiency scale?",
             Self::Retire(_) => "Retire this proficiency scale?",
-            Self::Discard(_) => "Discard this scale draft and its levels?",
+            Self::Discard(_) => "Discard this scale draft and levels?",
             Self::DeleteLevel(..) => "Remove this level from the draft?",
         }
     }
@@ -561,7 +561,7 @@ impl Catalog {
         } else if !self.available {
             render(
                 &EmptyState::missing(
-                    "Skills are unavailable while this company's workforce is not current.",
+                    "Skills are unavailable until workforce data for this company is current.",
                     "",
                 )
                 .id("skills-unavailable"),
@@ -695,7 +695,7 @@ impl Catalog {
             "Proficiency scales",
             rows,
             "skill-scales-empty",
-            "No proficiency scales have been added. A requirement profile needs a published scale.",
+            "No proficiency scales yet, and requirement profiles need a published scale.",
         )?;
         for s in &self.scales {
             let rows = s
@@ -830,7 +830,7 @@ impl Catalog {
             .map(|c| (c.name.clone(), c.id.to_string()))
             .collect();
         let empty = if options.is_empty() {
-            "No skills have been added. Add an active category first."
+            "Add an active category before adding skills."
         } else {
             "No skills have been added."
         };

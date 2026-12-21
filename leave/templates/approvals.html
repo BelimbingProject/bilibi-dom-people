@@ -4,7 +4,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="leave-approvals",variant=bilibi_ui::PageVariant::List) %}
-{% call ui::header(subtitle="Open a request to review and decide it.") %}Leave approvals{% endcall %}
+{% call ui::header() %}Leave approvals{% endcall %}
 {{ filters }}{{ table }}
 {% endcall %}
 </div>

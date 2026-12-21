@@ -115,14 +115,14 @@ pub(crate) fn working_weekdays_valid(value: &Value) -> bool {
 inventory::submit! { Contribution::new(DEFINITIONS, YEAR_START_MONTH_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Company], default: || json!(1),
     nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(12.0), validator: None,
-    editor: Some(Editor { group: "People", label: "Leave year start month", help: "Month in which this company's leave year begins; entitlements are granted per leave year.", capability: Some(POLICIES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Leave year start month", help: "Month the leave year starts for annual entitlements.", capability: Some(POLICIES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, WORKING_WEEKDAYS_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Company], default: || json!([1, 2, 3, 4, 5]),
     nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: working_weekdays_valid, message: "Give one or more ISO weekday numbers, 1 (Monday) to 7, each once" }),
-    editor: Some(Editor { group: "People", label: "Leave working weekdays", help: "ISO weekday numbers (1 is Monday) counted as leave days; other weekdays and calendar exceptions are not.", capability: Some(POLICIES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Leave working weekdays", help: "ISO weekday numbers (1 = Monday) counted as leave days.", capability: Some(POLICIES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, REQUEST_BACKDATE_DAYS_KEY, provenance!(), &Setting::Definition(Definition {

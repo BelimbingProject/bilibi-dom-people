@@ -5,19 +5,19 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="workforce-settings-page", variant=bilibi_ui::PageVariant::Form) %}
-{% call ui::header(subtitle="Choose which employee statuses count as working staff.") %}Workforce settings{% endcall %}
+{% call ui::header() %}Workforce settings{% endcall %}
 {% if has_company %}
 {% call forms::form(id="workforce-company-form", event="select_company", change=true, class="mt-5") %}
 {% call forms::input(field=company) %}{% endcall %}
 {% endcall %}
-{% call ui::section_heading(title="Working employee statuses", description="Employees in these statuses are visible to People capabilities and as supervisors.", class="mt-5") %}{% endcall %}
+{% call ui::section_heading(title="Working employee statuses", description="Employees in these statuses appear across People and can act as supervisors.", class="mt-5") %}{% endcall %}
 {% call ui::card(id="workforce-statuses") %}
 {% call forms::form(id="workforce-settings-form", event="save_statuses", actions=actions) %}
 {% for field in statuses %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 {% endcall %}
 {% endcall %}
 {% if has_counts %}
-{% call ui::section_heading(title="Employment records", description="People owns employee numbers, employment types, statuses and dates.", class="mt-5") %}{% endcall %}
+{% call ui::section_heading(title="Employment records", class="mt-5") %}{% endcall %}
 {% call ui::card(id="workforce-employment-records") %}{{ summary }}{% endcall %}
 {{ counts }}
 {% endif %}

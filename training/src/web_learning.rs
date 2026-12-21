@@ -1650,7 +1650,7 @@ impl Learning {
             Html::EMPTY
         };
         let confirmation = if let Some(p) = &self.pending {
-            let dialog=render(&ConfirmDialog { id:"learning-decision-confirm",consequence:&format!("Record {} for this learning record?",p.action),detail:"The decision and your reason will remain in history. A terminal request cannot be reopened; an approved plan needs a reasoned amendment." ,confirm:"Record decision",working:"Recording…",confirm_event:if self.task.kind()=="request" { "confirm_decision" } else { "confirm_plan_decision" },cancel_event:"cancel_decision" })?;
+            let dialog=render(&ConfirmDialog { id:"learning-decision-confirm",consequence:&format!("Record {} for this learning record?",p.action),detail:"Closed requests cannot be reopened, and approved plans need a reasoned amendment." ,confirm:"Record decision",working:"Recording…",confirm_event:if self.task.kind()=="request" { "confirm_decision" } else { "confirm_plan_decision" },cancel_event:"cancel_decision" })?;
             dialog
         } else {
             Html::EMPTY
@@ -1676,7 +1676,7 @@ impl Learning {
             choose_task: if !show {
                 render(&EmptyState::missing(
                     "Choose a learning task",
-                    "Use your authorized passport, evidence or evaluation tasks above. Request submission needs separate access.",
+                    "Choose a task above (submitting requests needs separate access).",
                 ))?
             } else {
                 Html::EMPTY

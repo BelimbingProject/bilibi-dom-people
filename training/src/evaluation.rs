@@ -82,7 +82,7 @@ setting!(
     Some(3650.0),
     None,
     "Evaluation reminder lead",
-    "Days before a review is due when its reminder becomes available."
+    "Days before a review is due to show a reminder."
 );
 setting!(
     "minimum_cohort",
@@ -94,7 +94,7 @@ setting!(
     "Effectiveness disclosure minimum",
     "Minimum distinct employees and answered employees for a summary score."
 );
-setting!("report_months",Integer,json!(3),Some(1.0),Some(12.0),Some(Validator{accepts:months_setting,message:"Choose a reporting period that divides 12 months."}),"Effectiveness reporting period","Months per fixed summary period; 12 must divide evenly by it. 3 is a calendar quarter. A changed length applies from the day after the last frozen period; Effectiveness shows that date.");
+setting!("report_months",Integer,json!(3),Some(1.0),Some(12.0),Some(Validator{accepts:months_setting,message:"Choose a reporting period that divides 12 months."}),"Effectiveness reporting period","Months per summary period (must divide 12, such as 3 for quarters), taking effect after the last frozen period.");
 setting!(
     "report_grace_days",
     Integer,
@@ -103,7 +103,7 @@ setting!(
     Some(3650.0),
     None,
     "Effectiveness answer grace",
-    "Days after a reporting period ends before its summary is frozen permanently."
+    "Days after a period ends before freezing the summary."
 );
 setting!(
     "checkpoints",

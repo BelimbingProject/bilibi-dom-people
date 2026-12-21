@@ -578,8 +578,14 @@ impl Policies {
                             )
                             .await
                         {
-                            Ok(_) => self.flash = Some((StatusKind::Success, "Carry-forward queued. Balances update once it runs; running it again changes nothing.".into())),
-                            Err(error) => self.error(error, "Carry-forward could not be queued for that year."),
+                            Ok(_) => {
+                                self.flash = Some((
+                                    StatusKind::Success,
+                                    "Carry-forward queued, updating balances when it runs.".into(),
+                                ))
+                            }
+                            Err(error) => self
+                                .error(error, "Carry-forward could not be queued for that year."),
                         }
                     }
                     Some(Pending::Status {
@@ -770,15 +776,19 @@ impl Policies {
                         }),
                     )
                     .await;
-                let success = result.as_ref().ok().map(|value| {
-                    let counts = &value["result"];
-                    format!(
-                        "{} entitlements granted; {} were already granted; {} skipped because the year is carried forward.",
+                let success = result
+                    .as_ref()
+                    .ok()
+                    .map(|value| {
+                        let counts = &value["result"];
+                        format!(
+                        "{} granted, {} already granted, {} skipped for a carried-forward year.",
                         counts["granted"].as_u64().unwrap_or(0),
                         counts["existing"].as_u64().unwrap_or(0),
                         counts["closed"].as_u64().unwrap_or(0)
                     )
-                }).unwrap_or_default();
+                    })
+                    .unwrap_or_default();
                 (
                     result.map(|_| ()),
                     success,
@@ -910,7 +920,7 @@ impl Policies {
                 self.policies.is_empty(),
                 false,
             )?);
-            year.push(&note("leave-grant-help", "Each current employee receives each active type's entitlement from the version in force on the first day of that leave year. Repeating a grant changes nothing.")?);
+            year.push(&note("leave-grant-help", "Grants each current employee active entitlements from day one of that year, skipping existing grants.")?);
             sections.push(card("leave-year", "Leave year", year)?);
 
             let mut fields: Vec<_> = WEEKDAYS
@@ -1000,7 +1010,7 @@ impl Policies {
                 }
                 carry.push(&self.skips_table()?);
             }
-            carry.push(&note("leave-carry-help", "Moves each current employee's closing balance up to the policy cap into the next year and expires the rest; years run in order once ended and close to new entries. Employees with pending requests or an uncarried earlier year are skipped and listed above.")?);
+            carry.push(&note("leave-carry-help", "Moves balances up to the cap into the next year and expires the rest, skipping employees with pending requests or uncarried years.")?);
             sections.push(card(
                 "leave-carry-forward",
                 "Year-end carry-forward",
@@ -1110,17 +1120,17 @@ impl Policies {
         let confirmation = match &self.pending {
             Some(Pending::Grant {year,..}) => render(&ConfirmDialog {
                 id: "leave-policy-confirmation", consequence: &format!("Grant entitlements for leave year {year}?"),
-                detail: "Each current employee receives each active type's entitlement from the version in force on the first day of that leave year. Repeating a grant changes nothing.",
+                detail: "Grants each current employee active entitlements from day one of that year, skipping existing grants.",
                 confirm: "Grant", working: "Granting…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
             })?,
             Some(Pending::Carry {year,..}) => render(&ConfirmDialog {
                 id: "leave-policy-confirmation", consequence: &format!("Queue carry-forward from leave year {year}?"),
-                detail: "Closing balances up to each policy's cap move to the next year and the rest expires. A carried year, and every year before it, is closed to new requests and entries.",
+                detail: "Moves closing balances up to the cap into the next year, expires the rest, and closes that year and earlier years.",
                 confirm: "Queue carry-forward", working: "Queuing…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
             })?,
             Some(Pending::Status {name,status,..}) => render(&ConfirmDialog {
                 id: "leave-policy-confirmation", consequence: &format!("{} {name}?",if *status=="archived" { "Archive" } else { "Restore" }),
-                detail: if *status=="archived" { "Archived types take no new policy versions, grants, requests or entries. History and balances are kept." } else { "This leave type will be available again." },
+                detail: if *status=="archived" { "Archived types block new versions, grants, requests and entries while keeping history and balances." } else { "This leave type will be available again." },
                 confirm: if *status=="archived" { "Archive" } else { "Restore" }, working: "Updating…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
             })?,
             None => Html::EMPTY,
@@ -1214,10 +1224,8 @@ impl Policies {
                     )
             })
             .collect();
-        self.policies_table.render(
-            rows,
-            "No policy versions have been added. Add a leave type, then its first version.",
-        )
+        self.policies_table
+            .render(rows, "Add a leave type before adding a policy version.")
     }
     fn skips_table(&self) -> Result<Html> {
         let rows = self
