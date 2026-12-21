@@ -37,7 +37,7 @@ pub(crate) const DEFAULT_REASSESSMENT_MONTHS: Key = Key {
     min: 1,
     max: 120,
     label: "Default reassessment interval",
-    help: "Months after an assessment when the skill is next due, for a skill with no interval of its own and an assessment with no validity date.",
+    help: "Default months until reassessment when neither the skill nor assessment sets one.",
 };
 pub(crate) const REMINDER_WINDOW_DAYS: Key = Key {
     key: "people.skills.reminder_window_days",
@@ -45,7 +45,7 @@ pub(crate) const REMINDER_WINDOW_DAYS: Key = Key {
     min: 0,
     max: 365,
     label: "Validity reminder window",
-    help: "Days before a skill's validity ends that its reminder becomes due.",
+    help: "Days before validity ends to show a reminder.",
 };
 pub(crate) const BACKUP_MINIMUM: Key = Key {
     key: "people.skills.backup_minimum",
@@ -61,7 +61,7 @@ pub(crate) const MULTIPLIER_CRITICAL: Key = Key {
     min: 0,
     max: 100,
     label: "Critical priority multiplier",
-    help: "Multiplies a critical requirement's gap into its priority score.",
+    help: "Priority score multiplier for each critical gap.",
 };
 pub(crate) const MULTIPLIER_ESSENTIAL: Key = Key {
     key: "people.skills.priority_multiplier_essential",
@@ -69,7 +69,7 @@ pub(crate) const MULTIPLIER_ESSENTIAL: Key = Key {
     min: 0,
     max: 100,
     label: "Essential priority multiplier",
-    help: "Multiplies an essential requirement's gap into its priority score.",
+    help: "Priority score multiplier for each essential gap.",
 };
 pub(crate) const MULTIPLIER_DEVELOPMENT: Key = Key {
     key: "people.skills.priority_multiplier_development",
@@ -77,7 +77,7 @@ pub(crate) const MULTIPLIER_DEVELOPMENT: Key = Key {
     min: 0,
     max: 100,
     label: "Development priority multiplier",
-    help: "Multiplies a development requirement's gap into its priority score.",
+    help: "Priority score multiplier for each development gap.",
 };
 
 /// The seven setting keys, in the order the policy page shows them.

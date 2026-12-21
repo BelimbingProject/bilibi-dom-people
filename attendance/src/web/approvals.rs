@@ -279,7 +279,7 @@ impl Approvals {
             .collect();
         let mut view = View {
             flash: self.flash.map(),
-            subtitle: "Missing clock events employees asked to add.".into(),
+            subtitle: "".into(),
             has_company: !self.companies.is_empty(),
             company: Field::named("company_id")
                 .id("attendance-approvals-company")
@@ -312,7 +312,7 @@ impl Approvals {
             } else {
                 (
                     "attendance-approvals-unavailable",
-                    "The company's workforce is not current.",
+                    "Workforce data for this company is not current.",
                 )
             };
             view.state = render(

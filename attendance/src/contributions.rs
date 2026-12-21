@@ -148,13 +148,13 @@ inventory::submit! { Contribution::new(DEFINITIONS, SELF_CLOCK_KEY, provenance!(
 inventory::submit! { Contribution::new(DEFINITIONS, MAX_SHIFT_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Integer, scopes: &[ScopeKind::Company], default: || json!(16),
     nullable: false, encrypted: false, minimum: Some(1.0), maximum: Some(24.0), validator: None,
-    editor: Some(Editor { group: "People", label: "Maximum shift length", help: "Hours after clock-in that a shift stays open; a clock-out within it closes the shift on the clock-in day.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Maximum shift length", help: "Hours after clock-in during which a clock-out closes that same shift day.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, LOCATION_REQUIRED_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false),
     nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Refuse clock events that do not carry coordinates inside an active clocking location. Approved adjustments are exempt.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for approved adjustments.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, ADJUSTMENT_WINDOW_KEY, provenance!(), &Setting::Definition(Definition {

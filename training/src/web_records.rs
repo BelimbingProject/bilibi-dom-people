@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const PAGES: &str = "people/training.records_pages";
 const NO_WRITE: &str = "You cannot change training records.";
-const NO_GENERATE: &str = "You cannot generate this passport. Current workforce and document generation access are required.";
+const NO_GENERATE: &str = "Passport generation needs current workforce data and document access.";
 const PROVENANCE: Provenance = Provenance {
     module: MODULE,
     source: file!(),
@@ -348,7 +348,7 @@ impl Records {
             self.companies.first().map(|c| c.id)
         };
         let Some(company) = self.company else {
-            self.error = "No company is available. Ask an operator to check your access.".into();
+            self.error = "No company available, so ask an operator to check your access.".into();
             self.clear_selection();
             self.session = None;
             self.employee = None;
@@ -757,7 +757,7 @@ impl Records {
                         self.finish(result, "Document purged.");
                     } else {
                         match self.training.purge(db, scope, company).await {
-                            Ok(result) if !result.failed.is_empty() => self.fail("Some documents could not be purged. Check retention holds and retry."),
+                            Ok(result) if !result.failed.is_empty() => self.fail("Some documents could not be purged, so check retention holds and retry."),
                             result => { self.finish(result, "Retention run complete."); },
                         }
                     }
@@ -1266,7 +1266,7 @@ impl Records {
             } else {
                 render(&EmptyState::missing(
                     "Choose a training records task",
-                    "Use your authorized My or Team passport above. Company-wide attendance and evidence need separate record-view access.",
+                    "Choose My or Team passport above (company-wide views need record access).",
                 ))?
             }
         } else {
@@ -1280,7 +1280,7 @@ impl Records {
                 } else {
                     "Permanently purge expired training documents?"
                 },
-                detail: "Document bytes cannot be recovered. Attendance history and document provenance remain.",
+                detail: "Document bytes cannot be recovered, while attendance history remains.",
                 confirm: if pending.artifact.is_some() {
                     "Retry purge"
                 } else {

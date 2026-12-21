@@ -79,7 +79,7 @@ pub(crate) fn currency_shaped(code: &str) -> bool {
 inventory::submit! { Contribution::new(DEFINITIONS, COUNTRY_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::String, scopes: &[ScopeKind::Company], default: || json!(""), nullable: false, encrypted: false, minimum: None, maximum: None,
     validator: Some(Validator { accepts: |v| v.as_str().is_some_and(|s| s.chars().count() <= 100), message: "Enter a country identifier of up to 100 characters" }),
-    editor: Some(Editor { group: "People", label: "Payroll country", help: "Operator-selected jurisdiction identifier; no statutory pack is activated.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Payroll country", help: "Jurisdiction identifier only (does not activate a statutory pack).", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 inventory::submit! { Contribution::new(DEFINITIONS, CURRENCIES_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Array, scopes: &[ScopeKind::Company], default: || json!([]), nullable: false, encrypted: false, minimum: None, maximum: None,

@@ -194,7 +194,7 @@ impl State {
             "payroll-policy",
             "Country and currencies",
             if data.country.is_empty() || data.currencies.is_empty() {
-                "Choose a country and allowed currencies before creating runs. No statutory rules are activated here."
+                "Choose a country and allowed currencies before creating runs (no statutory rules activated)."
             } else {
                 ""
             },
@@ -254,7 +254,7 @@ impl State {
         let mut body = heading(
             "payroll-classifications",
             "Classifications",
-            "Versions cannot be edited. Use bounded dates to leave room for future versions.",
+            "Versions cannot be edited, so set end dates to leave room for later versions.",
         )?;
         body.push(
             &self.tables["classifications"].render(
@@ -568,7 +568,11 @@ impl State {
         card("", body)
     }
     fn runs(&self, data: &Setup) -> Result<Html> {
-        let mut body = heading("payroll-runs","Frozen setup","Freeze a period's setup for a currency. Locking is permanent. Review contributions, calculation, approval and documents on the Payroll runs page.")?;
+        let mut body = heading(
+            "payroll-runs",
+            "Frozen setup",
+            "Freezes setup for a period and currency permanently before opening Payroll runs.",
+        )?;
         body.push(&render(&ActionLink {
             href: &format!(
                 "/people/payroll/runs?company_id={}",
@@ -683,8 +687,8 @@ impl State {
     }
     fn confirm(&self) -> Result<Html> {
         match &self.pending {
-            Some(Pending::Lock { run,.. }) => render(&ConfirmDialog { id:"payroll-lock-confirm", consequence:&format!("Run #{run} will be locked permanently."), detail:"Its frozen setup remains available. The run cannot be changed or deleted after locking.", confirm:"Lock permanently", working:"Locking…", confirm_event:"lock_run", cancel_event:"cancel_lock" }),
-            Some(Pending::Freeze { code,currency,.. }) => render(&ConfirmDialog { id:"payroll-freeze-confirm", consequence:&format!("Freeze setup for {code} · {currency}?"), detail:"This preserves the period's current pay definitions and mappings. A period and currency can be frozen only once.", confirm:"Freeze setup", working:"Freezing…", confirm_event:"confirm_freeze", cancel_event:"cancel_freeze" }),
+            Some(Pending::Lock { run,.. }) => render(&ConfirmDialog { id:"payroll-lock-confirm", consequence:&format!("Run #{run} will be locked permanently."), detail:"A locked run cannot be changed or deleted.", confirm:"Lock permanently", working:"Locking…", confirm_event:"lock_run", cancel_event:"cancel_lock" }),
+            Some(Pending::Freeze { code,currency,.. }) => render(&ConfirmDialog { id:"payroll-freeze-confirm", consequence:&format!("Freeze setup for {code} · {currency}?"), detail:"Freezes current pay definitions and mappings once for this period and currency.", confirm:"Freeze setup", working:"Freezing…", confirm_event:"confirm_freeze", cancel_event:"cancel_freeze" }),
             None => Ok(Html::EMPTY)
         }
     }

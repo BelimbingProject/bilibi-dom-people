@@ -313,14 +313,14 @@ impl MyAttendance {
                         }
                         Some(report) => {
                             self.error(match report {
-                                LocationReport::PermissionDenied => "Location permission was refused. Allow location access in your browser and try again, or request an adjustment below.".into(),
+                                LocationReport::PermissionDenied => "Location permission was refused, so allow browser access or request an adjustment below.".into(),
                                 LocationReport::InsecureContext => format!("{} Or request an adjustment below.", report.refusal().unwrap_or_default()),
-                                _ => "Your location is unavailable. Check location access and try again, or request an adjustment below.".into(),
+                                _ => "Your location is unavailable, so check browser access or request an adjustment below.".into(),
                             });
                             return Ok(true);
                         }
                         None => {
-                            self.error("A valid location is required to clock here. Try again, or request an adjustment below.");
+                            self.error("A valid location is required here, so try again or request an adjustment below.");
                             return Ok(true);
                         }
                     }
@@ -347,8 +347,8 @@ impl MyAttendance {
                 }
                 match self.core.submit(db, scope, credential, "clock", "people.attendance.self.clock", input).await {
                     Ok(_) => { self.clock_key = uuid::Uuid::new_v4().to_string(); self.success("Clock event recorded."); }
-                    Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self.error("A valid location is required to clock here. Try again, or request an adjustment below."),
-                    Err(AttendanceError::OutsideClockingLocation) => self.error("You are outside this company's approved clocking locations. Move to an approved location and try again, or request an adjustment below."),
+                    Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self.error("A valid location is required here, so try again or request an adjustment below."),
+                    Err(AttendanceError::OutsideClockingLocation) => self.error("You are outside approved clocking locations, so move inside one or request an adjustment below."),
                     Err(AttendanceError::SelfClockUnavailable | AttendanceError::Unavailable(_)) => self.error("Clocking is unavailable for this account."),
                     Err(e) => self.refused(e, "Clock event could not be recorded.")?,
                 }
@@ -509,7 +509,7 @@ impl MyAttendance {
         if let Some(r) = &self.records {
             if r.rules.self_clock_enabled {
                 if r.rules.location_required {
-                    view.clock_hint = "This company requires your location inside an approved clocking location. Your browser will ask for location access when you clock. If it is unavailable, request an adjustment below.".into();
+                    view.clock_hint = "Allow browser location inside an approved clocking location, or request an adjustment below.".into();
                 }
                 for (event, label) in [("in", "Clock in"), ("out", "Clock out")] {
                     let id = format!("my-attendance-clock-{event}");
@@ -721,7 +721,7 @@ impl MyAttendance {
                 ..Default::default()
             })?;
             view.adjustment_hint = format!(
-                "For a missed clock event in the last {} {}, in {} time. An approver adds it once accepted.",
+                "Missed clock event in the last {} {} ({} time), added after approval.",
                 r.rules.adjustment_window_days,
                 if r.rules.adjustment_window_days == 1 {
                     "day"

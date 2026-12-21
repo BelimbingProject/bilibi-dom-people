@@ -519,7 +519,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = pages.0.render(request!("setup", &viewer)).await?.html;
     prove(
         "viewer has withheld sentence and no write forms",
-        html.contains("A payroll operator can add records.")
+        html.contains("ask a payroll operator to add records.")
             && !html.contains("id=\"payroll-settings\"")
             && !html.contains("attendance-mapping-link"),
     )?;

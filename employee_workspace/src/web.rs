@@ -334,7 +334,7 @@ impl Employees {
             WorkspaceError::Workforce(WorkforceError::Failed(error)) => return Err(error),
             WorkspaceError::Workforce(WorkforceError::Unauthorized) => self.error(REFUSAL),
             WorkspaceError::Workforce(WorkforceError::CompanyArchived) => {
-                self.error("This company is archived; nothing in it can change.")
+                self.error("This company is archived and cannot be changed.")
             }
             WorkspaceError::Workforce(WorkforceError::Invalid(errors)) => {
                 self.errors = errors;
@@ -835,7 +835,7 @@ impl Employees {
         table.suggestions = self.columns.flex_suggestions();
         table.caption = "Employees";
         table.empty = Some(TableEmpty::State(EmptyState::missing(
-            "No employees match this view.",
+            "No employees match your current filters.",
             "",
         )));
         render(&table)
@@ -962,7 +962,7 @@ impl Employees {
             } else if self.person.is_some() && self.affiliations.is_empty() {
                 render(&EmptyState::missing(
                     "No linked affiliation for this company.",
-                    "Add the person's affiliation in Contacts before creating their employment.",
+                    "Add an affiliation in Contacts for this person before creating their employment.",
                 ))?
             } else if self.types.is_empty() {
                 render(&EmptyState::missing(

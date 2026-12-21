@@ -334,7 +334,7 @@ impl State {
                                 ),
                                 Criterion::Performance { code, .. } => (
                                     code,
-                                    "No released review in the policy's declared period.".into(),
+                                    "No released review in the period for this policy.".into(),
                                 ),
                             };
                             FlexRow::new(i.to_string())
@@ -397,7 +397,9 @@ impl State {
         if self.my && !self.can_progression && !self.can_performance {
             body.push(&render(&EmptyState::missing(
                 "Your standing is unavailable",
-                self.unavailable.as_deref().unwrap_or("You cannot do that for this company. Check your progression and evidence permissions."),
+                self.unavailable
+                    .as_deref()
+                    .unwrap_or("Check your progression and evidence permissions for this company."),
             ))?);
         }
         if let Some((StatusKind::Error, message)) = &self.flash {
@@ -416,7 +418,7 @@ impl State {
                 id: "progression-confirm",
                 consequence: "Confirm publication",
                 detail: &format!(
-                    "Publish {} version {}, effective {}? This version and its criteria become permanent. The latest effective publication will apply to employees.",
+                    "Publish {} version {} from {} permanently as the latest criteria for employees?",
                     policy.name, policy.version, policy.effective_from
                 ),
                 confirm: "Confirm publication",
@@ -430,7 +432,7 @@ impl State {
         View {
             id: if self.my { "my-standing" } else { "progression-page" },
             title: if self.my { "My standing" } else { "Progression policies" },
-            subtitle: if self.my { "" } else { "Published criteria explain eligibility. They do not authorize a promotion or change pay." },
+            subtitle: if self.my { "" } else { "Published criteria explain eligibility without approving promotions or changing pay." },
             variant: if self.my { PageVariant::Detail } else { PageVariant::List },
             flash: self.flash(), body, confirmation,
         }.render().map_err(|_| Error::Internal)

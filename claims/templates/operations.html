@@ -15,7 +15,7 @@
 {% if available %}
 {% if !detail %}{{ filters }}{% endif %}
 {{ table }}
-{% if truncated %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Showing the first 500 matching claims. Filter by employee or status to narrow the list.{% endcall %}{% endif %}
+{% if truncated %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Showing the first 500 matching claims, so filter by employee or status to narrow the list.{% endcall %}{% endif %}
 {{ submission }}
 {% if !waiting.is_empty() %}{% call ui::section_heading(id="claims-waiting-heading",title="Hand-off") %}{% endcall %}{{ waiting }}{% endif %}
 {% if !batches.is_empty() %}{% call ui::section_heading(id="claims-batches-heading",title="Hand-off batches") %}{% endcall %}{{ batches }}{% endif %}

@@ -6,7 +6,7 @@
 <div data-shared-ui data-history="params">
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payroll-runs-page") %}
-{% call ui::header(subtitle="Frozen rates, attested contributions and independent approval") %}Payroll runs{% endcall %}
+{% call ui::header() %}Payroll runs{% endcall %}
 {% if has_companies %}
 {% call forms::form(id="runs-company", event="select_company", change=true) %}
 {% call forms::input(field=company) %}{% endcall %}
@@ -27,16 +27,16 @@
 {% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Read-only payroll access", "Ask a payroll operator to attest contributions and calculate.").id("payroll-read-only")) %}{% endcall %}
 {% endif %}
 {% call ui::section_heading(id="run-contributions", title="Contributions") %}{% endcall %}
-<p class="text-sm text-ink-muted">An operator attests employee, date, exact units, direction and source evidence. Mapped sources use their frozen pay-item rate. No statutory formula or allowance eligibility is inferred.</p>
+<p class="text-sm text-ink-muted">Operators attest exact units and evidence using frozen pay-item rates, with no inferred statutory formulas.</p>
 {{ contributions }}{{ intake }}{{ actions }}
 {% if calculated %}
 <div id="payroll-result" class="mt-4 space-y-2">
 {% call ui::section_heading(id="run-results", title="Frozen results") %}{% endcall %}
 <p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
 {{ results }}{{ totals }}
-{% if undecided %}<p class="text-sm text-ink-muted">An independent approver must decide before documents can be generated. Run creators, calculators and contribution authors cannot decide their own work.</p>{% endif %}
+{% if undecided %}<p class="text-sm text-ink-muted">Someone who did not create, calculate or add contributions must approve before generating documents.</p>{% endif %}
 {{ decision_form }}{{ decision }}{{ report }}
-<p class="text-sm text-ink-muted">Private documents require an operator-configured Base Artifacts storage directory and retention period.</p>
+<p class="text-sm text-ink-muted">Private documents need private storage and a retention period configured.</p>
 </div>
 {% endif %}
 {% call ui::section_heading(id="run-documents", title="Documents") %}{% endcall %}

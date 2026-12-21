@@ -187,7 +187,21 @@ impl Record {
             })?);
         }
         let confirmation = if let Some((key, _)) = &self.pending {
-            render(&ConfirmDialog {id:"leave-record-confirm",consequence:if key.ends_with("cancel"){"Cancel this leave request?"}else if key.ends_with("approve"){"Approve this leave request?"}else{"Reject this leave request?"},detail:"This decision is recorded in the request history. Review the request before confirming.",confirm:"Confirm",working:"Saving…",confirm_event:"confirm_record",cancel_event:"dismiss_record"})?
+            render(&ConfirmDialog {
+                id: "leave-record-confirm",
+                consequence: if key.ends_with("cancel") {
+                    "Cancel this leave request?"
+                } else if key.ends_with("approve") {
+                    "Approve this leave request?"
+                } else {
+                    "Reject this leave request?"
+                },
+                detail: "This decision is recorded in history.",
+                confirm: "Confirm",
+                working: "Saving…",
+                confirm_event: "confirm_record",
+                cancel_event: "dismiss_record",
+            })?
         } else {
             Html::EMPTY
         };

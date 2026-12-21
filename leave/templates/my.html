@@ -10,7 +10,7 @@
 {% if available %}
 <div class="mt-5">{{ balances }}</div>
 {% if !fields.is_empty() %}
-{% call ui::section_heading(title="Request leave", class="mt-5", description="Leave counts only this company's working days; pending requests hold their quantity until they are decided. Leave \"To\" empty for a single day.") %}{% endcall %}
+{% call ui::section_heading(title="Request leave", class="mt-5", description="Counts working days only, holding pending requests until decided (leave \"To\" empty for one day).") %}{% endcall %}
 {% call ui::card(id="leave-request-editor", class="mt-3") %}
 {% call forms::form(id="leave-request-form", event="submit_request", actions=actions) %}
 <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

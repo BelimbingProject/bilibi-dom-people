@@ -273,9 +273,8 @@ impl Effectiveness {
                 self.pending = None;
             }
         } else {
-            self.error = Some(
-                "No company is available. Ask an operator to check your company access.".into(),
-            );
+            self.error =
+                Some("No company available, so ask an operator to check your access.".into());
         }
         self.reviews.load(db, &self.training, scope, company).await;
         Ok(())
@@ -813,7 +812,14 @@ impl Effectiveness {
         for period in &self.summaries {
             let label = format!("{} – {}", period.period_start, period.period_end);
             if period.status == "suppressed" {
-                rows.push(FlexRow::new(format!("summary-{}",period.period_start)).cell("period",Cell::text(&label)).cell("mean",Cell::text("Summary suppressed: the cohort is below this company's disclosure minimum.")));
+                rows.push(
+                    FlexRow::new(format!("summary-{}", period.period_start))
+                        .cell("period", Cell::text(&label))
+                        .cell(
+                            "mean",
+                            Cell::text("Summary suppressed below the disclosure minimum."),
+                        ),
+                );
                 continue;
             }
             for (g, group) in period.groups.items.iter().enumerate() {
@@ -850,7 +856,7 @@ impl Effectiveness {
                                         criterion
                                             .mean
                                             .as_deref()
-                                            .unwrap_or("Suppressed — insufficient known data"),
+                                            .unwrap_or("Suppressed (insufficient data)"),
                                     ),
                                 ),
                         );
@@ -864,13 +870,13 @@ impl Effectiveness {
             rows,
             "table-effectiveness-summary",
             "No frozen reporting period",
-            "A period's summary appears once it ends, its answer grace window passes and an operator freezes it.",
+            "Appears once the period ends, the grace window passes and an operator freezes it.",
         )
     }
     fn render(&self) -> DbResult<String> {
         let mut body = self.reviews.render(flash(&self.flash))?;
         if self.summary_access {
-            body.push(&render(&Section{id:"effectiveness-summary-section",title:"Summary",description:"Fixed company reporting periods, frozen after the answer grace window; small cohorts and insufficient known answers are suppressed.",body:self.summary_table()?})?);
+            body.push(&render(&Section{id:"effectiveness-summary-section",title:"Summary",description:"Reporting periods frozen after the grace window, suppressing small cohorts and sparse answers.",body:self.summary_table()?})?);
         }
         if self.policy_access {
             let rows = self
@@ -908,9 +914,9 @@ impl Effectiveness {
                 rows,
                 "table-evaluation-policies",
                 "No evaluation policy",
-                "Configure company settings, then publish effective-dated criteria.",
+                "Save company settings, then publish dated criteria.",
             )?);
-            body.push(&render(&Section{id:"evaluation-policy-section",title:"Published criteria",description:"Versions and answers are permanent. Publish another effective period to change criteria.",body:content})?);
+            body.push(&render(&Section{id:"evaluation-policy-section",title:"Published criteria",description:"Versions and answers are permanent, so publish a new period to change criteria.",body:content})?);
         }
         if self.reminder_access {
             let mut content = form(
@@ -926,7 +932,7 @@ impl Effectiveness {
             )?;
             content.push(&button("run_reminders", "Refresh reminders", "")?);
             content.push(&button("freeze_summaries", "Freeze closed periods", "")?);
-            body.push(&render(&Section{id:"effectiveness-maintenance",title:"Due reminders",description:"Prepare session reviews, refresh the durable worklist and freeze closed reporting periods. This does not send email.",body:render(&Card { body: content, ..Card::default() })?})?);
+            body.push(&render(&Section{id:"effectiveness-maintenance",title:"Due reminders",description:"Prepares reviews, refreshes reminders and freezes closed periods without sending email.",body:render(&Card { body: content, ..Card::default() })?})?);
         }
         if !self.reviews.enabled
             && !self.summary_access
@@ -934,7 +940,7 @@ impl Effectiveness {
             && !self.reminder_access
             && self.error.is_none()
         {
-            body.push(&render(&EmptyState::missing("No review tasks available","Ask an operator to grant HOD review or HR summary access. Employees answer their own evaluations under Learning requests → Mine."))?);
+            body.push(&render(&EmptyState::missing("No review tasks available","Ask an operator for review or summary access, or answer your evaluations under Learning requests."))?);
         }
         body.push(&self.policy_dialog()?);
         if let Some(pending) = &self.pending {
@@ -942,7 +948,7 @@ impl Effectiveness {
                 PendingAction::Policy(_) => (
                     "evaluation-policy-confirm",
                     "This criteria version will be published permanently.",
-                    "It applies to sessions ending in its effective period. Settings are captured at publication.",
+                    "Applies to sessions ending in this period with current settings.",
                     "Publish",
                     "Publishing…",
                     "confirm_policy",
@@ -958,7 +964,7 @@ impl Effectiveness {
                 PendingAction::Reminders => (
                     "evaluation-reminders-confirm",
                     "Refresh the due reminder worklist?",
-                    "Available reminders are recorded permanently. This does not send email.",
+                    "Records available reminders permanently without sending email.",
                     "Refresh reminders",
                     "Refreshing…",
                     "confirm_maintenance",
@@ -966,14 +972,14 @@ impl Effectiveness {
                 PendingAction::Freeze => (
                     "effectiveness-freeze-confirm",
                     "Freeze closed reporting periods permanently?",
-                    "Summaries preserve the current disclosure minimum. Later answers will not change a frozen summary.",
+                    "Uses the current disclosure minimum and prevents later answers from altering frozen summaries.",
                     "Freeze closed periods",
                     "Freezing…",
                     "confirm_maintenance",
                 ),
             };
             let detail = if let PendingAction::Prepare(session) = pending {
-                format!("Completed session {session}. {detail}")
+                format!("Completed session {session}: {detail}")
             } else {
                 detail.into()
             };

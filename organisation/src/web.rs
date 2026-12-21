@@ -331,7 +331,7 @@ impl Explorer {
                 self.clear_selection();
                 self.message(
                     StatusKind::Error,
-                    "This company is archived; nothing in it can change.",
+                    "This company is archived and cannot be changed.",
                 );
             }
             OrganisationError::Invalid(errors) => {
@@ -615,7 +615,7 @@ impl Explorer {
                     })?);
                 }
                 if p.assignments_incomplete {
-                    let notice = "More assignments exist beyond this page's display limit.";
+                    let notice = "More assignments exist beyond the display limit.";
                     if self.columns.mode() == bilibi_ui::RowMode::Compact {
                         holders.push(&Html::text(&format!(" · {notice}")));
                     } else {
@@ -778,7 +778,7 @@ impl Explorer {
     fn confirmation(&self) -> Result<Html> {
         let (consequence, detail, confirm) = match &self.pending {
             Some(Pending::Assign { company, position, input }) => ("Assign employee?", format!("Company {company} · Position {position} · Employee {} · {} · {} to {}", input.employee_id, capitalize(&input.kind), input.effective_from, input.effective_to.map_or_else(|| "no end date".into(), |d| d.to_string())), "Assign"),
-            Some(Pending::End { company, assignment, day }) => ("End assignment?", format!("Company {company} · Assignment {assignment} · Last day {day}. This cannot be undone."), "End"),
+            Some(Pending::End { company, assignment, day }) => ("End assignment?", format!("Company {company} · Assignment {assignment} · Last day {day} (cannot be undone)."), "End"),
             None => return Ok(Html::EMPTY),
         };
         render(&ConfirmDialog {
