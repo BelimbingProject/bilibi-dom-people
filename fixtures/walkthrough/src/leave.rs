@@ -7,7 +7,7 @@
 //! so the closed-year refusals show.
 use crate::saved;
 use bilibi_authz::grants::Grants;
-use bilibi_database::Result;
+use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{
     Balance, Leave, LeaveError, NewEntry, NewLeaveType, NewPolicy, RequestRules, POLICIES_MANAGE,
@@ -569,12 +569,22 @@ pub(crate) async fn run(
             )
             .await,
     );
-    show(
-        "manager records the same key for the manager instead",
-        leave
-            .record_entry(db, manager, company, manager_employment, &opening)
-            .await,
-    );
+    let own_entry = leave
+        .record_entry(
+            db,
+            manager,
+            company,
+            manager_employment,
+            &NewEntry {
+                entry_key: "opening:annual:E-001".into(),
+                ..opening.clone()
+            },
+        )
+        .await;
+    if !matches!(own_entry, Err(LeaveError::OwnBalanceEntry)) {
+        eprintln!("Expected another leave manager to record the entry: {own_entry:?}");
+        return Err(Error::Invalid);
+    }
     show(
         "manager records an entry from the source 'policy'",
         leave

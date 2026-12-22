@@ -102,6 +102,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         (STAFF, SELF_VIEW),
         (VIEWER, SELF_VIEW),
         (MANAGER, RULES_MANAGE),
+        (MANAGER, bilibi_people_attendance::CLOCK_RECORD),
         (MANAGER, ROSTER_MANAGE),
     ] {
         grants

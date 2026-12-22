@@ -172,28 +172,17 @@ impl Attendance {
         // Recheck the capability after waiting for the writable company/employment locks.
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
             .await?;
-        let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
-        let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
-        if !rules.self_clock_enabled {
-            return Err(Refusal::SelfClockUnavailable);
-        }
-        let input = ClockInput {
-            event_key: key.into(),
-            event_type,
-            source: "web".into(),
-            occurred_at: Timestamp::now(),
-            latitude: latitude.filter(|_| rules.location_required),
-            longitude: longitude.filter(|_| rules.location_required),
-        };
-        let event = clock::normalize(&input, &rules.timezone)?;
-        let location = locations::place(
-            tx.sql(),
-            scope,
-            company_id,
-            event.point(),
-            rules.location_required,
-        )
-        .await?;
+        let (event, location, max_shift_hours) = self
+            .prepare_self_clock(
+                tx.sql(),
+                scope,
+                company_id,
+                event_type,
+                key,
+                latitude,
+                longitude,
+            )
+            .await?;
         clock::write_with(
             tx,
             scope,
@@ -201,11 +190,48 @@ impl Attendance {
             me.employee_id,
             event,
             location,
-            rules.max_shift_hours,
+            max_shift_hours,
             clock::Replay::KeepStoredInstant,
         )
         .await
     }
+
+    pub(super) async fn prepare_self_clock(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        event_type: EventType,
+        key: &str,
+        latitude: Option<Decimal>,
+        longitude: Option<Decimal>,
+    ) -> Result<(clock::Event, Option<i64>, i64)> {
+        let company = access::current_company(&self.workforce, client, scope, company_id).await?;
+        let rules = rules::read(client, &self.settings, scope, &company).await?;
+        if !rules.self_clock_enabled {
+            return Err(Refusal::SelfClockUnavailable);
+        }
+        clock::validate_clock_key(key)?;
+        let input = ClockInput {
+            event_key: key.into(),
+            event_type,
+            source: clock::SELF_CLOCK_SOURCE.into(),
+            occurred_at: Timestamp::now(),
+            latitude: latitude.filter(|_| rules.location_required),
+            longitude: longitude.filter(|_| rules.location_required),
+        };
+        let event = clock::normalize(&input, &rules.timezone)?;
+        let location = locations::place(
+            client,
+            scope,
+            company_id,
+            event.point(),
+            rules.location_required,
+        )
+        .await?;
+        Ok((event, location, rules.max_shift_hours))
+    }
+
     /// Submit for the linked employee under lock; enforce the window, key replay and duplicate rules.
     pub async fn submit_adjustment(
         &self,
@@ -496,9 +522,9 @@ impl Attendance {
                 access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
             let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
             let input = ClockInput::new(
-                format!("request:{}", req.id),
+                format!("{}{}", clock::ADJUSTMENT_KEY_PREFIX, req.id),
                 EventType::parse(&req.event_type).ok_or(Refusal::InvalidEvent)?,
-                "adjustment",
+                clock::ADJUSTMENT_SOURCE,
                 req.proposed_at.parse().map_err(|_| Refusal::InvalidTime)?,
             );
             let event = clock::normalize(&input, &rules.timezone)?;

@@ -10,7 +10,7 @@ use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_people_attendance::{
     Attendance, AttendanceError, ClockInput, EventType, NewShiftTemplate, RosterValue, RuleChanges,
-    CLOCK_RECORD, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
+    ADJUSTMENTS_APPROVE, CLOCK_RECORD, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
 };
 use bilibi_people_payroll::{
     NewClassification, NewContribution, NewItem, NewPeriod, Payroll, MANAGE,
@@ -147,6 +147,33 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "assign_role admin",
         grants.assign_role(db, &admin, ADMIN, role, true).await,
     )?;
+    let staff_role = bilibi_authz::staff_roles(&**client, &admin)
+        .await?
+        .into_iter()
+        .find(|(_, name)| name == "Staff")
+        .map(|(id, _)| id)
+        .ok_or(Error::NotFound)?;
+    grants
+        .assign_role(db, &admin, super::STAFF, staff_role, true)
+        .await?;
+    let staff = auth
+        .authenticate(&**client, TENANT, super::STAFF, "issue-89".into())
+        .await?;
+    check(
+        "Staff can use self-service attendance",
+        bilibi_authz::holds(&**client, &staff, SELF_VIEW).await?,
+    )?;
+    for capability in [
+        CLOCK_RECORD,
+        RULES_MANAGE,
+        ADJUSTMENTS_APPROVE,
+        bilibi_people_leave::POLICIES_MANAGE,
+    ] {
+        check(
+            "Staff uses separate grants for attendance and leave administration",
+            !bilibi_authz::holds(&**client, &staff, capability).await?,
+        )?;
+    }
     for cap in [
         bilibi_people_workforce::EMPLOYMENT_MANAGE,
         bilibi_people_workforce::EMPLOYMENT_VIEW,
@@ -597,7 +624,39 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .seal(db, &authority.claims, "people-issue-89", None)
         .await
         .map_err(|_| Error::Internal)?;
+    let clock_before = jiff::Timestamp::now().as_second();
+    let clock = must(
+        "self clock via AI Connect",
+        plans
+            .commit_with_review(
+                db,
+                &agent_scope,
+                &authority,
+                &[PlannedOperation {
+                    key: "people.attendance.self.clock".into(),
+                    input: json!({"company_id": COMPANY, "event_type": "out", "event_key": "self-89-agent"}),
+                }],
+                CommitReview::Standard,
+            )
+            .await,
+    )?;
+    let clock_event = &clock["results"][0]["result"]["result"];
+    let clock_time: jiff::Timestamp = clock_event["occurred_at"]
+        .as_str()
+        .ok_or(Error::Invalid)?
+        .parse()
+        .map_err(|_| Error::Invalid)?;
+    check(
+        "AI Connect records self clocking at the server's current time",
+        clock_event["source"] == "web"
+            && (clock_before..=jiff::Timestamp::now().as_second())
+                .contains(&clock_time.as_second()),
+    )?;
     for op in [
+        PlannedOperation {
+            key: CLOCK_RECORD.into(),
+            input: json!({"company_id": COMPANY, "employee_id": emp.id, "event_type": "break_in", "event_key": "dev-89-agent", "source": "terminal", "occurred_at": first.occurred_at.to_string()}),
+        },
         PlannedOperation {
             key: "people.payroll.payslip.generate".into(),
             input: json!({"company_id": COMPANY, "run_id": run.id, "employee_id": emp.id}),

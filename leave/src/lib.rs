@@ -130,6 +130,8 @@ pub enum LeaveError {
     /// A replay under an existing source and key with different facts.
     #[error("Another entry already uses that source and key")]
     EntryKeyConflict,
+    #[error("Ask another leave manager to record an entry for you.")]
+    OwnBalanceEntry,
     /// The leave year is already carried forward for that employee and type.
     #[error("That leave year is closed for the employee and type")]
     YearClosed,
@@ -661,7 +663,8 @@ impl Leave {
 
     /// Records an opening balance or adjustment for one working employee
     /// (`people.leave.policies.manage`; Bilimbi `record_entry/4`), in the
-    /// leave year of its date. Idempotent by company, source and key: a
+    /// leave year of its date. The employee's own account receives
+    /// `OwnBalanceEntry`. Idempotent by company, source and key: a
     /// replay with the same facts returns the entry, one with different
     /// facts is `EntryKeyConflict`. A year already carried forward for that
     /// employee and type is `YearClosed`; an archived or missing type is

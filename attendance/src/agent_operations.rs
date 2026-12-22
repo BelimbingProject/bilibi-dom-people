@@ -74,11 +74,21 @@ fn input(value: &Value) -> bilibi_agent_api::Result<(i64, i64, ClockInput)> {
 fn map_error(error: AttendanceError) -> bilibi_agent_api::Error {
     match error {
         AttendanceError::NotFound => bilibi_agent_api::Error::NotFound,
-        AttendanceError::Unauthorized => bilibi_agent_api::Error::Backend(DatabaseError::Forbidden),
+        AttendanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         AttendanceError::EventKeyConflict | AttendanceError::CompanyArchived => {
             bilibi_agent_api::Error::Backend(DatabaseError::Conflict)
         }
         AttendanceError::InvalidEvent => invalid(),
+        AttendanceError::Invalid(errors) => {
+            let mut fields = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for error in errors {
+                fields
+                    .entry(error.field.into())
+                    .or_default()
+                    .push(error.message);
+            }
+            bilibi_agent_api::Error::InvalidInput(fields)
+        }
         AttendanceError::LocationRequired => bilibi_agent_api::Error::InvalidInput(
             [(
                 "latitude".into(),
@@ -97,7 +107,6 @@ fn map_error(error: AttendanceError) -> bilibi_agent_api::Error {
         | AttendanceError::Unavailable(_)
         | AttendanceError::NotLinked
         | AttendanceError::InvalidStatus
-        | AttendanceError::Invalid(_)
         | AttendanceError::InvalidPeriod
         | AttendanceError::ShiftUnavailable
         | AttendanceError::InvalidTime
@@ -161,7 +170,7 @@ impl WriteHandler for RecordClock {
         Box::pin(async move {
             let (company_id, employee_id, clock) = input(value)?;
             let recorded = attendance()?
-                .record_clock_for_agent(tx, scope, company_id, employee_id, &clock)
+                .record_clock_in(tx, scope, company_id, employee_id, &clock)
                 .await
                 .map_err(map_error)?;
             let event = recorded.event;

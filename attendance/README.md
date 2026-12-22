@@ -10,7 +10,7 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 | --- | --- | --- |
 | `rules` | none | The company's five rules (`Rules`) |
 | `put_rules` | `people.attendance.rules.manage` | Stores the given rules (`RuleChanges`; `None` keeps a value); a bad value is `InvalidRules`; returns the rules as they now read |
-| `record_clock` | none, see below | Records one clock fact for a working employee and projects the day; returns the `ClockEvent` |
+| `record_clock` | `people.attendance.clock.record` | Records one device or integration clock fact for a working employee and projects the day; returns the `ClockEvent` |
 | `list_days` | none | The 31 most recent days of one working employee, newest first (`Day`) |
 | `self_days` | `people.attendance.self.view` | The same for the signed-in account's own linked working employee, resolved now; an unlinked account is `NotLinked` |
 | `list_shift_templates` | none | The company's shift templates, active first then by code |
@@ -22,7 +22,7 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 
 Every operator write authorizes its capability on every call through the Workforce `Authorization` helpers with the scope it was handed, so a grant revoked while a page stays connected refuses the next event (`Unauthorized`); a company the scope cannot see is `NotFound`. Inside its mutation transaction a write holds the company's writable lock first (an archived company is `CompanyArchived`), rechecks the operator's grant after waiting for that lock, and records every row it touches as a `Change`. A clock proves working employment through Workforce's `working_employee_ids_on` on its own transaction and resolves rules and active locations under the same lock, so a queued clock observes a preceding rule change or retirement.
 
-`record_clock` has no capability of its own, as in Bilimbi: the caller authorizes what it records. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule; an approved adjustment is recorded by its approver; the device operation (PA6) declares its own key. The scope's actor is recorded as the fact's actor. An employee who is not a working employee of the company is `NotFound`.
+`record_clock` uses the same permission and rules as the device operation. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule. An approved adjustment is recorded by its approver. The scope's actor is recorded as the fact's actor. An employee who is not a working employee of the company is `NotFound`.
 
 ## Clock facts and days
 
@@ -60,7 +60,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All six live under the Authz domain `people` and are held by Tenant Owner and Staff; Bilimbi gave none of them to a system role. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All six live under the Authz domain `people`. Tenant Owner holds all six. Staff holds self-service, roster planning and allowance rules. Company clocking rules, adjustment decisions and device recording use separate grants. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
@@ -76,6 +76,10 @@ All six live under the Authz domain `people` and are held by Tenant Owner and St
 Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance and roster-plan writes report `created` metadata so a later step can chain to the new record.
 
 `people.attendance.clock.record` records one event through a reviewed Agent API plan. Its input schema requires `company_id`, a current working `employee_id`, a stable `event_key`, `event_type` (`in`, `out`, `break_in` or `break_out`), `source` and offset-bearing `occurred_at`; `latitude` and `longitude` are optional but must be supplied together. Keys and source identifiers are 1–160 and 1–32 bytes respectively. Coordinates are checked against the company's current location rule. Preview validates the current employee, company rules and location; commit repeats those checks after taking the company writable lock. The operation requires `people.attendance.clock.record` on the selected company. Its guide is registered under `people.attendance`.
+
+Terminals and integrations use their own source and retry keys. Attendance assigns the `web` and `adjustment` sources to its self-clock and approval workflows and creates `request:` keys for approved adjustments.
+
+Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time.
 
 ## Self-service seam
 

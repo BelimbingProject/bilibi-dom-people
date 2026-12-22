@@ -72,20 +72,19 @@ async fn run(url: &str) -> Result<()> {
     let admin = authentication
         .authenticate(&**client, TENANT, ADMIN, "walkthrough".into())
         .await?;
-    // Bilimbi grants the Attendance keys to no system role; the admin, who
-    // holds every key, grants the manager the rules and the staff account
-    // its own view.
-    grants
-        .set_direct(
-            db,
-            &admin,
-            MANAGER,
-            RULES_MANAGE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
+    for capability in [RULES_MANAGE, bilibi_people_attendance::CLOCK_RECORD] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                MANAGER,
+                capability,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
     grants
         .set_direct(
             db,
@@ -97,7 +96,6 @@ async fn run(url: &str) -> Result<()> {
             )),
         )
         .await?;
-    println!("admin grants manager@example.test {RULES_MANAGE} and staff@example.test {SELF_VIEW}");
     let manager = authentication
         .authenticate(&**client, TENANT, MANAGER, "walkthrough".into())
         .await?;

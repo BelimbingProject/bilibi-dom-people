@@ -280,10 +280,8 @@ impl Attendance {
     /// `OutsideClockingLocation`. The scope's actor is recorded as the
     /// event's actor.
     ///
-    /// No capability of its own, as in Bilimbi: a caller authorizes what it
-    /// records (self-clocking proves the signed-in employee, an approved
-    /// adjustment its approver, an operation its own key). An employee who
-    /// is not a working employee of the company is `NotFound`.
+    /// Requires `people.attendance.clock.record` for the company. An employee
+    /// who is not a working employee of the company is `NotFound`.
     pub async fn record_clock(
         &self,
         db: &mut Db,
@@ -300,17 +298,20 @@ impl Attendance {
                 scope.mutation_context("people.attendance.record_clock"),
             )
             .await?;
-        access::lock_company(&tx, scope, company_id).await?;
         let recorded = self
-            .record_clock_locked(&mut tx, scope, company_id, employee_id, input)
+            .record_clock_in(&mut tx, scope, company_id, employee_id, input)
             .await?;
-        tx.commit().await?;
+        if recorded.changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(recorded.event)
     }
 
-    /// Agent API's reviewed-write adapter: rechecks its capability after the
-    /// company lock, then records through this same facade and transaction.
-    pub(crate) async fn record_clock_for_agent(
+    /// The device write shared by the facade and Agent API. Rechecks its
+    /// capability after taking the company lock.
+    pub(crate) async fn record_clock_in(
         &self,
         tx: &mut bilibi_database::MutationTransaction<'_>,
         scope: &Scope,
@@ -326,24 +327,12 @@ impl Attendance {
             CLOCK_RECORD,
         )
         .await?;
-        self.record_clock_locked(tx, scope, company_id, employee_id, input)
-            .await
-    }
-
-    async fn record_clock_locked(
-        &self,
-        tx: &mut bilibi_database::MutationTransaction<'_>,
-        scope: &Scope,
-        company_id: i64,
-        employee_id: i64,
-        input: &ClockInput,
-    ) -> Result<clock::RecordedClock> {
         access::require_employee(&self.workforce, tx.sql(), scope, company_id, employee_id).await?;
         let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
         // Resolve policy and active locations after taking the company lock:
         // a queued clock must observe a rule change or retirement ahead of it.
         let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
-        let event = clock::normalize(input, &rules.timezone)?;
+        let event = clock::normalize_device(input, &rules.timezone)?;
         let location = locations::place(
             tx.sql(),
             scope,
@@ -379,7 +368,7 @@ impl Attendance {
         access::require_employee(&self.workforce, client, scope, company_id, employee_id).await?;
         let company = access::current_company(&self.workforce, client, scope, company_id).await?;
         let rules = rules::read(client, &self.settings, scope, &company).await?;
-        let event = clock::normalize(input, &rules.timezone)?;
+        let event = clock::normalize_device(input, &rules.timezone)?;
         let location = locations::place(
             client,
             scope,

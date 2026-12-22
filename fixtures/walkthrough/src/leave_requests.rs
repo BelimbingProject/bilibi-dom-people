@@ -111,7 +111,7 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     opening(
-        db, &leave, manager, company, employee, day.id, future, "current", 10,
+        db, &leave, admin, company, employee, day.id, future, "current", 10,
     )
     .await?;
     let mut am = NewRequest::new(day.id, future, "pl2-am");
@@ -560,11 +560,11 @@ pub(crate) async fn run(
         .await
         .map_err(leave_error)?;
     opening(
-        db, &leave, manager, company, employee, carry.id, earlier, "earlier", 8,
+        db, &leave, admin, company, employee, carry.id, earlier, "earlier", 8,
     )
     .await?;
     opening(
-        db, &leave, manager, company, employee, carry.id, last_ended, "ended", 5,
+        db, &leave, admin, company, employee, carry.id, last_ended, "ended", 5,
     )
     .await?;
     require(
@@ -708,7 +708,7 @@ pub(crate) async fn run(
     opening(
         db,
         &leave,
-        manager,
+        admin,
         company,
         employee,
         negative.id,
@@ -769,7 +769,7 @@ pub(crate) async fn run(
     opening(
         db,
         &leave,
-        manager,
+        admin,
         company,
         employee,
         worker_type.id,

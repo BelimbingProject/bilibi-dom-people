@@ -113,6 +113,15 @@ impl Leave {
         let facts = self
             .entry_facts(connection, scope, company_id, employee_id, new)
             .await?;
+        match self
+            .workforce
+            .self_employee(connection, scope, company_id)
+            .await
+        {
+            Ok(me) if me.employee_id == employee_id => return Err(LeaveError::OwnBalanceEntry),
+            Ok(_) | Err(crate::WorkforceError::NotLinked) => (),
+            Err(error) => return Err(error.into()),
+        }
         Ok(json!({
             "effect": if facts.existing.is_some() { "existing" } else { "created" },
             "company_id":company_id, "company_name":facts.company.name,
@@ -137,7 +146,13 @@ impl Leave {
         new: &NewEntry,
     ) -> Result<RecordedEntry> {
         serialize(tx.sql(), scope, company_id).await?;
-        bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
+        if self
+            .workforce
+            .owns_employee(tx, scope, company_id, employee_id, POLICIES_MANAGE)
+            .await?
+        {
+            return Err(LeaveError::OwnBalanceEntry);
+        }
         let facts = self
             .entry_facts(tx.sql(), scope, company_id, employee_id, new)
             .await?;
