@@ -22,7 +22,6 @@ const KEY_BYTES: std::ops::RangeInclusive<usize> = 1..=160;
 const SOURCE_BYTES: std::ops::RangeInclusive<usize> = 1..=32;
 pub(super) const SELF_CLOCK_SOURCE: &str = "web";
 pub(super) const ADJUSTMENT_SOURCE: &str = "adjustment";
-pub(super) const ADJUSTMENT_KEY_PREFIX: &str = "request:";
 
 /// What a clock fact records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -171,31 +170,14 @@ impl Event {
     }
 }
 
-pub(super) fn validate_clock_key(key: &str) -> Result<()> {
-    if !KEY_BYTES.contains(&key.len()) {
-        return Err(AttendanceError::InvalidEvent);
-    }
-    if key.starts_with(ADJUSTMENT_KEY_PREFIX) {
-        return Err(AttendanceError::Invalid(vec![crate::FieldError::new(
-            "event_key",
-            "Use a clock event key that does not start with request:.",
-        )]));
-    }
-    Ok(())
-}
-
-pub(super) fn normalize_device(input: &ClockInput, timezone: &str) -> Result<Event> {
-    let source = input.source.trim();
-    if source.eq_ignore_ascii_case(SELF_CLOCK_SOURCE)
-        || source.eq_ignore_ascii_case(ADJUSTMENT_SOURCE)
-    {
+pub(super) fn require_device_source(source: &str) -> Result<()> {
+    if source == SELF_CLOCK_SOURCE || source == ADJUSTMENT_SOURCE {
         return Err(AttendanceError::Invalid(vec![crate::FieldError::new(
             "source",
             "Use the clock terminal or integration name.",
         )]));
     }
-    validate_clock_key(&input.event_key)?;
-    normalize(input, timezone)
+    Ok(())
 }
 
 /// Bilimbi `normalize_event/2`: bounded key and source, coordinates both

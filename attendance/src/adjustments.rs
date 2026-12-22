@@ -211,7 +211,6 @@ impl Attendance {
         if !rules.self_clock_enabled {
             return Err(Refusal::SelfClockUnavailable);
         }
-        clock::validate_clock_key(key)?;
         let input = ClockInput {
             event_key: key.into(),
             event_type,
@@ -522,7 +521,7 @@ impl Attendance {
                 access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
             let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
             let input = ClockInput::new(
-                format!("{}{}", clock::ADJUSTMENT_KEY_PREFIX, req.id),
+                format!("request:{}", req.id),
                 EventType::parse(&req.event_type).ok_or(Refusal::InvalidEvent)?,
                 clock::ADJUSTMENT_SOURCE,
                 req.proposed_at.parse().map_err(|_| Refusal::InvalidTime)?,

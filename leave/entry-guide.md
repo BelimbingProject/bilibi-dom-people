@@ -1,4 +1,4 @@
-Record an opening balance when bringing an employee's existing leave balance into Bilibi. Record an adjustment to correct a balance later. Entries remain in the history; correct a mistake with another adjustment. Ask another leave manager to record entries for your own balance.
+Record an opening balance when bringing an employee's existing leave balance into Bilibi. Record an adjustment to correct a balance later. Entries remain in the history; correct a mistake with another adjustment.
 
 Describe `people.leave.entry.record`, then prepare its input with the company, employee employment ID, active leave type ID, entry type, quantity, date, source and entry key. Employee IDs are People employment IDs, never account, Person or affiliation IDs. The employee must currently work at that company. The date determines the leave year using the company's year start month.
 

@@ -170,7 +170,7 @@ impl WriteHandler for RecordClock {
         Box::pin(async move {
             let (company_id, employee_id, clock) = input(value)?;
             let recorded = attendance()?
-                .record_clock_in(tx, scope, company_id, employee_id, &clock)
+                .record_clock_for_agent(tx, scope, company_id, employee_id, &clock)
                 .await
                 .map_err(map_error)?;
             let event = recorded.event;

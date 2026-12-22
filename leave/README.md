@@ -38,7 +38,7 @@ cross-tenant records are indistinguishable (`NotFound`).
 | `add_policy` | `people.leave.policies.manage` | The next version of an active type (`NewPolicy`): `NotAfterLatest`, `GrantedAfterEffectiveDate`, `InvalidPolicy`, `NotFound` |
 | `policy_on` | none | The version in force on a date, else `NotFound` |
 | `grant_entitlements` | `people.leave.policies.manage` | Grants a leave year to every working employee (`GrantCounts`: granted, existing, closed); `InvalidYear` outside 1900 to 9998 |
-| `record_entry` | `people.leave.policies.manage` | An `opening` or `adjustment` entry for another working employee (`NewEntry` → `LedgerEntry`): `OwnBalanceEntry`, `EntryKeyConflict`, `YearClosed`, `InvalidEntry`, `NotFound` |
+| `record_entry` | `people.leave.policies.manage` | An `opening` or `adjustment` entry for one working employee (`NewEntry` → `LedgerEntry`): `EntryKeyConflict`, `YearClosed`, `InvalidEntry`, `NotFound` |
 | `balances` | none | Per-type totals of one working employee and leave year (`Balance`), with `pending` and `available` |
 | `entries` | none | That employee's entries of the year, latest date first |
 | `today` | none | Today's date in the company's `localization.timezone` |
@@ -145,8 +145,6 @@ second live request on the same morning slot and a cross-company employee.
 ## Reviewed entry operation
 
 `people.leave.entry.record` records opening balances and adjustments through the same validation as `Leave::record_entry`. Discover its input schema and the `people.leave.entry` guide through Base Agent API. The full workflow and retry rules are in [the entry guide](entry-guide.md).
-
-Leave policy and balance administration requires `people.leave.policies.manage`. Tenant Owner holds it by default. Staff uses self-service and leave request decisions. Standard upgrades refresh the built-in roles through `bilibi-web seed-production`.
 
 The input takes `company_id`, `employee_id` (employment ID), `leave_type_id`, `entry_type` (`opening` or `adjustment`), `quantity` (exact decimal string), `occurred_on` (ISO date), `source`, `entry_key` and an optional `note`. Unknown fields are refused. The result is the existing `LedgerEntry` shape, with quantity as a string and dates in ISO format. The review includes company and employee names, the leave type and unit, the derived leave year, normalized quantity and note, and whether the entry will be created or returned.
 

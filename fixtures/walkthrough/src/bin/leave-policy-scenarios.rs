@@ -120,7 +120,7 @@ async fn main() -> Result<()> {
                 leave
                     .record_entry(
                         db,
-                        &admin,
+                        &manager,
                         1,
                         employee
                             .reference

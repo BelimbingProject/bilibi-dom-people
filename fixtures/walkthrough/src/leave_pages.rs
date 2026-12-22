@@ -118,7 +118,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         leave
             .record_entry(
                 db,
-                &admin,
+                &manager,
                 1,
                 employee.id,
                 &NewEntry {

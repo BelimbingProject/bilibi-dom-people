@@ -163,15 +163,18 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "Staff can use self-service attendance",
         bilibi_authz::holds(&**client, &staff, SELF_VIEW).await?,
     )?;
+    check(
+        "Staff records device clocks only with a separate grant",
+        !bilibi_authz::holds(&**client, &staff, CLOCK_RECORD).await?,
+    )?;
     for capability in [
-        CLOCK_RECORD,
         RULES_MANAGE,
         ADJUSTMENTS_APPROVE,
         bilibi_people_leave::POLICIES_MANAGE,
     ] {
         check(
-            "Staff uses separate grants for attendance and leave administration",
-            !bilibi_authz::holds(&**client, &staff, capability).await?,
+            "Staff keeps attendance and leave administration",
+            bilibi_authz::holds(&**client, &staff, capability).await?,
         )?;
     }
     for cap in [
