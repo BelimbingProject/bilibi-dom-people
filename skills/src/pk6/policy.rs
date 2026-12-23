@@ -226,13 +226,6 @@ impl PolicyPage {
         Ok(())
     }
     async fn authorize(&mut self, db: &bilibi_database::Db, scope: &Scope, cap: &str) -> bool {
-        let previously_allowed = match cap {
-            CATALOG_MANAGE => self.can_types,
-            REMINDERS_SEND => self.can_remind,
-            REASSESSMENTS_SUBMIT | REASSESSMENTS_EXECUTE => self.can_requests,
-            ASSESSMENTS_SUBMIT => self.can_perform,
-            _ => self.available,
-        };
         let ok = self
             .company
             .allowed(db, &self.core, scope, POLICY_MANAGE)
@@ -245,11 +238,8 @@ impl PolicyPage {
                         .await));
         if !ok {
             self.pending = None;
-            self.flash.error(if previously_allowed {
-                "You no longer have permission to change this company's skills policy."
-            } else {
-                "You cannot change this company's skills policy."
-            });
+            self.flash
+                .error(&bilibi_ui::forbidden("change this company's skills policy"));
         }
         ok
     }
@@ -967,7 +957,7 @@ struct PolicyLayout {
 // the facade's transaction check.
 fn policy_result<T>(flash: &mut Flash, result: crate::Result<T>, success: &str) -> bool {
     if matches!(&result, Err(SkillsError::Unauthorized)) {
-        flash.error("You no longer have permission to change this company's skills policy.");
+        flash.error(&bilibi_ui::forbidden("change this company's skills policy"));
         false
     } else {
         flash.result(result, success)

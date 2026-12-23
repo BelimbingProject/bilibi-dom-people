@@ -23,7 +23,7 @@ use std::{
     sync::Arc,
 };
 
-const FORBIDDEN: &str = "You no longer have permission to change this company's assignments.";
+const FORBIDDEN_ACTION: &str = "change this company's assignments";
 const END_FAILED: &str = "The assignment could not be ended on that date.";
 const ASSIGN_FAILED: &str = "The assignment could not be recorded with those details.";
 struct Core {
@@ -303,7 +303,7 @@ impl Explorer {
     async fn may_write(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let Some(company) = self.company.as_ref().map(|c| c.id) else {
             self.clear_selection();
-            self.message(StatusKind::Error, FORBIDDEN);
+            self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
             return Ok(false);
         };
         let client = db.get().await?;
@@ -313,7 +313,7 @@ impl Explorer {
                 Err(WorkforceError::Failed(e)) => return Err(e),
                 Err(_) => {
                     self.clear_selection();
-                    self.message(StatusKind::Error, FORBIDDEN);
+                    self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
                     return Ok(false);
                 }
             }
@@ -325,7 +325,7 @@ impl Explorer {
             OrganisationError::Failed(e) => return Err(e),
             OrganisationError::Unauthorized => {
                 self.clear_selection();
-                self.message(StatusKind::Error, FORBIDDEN);
+                self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
             }
             OrganisationError::CompanyArchived => {
                 self.clear_selection();

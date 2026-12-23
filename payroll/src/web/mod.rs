@@ -21,7 +21,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 pub(crate) const PAGES: &str = "people/payroll.setup_pages";
-const NO_PERMISSION: &str = "You cannot change this company's payroll setup.";
+const NO_PERMISSION_ACTION: &str = "change this company's payroll setup";
 struct Core {
     payroll: Arc<Payroll>,
     currencies: Arc<bilibi_currency::Currencies>,
@@ -458,12 +458,12 @@ impl State {
             }
         }
         self.pending = None;
-        self.flash
-            .error(if self.operation == "attendance_mappings" {
-                "Choose an allowance rule and a pay item effective for the whole mapping period."
-            } else {
-                NO_PERMISSION
-            });
+        let text: String = if self.operation == "attendance_mappings" {
+            "Choose an allowance rule and a pay item effective for the whole mapping period.".into()
+        } else {
+            bilibi_ui::forbidden(NO_PERMISSION_ACTION)
+        };
+        self.flash.error(&text);
         None
     }
     fn outcome(&mut self, event: &str, result: crate::Result<()>) {

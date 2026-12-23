@@ -273,7 +273,7 @@ impl Actions {
                         .await));
         if !ok {
             self.pending = None;
-            self.flash.error("You cannot do that for this company.");
+            self.flash.error(&forbidden("do that for this company"));
         }
         ok
     }
@@ -487,7 +487,7 @@ impl Actions {
                 let a = &view.action;
                 let aid = a.id;
                 if event != "approve_action" && !self.progressable(a) {
-                    self.flash.error("You cannot do that for this company.");
+                    self.flash.error(&forbidden("do that for this company"));
                     return Ok(false);
                 }
                 let command = match event {
@@ -527,7 +527,7 @@ impl Actions {
                             .filter(|id| view.reassessments.iter().any(|a| a.id == *id))
                         else {
                             self.flash.error(
-                                "That is not a finalized reassessment after the intervention.",
+                                "That is not a finalised reassessment after the intervention.",
                             );
                             return Ok(false);
                         };
@@ -784,7 +784,7 @@ impl Actions {
                         hidden("id", a.id),
                         select(
                             "assessment_id",
-                            "Finalized reassessment",
+                            "Finalised reassessment",
                             v.reassessments
                                 .iter()
                                 .map(|r| {

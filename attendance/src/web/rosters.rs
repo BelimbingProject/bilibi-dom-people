@@ -18,7 +18,9 @@ use std::{
     sync::Arc,
 };
 
-const NO_PERMISSION: &str = "You no longer have permission to plan rosters for this company.";
+fn no_permission() -> String {
+    bilibi_ui::forbidden("plan rosters for this company")
+}
 fn spec() -> Result<Arc<ListSpec>> {
     let mut spec = ListSpec {
         filters: BTreeMap::from([
@@ -174,7 +176,7 @@ impl Rosters {
     }
     async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.company_id() else {
-            self.flash.error(NO_PERMISSION);
+            self.flash.error(&no_permission());
             self.pending = None;
             return Ok(None);
         };
@@ -189,7 +191,7 @@ impl Rosters {
             Err(error) => {
                 refusal(error.into())?;
                 self.pending = None;
-                self.flash.error(NO_PERMISSION);
+                self.flash.error(&no_permission());
                 Ok(None)
             }
         }
@@ -284,15 +286,15 @@ impl Rosters {
                             .await
                         {
                             Ok(_) => {}
-                            Err(error) => self.flash.error(match refusal(error)? {
+                            Err(error) => self.flash.error(&match refusal(error)? {
                                 AttendanceError::ShiftUnavailable => {
-                                    "That shift template is retired."
+                                    "That shift template is retired.".into()
                                 }
-                                AttendanceError::Unauthorized => NO_PERMISSION,
+                                AttendanceError::Unauthorized => no_permission(),
                                 AttendanceError::CompanyArchived => {
-                                    "This company is archived and read-only"
+                                    "This company is archived and read-only".into()
                                 }
-                                _ => "The roster entry could not be saved.",
+                                _ => "The roster entry could not be saved.".into(),
                             }),
                         }
                     } else if !visible {
@@ -348,12 +350,12 @@ impl Rosters {
                                     if count == 1 { "change" } else { "changes" }
                                 ));
                             }
-                            Err(error) => self.flash.error(match refusal(error)? {
-                                AttendanceError::Unauthorized => NO_PERMISSION,
+                            Err(error) => self.flash.error(&match refusal(error)? {
+                                AttendanceError::Unauthorized => no_permission(),
                                 AttendanceError::CompanyArchived => {
-                                    "This company is archived and read-only"
+                                    "This company is archived and read-only".into()
                                 }
-                                _ => "The roster could not be published.",
+                                _ => "The roster could not be published.".into(),
                             }),
                         }
                     }

@@ -154,7 +154,9 @@ pub(crate) async fn run(
     )?;
     let stale=send(db, &mut *courses, manager, json!({"type":"save_course_field","id":course.id.to_string(),"field":"name","value":"Stale draft","version":old_version})).await?;
     prove(
-        stale.html.contains("This course changed."),
+        stale
+            .html
+            .contains("Someone else changed this. Reload and try again."),
         "stale inline draft is refused under the course lock",
     )?;
     let changed = send(
@@ -222,7 +224,9 @@ pub(crate) async fn run(
         .iter()
         .all(|c| c.code != "revoked");
     prove(
-        refused.html.contains("You cannot change this company")
+        refused
+            .html
+            .contains("You do not have permission to change this company")
             && refused.html.contains("Read-only access")
             && not_written,
         "revoked grant refuses the next event and keeps the live page",

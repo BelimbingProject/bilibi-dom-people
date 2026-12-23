@@ -7,8 +7,8 @@ use bilibi_ui::{Choice, ErrorSummary};
 use rust_decimal::Decimal;
 
 pub(crate) const PAGES: &str = "people/payroll.run_pages";
-const MANAGE_REFUSED: &str = "You cannot change this company's payroll runs.";
-const APPROVE_REFUSED: &str = "You cannot approve this company's payroll runs.";
+const MANAGE_REFUSED_ACTION: &str = "change this company's payroll runs";
+const APPROVE_REFUSED_ACTION: &str = "approve this company's payroll runs";
 pub(crate) struct Runs(Arc<Core>);
 impl Runs {
     pub(crate) fn new(
@@ -208,11 +208,11 @@ impl RunState {
             }
         }
         self.pending = None;
-        self.flash.error(if approve {
-            APPROVE_REFUSED
+        self.flash.error(&bilibi_ui::forbidden(if approve {
+            APPROVE_REFUSED_ACTION
         } else {
-            MANAGE_REFUSED
-        });
+            MANAGE_REFUSED_ACTION
+        }));
         None
     }
     fn outcome(&mut self, event: &str, result: crate::Result<()>) {
@@ -226,11 +226,14 @@ impl RunState {
                 self.flash
                     .error("Check the contribution fields and exact decimal units.");
             }
-            Err(PayrollError::Unauthorized) => self.flash.error(if event == "decide" {
-                APPROVE_REFUSED
-            } else {
-                MANAGE_REFUSED
-            }),
+            Err(PayrollError::Unauthorized) => {
+                self.flash
+                    .error(&bilibi_ui::forbidden(if event == "decide" {
+                        APPROVE_REFUSED_ACTION
+                    } else {
+                        MANAGE_REFUSED_ACTION
+                    }))
+            }
             Err(PayrollError::Failed(_) | PayrollError::ArtifactFailed(_)) => self
                 .flash
                 .error("Payroll action could not be completed. Try again."),

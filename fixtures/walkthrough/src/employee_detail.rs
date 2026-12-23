@@ -364,7 +364,9 @@ pub(super) async fn run(
         .await?;
     prove(
         body.html.contains("data-status=\"error\"")
-            && body.html.contains("has changed. Refresh it and try again."),
+            && body
+                .html
+                .contains("Someone else changed this. Reload and try again."),
         "a stale live commit renders a recoverable field refusal",
     )?;
 
@@ -558,7 +560,7 @@ pub(super) async fn run(
         })
         .await?;
     prove(
-        body.html.contains("You no longer have permission")
+        body.html.contains("You do not have permission")
             && body.html.contains("data-editable=\"false\""),
         "revoking manage mid-page refuses the next edit and renders facts read-only",
     )?;

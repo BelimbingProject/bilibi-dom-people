@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 pub(crate) const PAGES: &str = "people/training.records_pages";
-const NO_WRITE: &str = "You cannot change training records.";
+const NO_WRITE_ACTION: &str = "change training records";
 const NO_GENERATE: &str = "Passport generation needs current workforce data and document access.";
 const PROVENANCE: Provenance = Provenance {
     module: MODULE,
@@ -348,7 +348,7 @@ impl Records {
             self.companies.first().map(|c| c.id)
         };
         let Some(company) = self.company else {
-            self.error = "No company available, so ask an operator to check your access.".into();
+            self.error = "No company available. Ask your administrator for access.".into();
             self.clear_selection();
             self.session = None;
             self.employee = None;
@@ -631,7 +631,7 @@ impl Records {
             _ => {}
         }
         let Some(company) = self.company else {
-            self.fail(NO_WRITE);
+            self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION));
             return Ok(());
         };
         let required = match event.as_str() {
@@ -654,9 +654,9 @@ impl Records {
         {
             self.pending = None;
             self.fail(if event == "generate" {
-                NO_GENERATE
+                NO_GENERATE.to_owned()
             } else {
-                NO_WRITE
+                bilibi_ui::forbidden(NO_WRITE_ACTION)
             });
             return Ok(());
         }
@@ -666,7 +666,7 @@ impl Records {
                 .allowed(db, scope, company, RECORDS_VIEW)
                 .await
         {
-            self.fail(NO_WRITE);
+            self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION));
             return Ok(());
         }
         match event.as_str() {
@@ -972,7 +972,7 @@ impl Records {
             session_rows,
             EmptyState::missing(
                 "No sessions yet",
-                "A training operator can add sessions before recording attendance.",
+                "Ask your administrator to add sessions before recording attendance.",
             ),
             None,
         )?;
@@ -1020,7 +1020,7 @@ impl Records {
             if self.attendance_employees.is_empty() {
                 render(&EmptyState::missing(
                     "No current employees",
-                    "Ask an operator to check the workforce before confirming attendance.",
+                    "Ask your administrator to check the workforce before confirming attendance.",
                 ))?
             } else {
                 let mut fields = vec![
@@ -1101,7 +1101,7 @@ impl Records {
                 rows,
                 EmptyState::missing(
                     "No evidence yet",
-                    "An authorized operator can attach a PDF to this attendance fact.",
+                    "Your administrator can attach a PDF to this attendance fact.",
                 ),
                 None,
             )?;
@@ -1191,6 +1191,7 @@ impl Records {
             };
         };
         let company = self.company.ok_or(Error::Invalid)?;
+        let path = self.task.path();
         let rows = passport
             .page
             .entries
@@ -1202,14 +1203,8 @@ impl Records {
                     r.evidence
                         .iter()
                         .map(|d| {
-                            link(
-                                &format!(
-                                    "{}/evidence/{company}/{}",
-                                    self.task.path(),
-                                    d.artifact_id
-                                ),
-                                "Download evidence PDF",
-                            )
+                            let href = format!("{path}/evidence/{company}/{}", d.artifact_id);
+                            link(&href, "Download evidence PDF")
                         })
                         .collect::<DbResult<Html>>()?
                 };
@@ -1227,14 +1222,25 @@ impl Records {
                     .slot("evidence", evidence))
             })
             .collect::<DbResult<Vec<_>>>()?;
-        let counts = bilibi_ui::PageCounts::new(
-            passport.page.page as u64,
-            passport.page.page_size as u64,
-            passport.page.total_entries as u64,
-        );
+        let p = &passport.page;
+        let counts =
+            bilibi_ui::PageCounts::new(p.page as u64, p.page_size as u64, p.total_entries as u64);
         let pager = Pagination::new("passport-pagination", counts, &[25, 50, 100, 300]);
-        let table = self.table("passport", "passport-records", "Training passport", rows, EmptyState::missing("No training records yet", "An authorized training operator can confirm session attendance and attach evidence."), Some(pager))?;
+        let empty = EmptyState::missing(
+            "No training records yet",
+            "Your administrator can confirm session attendance and attach evidence.",
+        );
+        let t = "Training passport";
+        let table = self.table("passport", "passport-records", t, rows, empty, Some(pager))?;
         let can_generate = passport.freshness == Freshness::Current && self.can(PASSPORT_GENERATE);
+        let href = self
+            .document
+            .as_ref()
+            .map(|id| format!("{path}/document/{company}/{id}"));
+        let document = match href.as_deref() {
+            Some(u) => link(u, "Download generated passport PDF")?,
+            None => Html::EMPTY,
+        };
         render(&PassportView {
             employee: &passport.employee.display_name,
             table,
@@ -1249,14 +1255,7 @@ impl Records {
                 Html::EMPTY
             },
             can_generate,
-            document: if let Some(id) = &self.document {
-                link(
-                    &format!("{}/document/{company}/{id}", self.task.path()),
-                    "Download generated passport PDF",
-                )?
-            } else {
-                Html::EMPTY
-            },
+            document,
         })
     }
     fn render(&mut self) -> DbResult<String> {

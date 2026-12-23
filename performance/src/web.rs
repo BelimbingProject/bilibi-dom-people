@@ -1614,7 +1614,7 @@ impl State {
                 } else {
                     body.push(&render(&EmptyState::missing(
                         "Description management unavailable",
-                        "An operator must grant description management access.",
+                        "Ask your administrator for description management access.",
                     ))?);
                 }
             }
@@ -1645,7 +1645,7 @@ impl State {
                 } else {
                     body.push(&render(&EmptyState::missing(
                         "Target proposals are read-only",
-                        "An operator must grant KPI submission access.",
+                        "Ask your administrator for KPI submission access.",
                     ))?);
                 }
             }
@@ -1664,7 +1664,7 @@ impl State {
                 } else {
                     body.push(&render(&EmptyState::missing(
                         "Evidence recording is read-only",
-                        "An operator must grant review submission access.",
+                        "Ask your administrator for review submission access.",
                     ))?);
                 }
             }
@@ -1688,7 +1688,7 @@ impl State {
                         true,
                     )?);
                 } else {
-                    body.push(&render(&EmptyState::missing("Review drafting is read-only","An operator must grant review submission access to draft reviews for your direct reports."))?);
+                    body.push(&render(&EmptyState::missing("Review drafting is read-only","Ask your administrator for review submission access to draft reviews for your direct reports."))?);
                 }
             }
         }

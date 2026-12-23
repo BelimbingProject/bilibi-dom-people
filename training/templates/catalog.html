@@ -8,7 +8,7 @@
 {{ toolbar }}
 {% if !courses_page %}<p class="text-sm text-ink-muted">Calendar time zone: {{ zone }}</p>{% endif %}
 {% if !error.is_empty() %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Error) %}{{ error }}{% endcall %}{% endif %}
-{% if readonly %}{% if courses_page %}<p class="text-sm text-ink-muted">Read-only access, so ask a course manager to change the catalog.</p>{% else %}<p class="text-sm text-ink-muted">Read-only access, so ask a session manager to schedule training.</p>{% endif %}{% endif %}
+{% if readonly %}{% if courses_page %}<p class="text-sm text-ink-muted">Read-only access. Ask your administrator to change the catalog.</p>{% else %}<p class="text-sm text-ink-muted">Read-only access. Ask your administrator to schedule training.</p>{% endif %}{% endif %}
 {{ main }}
 {% if limited %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Warning) %}Showing the first 500 sessions this month, so narrow the date range to see more.{% endcall %}{% endif %}
 {{ sessions }}

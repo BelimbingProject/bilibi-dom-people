@@ -147,11 +147,11 @@ impl ProfilePage {
             true
         } else {
             self.pending = None;
-            self.flash.error(if cap == PROFILES_PUBLISH {
-                PUBLISH_FORBIDDEN
+            self.flash.error(&forbidden(if cap == PROFILES_PUBLISH {
+                PUBLISH_FORBIDDEN_ACTION
             } else {
-                FORBIDDEN
-            });
+                FORBIDDEN_ACTION
+            }));
             false
         }
     }
@@ -503,7 +503,7 @@ impl ProfilePage {
                 true
             }
             Err(SkillsError::Unauthorized) => {
-                self.flash.error(PUBLISH_FORBIDDEN);
+                self.flash.error(&forbidden(PUBLISH_FORBIDDEN_ACTION));
                 false
             }
             Err(SkillsError::DraftExists) => {

@@ -400,7 +400,7 @@ inventory::submit! {
             op!("people.skills.assessment.submit", "Submit a skill assessment", "submit_assessment", ASSESSMENTS_SUBMIT, submit_schema),
             op!("people.skills.assessment.verify", "Verify a pending skill assessment", "verify_assessment", ASSESSMENTS_REVIEW, assessment_id_schema),
             op!("people.skills.assessment.return", "Return a pending skill assessment", "return_assessment", ASSESSMENTS_REVIEW, return_schema),
-            op!("people.skills.assessment.finalize", "Finalize a verified skill assessment", "finalize_assessment", ASSESSMENTS_APPROVE, assessment_id_schema),
+            op!("people.skills.assessment.finalize", "Finalise a verified skill assessment", "finalize_assessment", ASSESSMENTS_APPROVE, assessment_id_schema),
             op!("people.skills.reassessment.request", "Request a skill reassessment", "request_reassessment", REASSESSMENTS_SUBMIT, request_reassessment_schema),
             op!("people.skills.reassessment.cancel", "Cancel your skill reassessment request", "cancel_reassessment", REASSESSMENTS_SUBMIT, reassessment_id_schema),
             op!("people.skills.reassessment.cancel_managed", "Cancel a skill reassessment request", "cancel_reassessment_managed", REASSESSMENTS_EXECUTE, reassessment_id_schema),

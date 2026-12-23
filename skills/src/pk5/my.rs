@@ -128,7 +128,7 @@ impl MySkills {
                 self.scores.render(
                     "Assessed skills",
                     rows,
-                    "No assessment of yours has been finalized yet.",
+                    "No assessment of yours has been finalised yet.",
                 )?,
             )?);
             let rows = standing

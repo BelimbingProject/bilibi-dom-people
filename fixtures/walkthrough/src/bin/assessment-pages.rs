@@ -340,7 +340,9 @@ async fn main() -> Result<()> {
         .await?;
     let html = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
-        html.contains("You cannot do that for this company."),
+        html.contains(
+            "You do not have permission to do that for this company. Ask your administrator if you need access.",
+        ),
         "revoked permission refuses an already-open confirmation",
     )?;
     grants
@@ -382,7 +384,7 @@ async fn main() -> Result<()> {
     check(
         event(db, &mut page, &manager, json!({"type":"confirm"}))
             .await?
-            .contains("Assessment finalized; the current score is updated."),
+            .contains("Assessment finalised; the current score is updated."),
         "finalization updates the current score",
     )?;
     let mut own = mount(db, &services, &staff, "my").await?;

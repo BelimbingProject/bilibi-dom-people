@@ -38,7 +38,7 @@ pub type Result<T> = std::result::Result<T, PerformanceError>;
 /// Bilimbi refusal atoms and the exact sentences its pages show.
 #[derive(Debug, thiserror::Error)]
 pub enum PerformanceError {
-    #[error("You cannot do that for this company.")]
+    #[error("{}", bilibi_ui::forbidden("do that for this company"))]
     Unauthorized,
     #[error("That record is not available to you.")]
     NotFound,

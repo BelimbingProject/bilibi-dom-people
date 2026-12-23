@@ -100,7 +100,7 @@ pub type Result<T> = std::result::Result<T, SkillsError>;
 #[derive(Debug, thiserror::Error)]
 pub enum SkillsError {
     /// A denied or unknown capability, or a company outside the actor's reach.
-    #[error("You cannot do that for this company.")]
+    #[error("{}", bilibi_ui::forbidden("do that for this company"))]
     Unauthorized,
     /// A company or record the scope cannot see: missing, archived, of a
     /// sibling company or another tenant's (indistinguishable on purpose).
@@ -192,7 +192,7 @@ pub enum SkillsError {
     AlreadySuperseded,
     #[error("That item is no longer pending.")]
     NotPending,
-    #[error("Only a verified assessment can be finalized.")]
+    #[error("Only a verified assessment can be finalised.")]
     NotVerified,
     #[error("A note is required to return an assessment.")]
     NoteRequired,
@@ -228,7 +228,7 @@ pub enum SkillsError {
     InvalidTransition,
     #[error("Only a proposed action can be changed this way.")]
     NotProposed,
-    #[error("That is not a finalized reassessment after the intervention.")]
+    #[error("That is not a finalised reassessment after the intervention.")]
     NotAReassessment,
     #[error("That could not be done.")]
     NotPendingReassessment,
