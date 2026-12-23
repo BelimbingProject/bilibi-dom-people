@@ -407,7 +407,7 @@ async fn run(url: &str) -> Result<()> {
         .ok_or_else(|| fail("expected a calculation"))?;
     let line = &calculation.snapshot["result"]["lines"][0];
     check(
-        line["rate"] == "50.000000" && line["amount"] == "75.000000000000",
+        line["rate"] == "50.000000" && line["amount"] == "75.00",
         format!("expected the employee rate to price the line, got {line}"),
     )?;
     let digest = calculation.digest;

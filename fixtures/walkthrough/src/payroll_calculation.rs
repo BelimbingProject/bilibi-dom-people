@@ -496,18 +496,18 @@ pub async fn run(url: &str) -> Result<()> {
         .find(|l| l["source_key"] == "py2-earning")
         .ok_or(Error::Internal)?;
     check(
-        "six by six places remain exact",
-        earning["amount"] == "15.241566651426",
+        "six by six places round once to the currency",
+        earning["amount"] == "15.24",
     )?;
     check(
         "allowance uses frozen pay rate",
         lines
             .iter()
-            .any(|l| l["source_key"] == "py2-allowance" && l["amount"] == "12.345678000000"),
+            .any(|l| l["source_key"] == "py2-allowance" && l["amount"] == "12.35"),
     )?;
     check(
         "net excludes employer",
-        calculation.snapshot["result"]["totals"][0]["net"] == "27.587232305748",
+        calculation.snapshot["result"]["totals"][0]["net"] == "27.59",
     )?;
     let digest: String = c
         .query_one(
@@ -586,7 +586,7 @@ pub async fn run(url: &str) -> Result<()> {
             && payload["components"]
                 .as_array()
                 .is_some_and(|a| a.len() == 3)
-            && payload["components"][1]["amount"] == "27.587244651426",
+            && payload["components"][1]["amount"] == "27.590000000000",
     )?;
     println!("APPROVAL_EVENT={payload}");
     // A second run separates the locker role, and proves rejection emits nothing.

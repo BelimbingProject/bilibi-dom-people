@@ -569,7 +569,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
     prove(
         "exact results, digest, totals and closed intake",
-        html.contains("15.241566651426")
+        html.contains("15.24")
+            && !html.contains("15.241566651426")
             && html.contains("Replay digest:")
             && html.contains("Employee totals")
             && !html.contains("id=\"contribution-form\""),
