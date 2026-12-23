@@ -95,18 +95,22 @@ pub(crate) async fn by_ids(
 }
 
 /// The employment holding one employee number of the company, in the given
-/// statuses. Numbers are unique in a company.
+/// statuses, or left and covering `on`. Numbers are unique in a company.
 pub(crate) async fn id_by_number(
     client: &(impl GenericClient + Sync),
     tenant: i64,
     company_id: i64,
     number: &str,
     statuses: &[String],
+    on: Date,
 ) -> Result<Option<i64>> {
     Ok(client
         .query_opt(
-            "SELECT id FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3 AND status = ANY($4::text[])",
-            &[&tenant, &company_id, &number, &statuses],
+            "SELECT id FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3 \
+             AND (status = ANY($4::text[]) OR (status IN ('inactive', 'terminated') \
+                  AND (employment_start IS NULL OR employment_start <= $5::text::date) \
+                  AND (employment_end IS NULL OR employment_end >= $5::text::date)))",
+            &[&tenant, &company_id, &number, &statuses, &on.to_string()],
         )
         .await
         .map_err(Error::from)?

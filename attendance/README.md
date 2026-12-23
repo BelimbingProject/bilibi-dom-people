@@ -100,7 +100,8 @@ X-Bilibi-Signature: <hex>
 - **Signature:** lowercase hex HMAC-SHA256 of `{clock id}.{timestamp}.` followed by the exact body bytes. The key is the secret text.
 - **Timestamp:** the clock's own time in Unix seconds, at most 5 minutes from the server's.
 - **Body:** exactly these four fields. `type` is `in`, `out`, `break_in` or `break_out`. `occurred_at` is when the punch happened, with a UTC offset; it may be long past (a clock that was offline) but not more than 5 minutes ahead.
-- **`id`:** the clock's own id for the punch. The same id with the same facts is accepted again and recorded once; with different facts it is refused.
+- **`id`:** the clock's own id for the punch. The same id with the same facts is accepted again and recorded once, even after the employee has left or been renumbered; with different facts it is refused.
+- **Order:** send punches in the order they happened, and do not move past one that got `503` or `404`.
 
 | Answer | Meaning |
 | --- | --- |
@@ -109,7 +110,7 @@ X-Bilibi-Signature: <hex>
 | `503` | Not recorded for now; send the punch again with a new timestamp and signature |
 | `404` | The public site is off; send the punch again once it is on |
 
-The boundary acts as the named identity `people-time-clock`, which holds only `people.attendance.clock.record`: it is no account or employee and can read, approve or change nothing else. The recorder accepts that identity alone, so a person's grant of the key opens nothing. The company comes from the clock, never from the message, and the employee is the working employee with that number (`Workforce::working_employee_id_by_number_on`). A punch is placed at the clock's clocking location while that location is active, so the location rule asks it for no coordinates. A tenant administrator can stop every clock by denying the identity its capability.
+The boundary acts as the named identity `people-time-clock`, which holds only `people.attendance.clock.record`: it is no account or employee and can read, approve or change nothing else. The recorder accepts that identity alone, so a person's grant of the key opens nothing. The company comes from the clock, never from the message, and the employee is the one with that number who is working, or who has since left and was employed on the punch's local date in the attendance time zone (`Workforce::employee_id_by_number_on`). A punch is placed at the clock's clocking location while that location is active, so the location rule asks it for no coordinates. A tenant administrator can stop every clock by denying the identity its capability.
 
 ## Self-service seam
 
@@ -119,7 +120,7 @@ The boundary acts as the named identity `people-time-clock`, which holds only `p
 
 `migrations/001-core.sql`, applied as `people-attendance-001-core`: `people_attendance_daily_summaries` (one row per company, employee and local date; status check; `(company_id, employee_id, on_date)` unique), `people_attendance_clock_facts` (`(company_id, source, event_key)` unique; type check; coordinates both or neither; `day_id` and `clocking_location_id` restrict deletes), `people_attendance_shift_definitions` (`(company_id, code)` unique; status and span checks) and `people_attendance_clocking_locations` (`(company_id, code)` unique; point, radius and status checks). `employee_id` is the employment id (`people_workforce_employments.id`), kept as a plain column as Bilimbi keeps it, because facts outlive an employment's working status; every table references `companies (tenant_id, id)`. Instants are UTC `timestamptz`, bound and read as RFC 3339 text, and dates as ISO text: the workspace's `tokio-postgres` has no date or time feature, and a Domain must not turn one on. Coordinates are `numeric(9,6)` through `rust_decimal`.
 
-`migrations/005-time-clocks.sql` adds `people_attendance_time_clocks` (`(company_id, name)` unique; the sealed `secret`; the last refusal) and the empty-for-every-other-source `time_clock_id` of a clock fact, which gives a clock its last punch.
+`migrations/005-time-clocks.sql` adds `people_attendance_time_clocks` (`(company_id, name)` unique; the sealed `secret`; the last refusal) and a clock fact's `time_clock_id` and `time_clock_employee_number`, empty for every other source: the first gives a clock its last punch, the second recognises a repeat.
 
 ## Walkthrough
 

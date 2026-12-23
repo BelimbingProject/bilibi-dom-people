@@ -586,15 +586,18 @@ impl Workforce {
         ))
     }
 
-    /// The working employee holding one employee number of the company, on the
-    /// caller's connection or transaction: what a device that knows only the
-    /// number resolves. Applies the rules of [`Self::working_employee_ids_on`].
-    pub async fn working_employee_id_by_number_on(
+    /// The employee a device that knows only the number credits with work on
+    /// `on`, on the caller's connection or transaction: the holder of the
+    /// number who is working now, or who has since left (`inactive` or
+    /// `terminated`) and whose employment dates cover `on`, an empty date
+    /// being open.
+    pub async fn employee_id_by_number_on(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
         employee_number: &str,
+        on: Date,
     ) -> Result<ReadResult<Option<i64>>> {
         let company = live_company(client, scope, company_id).await?;
         let statuses = self
@@ -606,6 +609,7 @@ impl Workforce {
             company.id,
             employee_number,
             &statuses,
+            on,
         )
         .await?;
         Ok(ReadResult::current(id))

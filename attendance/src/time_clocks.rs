@@ -515,7 +515,8 @@ impl Attendance {
     /// Records one punch of an authenticated clock and projects the
     /// employee's day, as every other clock event does. The clock stands at
     /// its clocking location, so the punch needs no coordinates. A repeated
-    /// punch id with the same facts changes nothing and succeeds.
+    /// punch id with the same facts changes nothing and succeeds, even after
+    /// the employee has left or been renumbered.
     pub(crate) async fn record_punch(
         &self,
         db: &mut bilibi_database::Db,
@@ -546,16 +547,39 @@ impl Attendance {
         punch: &Punch,
     ) -> std::result::Result<bool, PunchError> {
         let location = self.lock_proven(tx, scope, proven).await?;
+        let source = format!("clock:{}", proven.id);
+        if clock::repeated_punch(
+            tx.sql(),
+            scope.tenant(),
+            proven.company_id,
+            &source,
+            &punch.id,
+            punch.event_type,
+            punch.occurred_at,
+            &punch.employee_number,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
         if punch.occurred_at.as_second() - Timestamp::now().as_second() > CLOCK_DRIFT_SECONDS {
             return Err(AttendanceError::FutureTime.into());
         }
+        let company =
+            access::current_company(&self.workforce, tx.sql(), scope, proven.company_id).await?;
+        let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
+        let input = ClockInput::new(&punch.id, punch.event_type, source, punch.occurred_at);
+        let mut event = clock::normalize(&input, &rules.timezone)?;
+        event.time_clock_id = Some(proven.id);
+        event.time_clock_employee_number = Some(punch.employee_number.clone());
         let employee = self
             .workforce
-            .working_employee_id_by_number_on(
+            .employee_id_by_number_on(
                 tx.sql(),
                 scope,
                 proven.company_id,
                 &punch.employee_number,
+                event.on_date,
             )
             .await
             .map_err(AttendanceError::from)?
@@ -563,21 +587,10 @@ impl Attendance {
             .map_err(AttendanceError::from)?
             .ok_or_else(|| {
                 PunchError::Refused(format!(
-                    "No working employee has the number {}.",
-                    punch.employee_number
+                    "No employee with the number {} was working on {}.",
+                    punch.employee_number, event.on_date
                 ))
             })?;
-        let company =
-            access::current_company(&self.workforce, tx.sql(), scope, proven.company_id).await?;
-        let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
-        let input = ClockInput::new(
-            &punch.id,
-            punch.event_type,
-            format!("clock:{}", proven.id),
-            punch.occurred_at,
-        );
-        let mut event = clock::normalize(&input, &rules.timezone)?;
-        event.time_clock_id = Some(proven.id);
         let recorded = clock::write(
             tx,
             scope,

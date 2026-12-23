@@ -10,6 +10,7 @@ use bilibi_people_attendance::{
     IssuedTimeClock, NewTimeClock, CLOCKS_MANAGE, CLOCK_HEADER, CLOCK_RECORD, SIGNATURE_HEADER,
     TIMESTAMP_HEADER, TIME_CLOCK_IDENTITY,
 };
+use bilibi_people_workforce::{EmploymentChange, Workforce};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
 use sha2::Sha256;
@@ -418,6 +419,99 @@ async fn run(url: &str) -> Result<()> {
             .iter()
             .any(|shown| shown.id == clock.id && shown.last_punch_at.is_some()),
     )?;
+
+    // The employee leaves and is renumbered, then the clock catches up.
+    let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
+    let employee: i64 = client
+        .query_one(
+            "SELECT id FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3",
+            &[&TENANT, &COMPANY, &number],
+        )
+        .await?
+        .get(0);
+    let before = workforce
+        .employment(&**client, &admin, COMPANY, employee)
+        .await
+        .map_err(|_| Error::Internal)?
+        .require_current()
+        .map_err(|_| Error::Internal)?;
+    let renumbered = format!("{number}-left");
+    let left = workforce
+        .update_employment(
+            db,
+            &admin,
+            COMPANY,
+            employee,
+            &EmploymentChange {
+                employee_number: Some(renumbered.clone()),
+                status: Some("terminated".into()),
+                employment_start: Some(Some(date(2026, 1, 1))),
+                employment_end: Some(Some(date(2026, 3, 5))),
+                ..EmploymentChange::at(before.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let recorded = facts(&client, clock.id).await?;
+    let answer = door
+        .deliver(db, TENANT, &renewed.sign(&clock_in), &clock_in, None)
+        .await?;
+    check(
+        "a repeat is accepted after the employee left and was renumbered",
+        answer == Answer::Accepted && facts(&client, clock.id).await? == recorded,
+    )?;
+    for (label, body, accepted) in [
+        (
+            "a late punch from the last day of employment is recorded",
+            message("punch-8", &renumbered, "in", "2026-03-05T08:30:00+08:00"),
+            true,
+        ),
+        (
+            "a punch after the employment ended is refused",
+            message("punch-9", &renumbered, "in", "2026-03-06T08:30:00+08:00"),
+            false,
+        ),
+        (
+            "a punch before the employment started is refused",
+            message("punch-10", &renumbered, "in", "2025-12-31T08:30:00+08:00"),
+            false,
+        ),
+        (
+            "a stored punch id with another number is refused",
+            message("punch-1", &renumbered, "in", "2026-03-02T08:30:00+08:00"),
+            false,
+        ),
+    ] {
+        let answer = door
+            .deliver(db, TENANT, &renewed.sign(&body), &body, None)
+            .await?;
+        let expected = if accepted {
+            Answer::Accepted
+        } else {
+            Answer::NotHandled(DeliveryError::Refused)
+        };
+        check(label, answer == expected)?;
+    }
+    check(
+        "only the punch within the employment was added",
+        facts(&client, clock.id).await? == recorded + 1,
+    )?;
+    workforce
+        .update_employment(
+            db,
+            &admin,
+            COMPANY,
+            employee,
+            &EmploymentChange {
+                employee_number: Some(before.employee_number),
+                status: Some(before.status),
+                employment_start: Some(before.employment_start),
+                employment_end: Some(before.employment_end),
+                ..EmploymentChange::at(left.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
     Ok(())
 }
 

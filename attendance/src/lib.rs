@@ -293,8 +293,8 @@ impl Attendance {
     ///
     /// No capability of its own, as in Bilimbi: a caller authorizes what it
     /// records (self-clocking proves the signed-in employee, an approved
-    /// adjustment its approver, a time clock its signature). An employee who
-    /// is not a working employee of the company is `NotFound`.
+    /// adjustment its approver). An employee who is not a working employee of
+    /// the company is `NotFound`.
     pub async fn record_clock(
         &self,
         db: &mut Db,

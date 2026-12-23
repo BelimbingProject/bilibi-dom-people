@@ -23,9 +23,11 @@ CREATE TABLE people_attendance_time_clocks (
 CREATE INDEX people_attendance_time_clocks_company_index
   ON people_attendance_time_clocks (tenant_id, company_id);
 
--- The clock that sent a fact; empty for every other source.
+-- The clock that sent a fact and the employee number it sent, which tells a
+-- repeat after a renumbering; both empty for every other source.
 ALTER TABLE people_attendance_clock_facts
-  ADD COLUMN time_clock_id bigint REFERENCES people_attendance_time_clocks (id) ON DELETE RESTRICT;
+  ADD COLUMN time_clock_id bigint REFERENCES people_attendance_time_clocks (id) ON DELETE RESTRICT,
+  ADD COLUMN time_clock_employee_number varchar(255);
 
 CREATE INDEX people_attendance_clock_facts_time_clock_index
   ON people_attendance_clock_facts (time_clock_id, inserted_at DESC)
