@@ -7,6 +7,7 @@ use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    forbidden,
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     params, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog, EmptyState, Field, FlashMap,
     FlexRow, FlexTable, Form, Html, InputKind, ListColumns, ListSpec, ListState, SectionHeading,
@@ -18,9 +19,9 @@ use std::{collections::HashMap, sync::Arc};
 use bilibi_agent_api::page::{Call, PageContracts};
 
 pub(crate) const PAGES: &str = "people/skills.catalog-profile-pages";
-const FORBIDDEN: &str = "You cannot change this company's skills.";
+const FORBIDDEN_ACTION: &str = "change this company's skills";
 const MISSING: &str = "That record is not available to you.";
-const PUBLISH_FORBIDDEN: &str = "You cannot publish or retire this company's profiles.";
+const PUBLISH_FORBIDDEN_ACTION: &str = "publish or retire this company's profiles";
 struct Core {
     skills: Arc<Skills>,
     contracts: Arc<PageContracts>,
@@ -338,7 +339,7 @@ impl Drafts {
                     self.errors.insert(form.into(), errors.clone());
                     failure.to_owned()
                 } else if matches!(error, SkillsError::Unauthorized) {
-                    FORBIDDEN.into()
+                    bilibi_ui::forbidden(FORBIDDEN_ACTION)
                 } else if matches!(
                     error,
                     SkillsError::SkillUnavailable

@@ -232,7 +232,9 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
         .await?;
     let body = confirm(db, &mut state, &manager).await?;
     require(
-        body.html.contains("You cannot do that for this company."),
+        body.html.contains(
+            "You do not have permission to do that for this company. Ask your administrator if you need access.",
+        ),
         "grant revoked after confirmation refuses the next event",
     )?;
     grants
@@ -745,7 +747,9 @@ pub(super) async fn verify(db: &mut bilibi_database::Db, services: &Services) ->
     )?;
     let body = event(db, &mut readonly, &viewer, form("create_definition", &[])).await?;
     require(
-        body.html.contains("You cannot do that for this company."),
+        body.html.contains(
+            "You do not have permission to do that for this company. Ask your administrator if you need access.",
+        ),
         "forged write from the view-only page is refused",
     )?;
     println!("PM2 page proof complete");

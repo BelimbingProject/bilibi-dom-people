@@ -14,8 +14,9 @@ use bilibi_ui::{
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
-const NO_PERMISSION: &str =
-    "You no longer have permission to decide attendance requests for this company.";
+fn no_permission() -> String {
+    bilibi_ui::forbidden("decide attendance requests for this company")
+}
 #[derive(Template)]
 #[template(path = "approvals.html")]
 struct View<'a> {
@@ -133,7 +134,7 @@ impl Approvals {
     }
     async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.company_id else {
-            self.flash.error(NO_PERMISSION);
+            self.flash.error(&no_permission());
             self.pending = None;
             return Ok(None);
         };
@@ -149,7 +150,7 @@ impl Approvals {
             Err(error) => {
                 refusal(error.into())?;
                 self.pending = None;
-                self.flash.error(NO_PERMISSION);
+                self.flash.error(&no_permission());
                 Ok(None)
             }
         }
@@ -262,7 +263,7 @@ impl Approvals {
                                 "Request rejected."
                             });
                         }
-                        Err(error) => self.flash.error(decision_refusal(&refusal(error)?)),
+                        Err(error) => self.flash.error(&decision_refusal(&refusal(error)?)),
                     }
                 }
                 return Ok(true);
@@ -304,20 +305,16 @@ impl Approvals {
                 .id("attendance-approvals-no-company"),
             )?;
         } else if self.availability != Availability::Current {
-            let (id, reason) = if self.availability == Availability::Unauthorized {
-                (
-                    "attendance-approvals-forbidden",
-                    "You no longer have permission to decide attendance requests here.",
-                )
+            view.state = render(&if self.availability == Availability::Unauthorized {
+                EmptyState::forbidden("decide attendance requests for this company")
+                    .id("attendance-approvals-forbidden")
             } else {
-                (
-                    "attendance-approvals-unavailable",
+                EmptyState::missing(
+                    "Approvals are unavailable for this company.",
                     "Workforce data for this company is not current.",
                 )
-            };
-            view.state = render(
-                &EmptyState::missing("Approvals are unavailable for this company.", reason).id(id),
-            )?;
+                .id("attendance-approvals-unavailable")
+            })?;
         } else {
             let mut rows = vec![];
             for r in &self.requests {
@@ -448,19 +445,19 @@ impl LiveState<Scope, Error> for Approvals {
         })
     }
 }
-fn decision_refusal(error: &AttendanceError) -> &str {
+fn decision_refusal(error: &AttendanceError) -> String {
     match error {
-        AttendanceError::NoteRequired => "Add a note explaining the rejection.",
-        AttendanceError::NoteTooLong => "Keep the note within 500 characters.",
-        AttendanceError::SelfApproval => "You cannot decide your own attendance request.",
-        AttendanceError::NotPending => "This request has already been decided.",
+        AttendanceError::NoteRequired => "Add a note explaining the rejection.".into(),
+        AttendanceError::NoteTooLong => "Keep the note within 500 characters.".into(),
+        AttendanceError::SelfApproval => "You cannot decide your own attendance request.".into(),
+        AttendanceError::NotPending => "This request has already been decided.".into(),
         AttendanceError::EmployeeUnavailable => {
-            "The employee is no longer working in this company."
+            "The employee is no longer working in this company.".into()
         }
-        AttendanceError::EventKeyConflict => "The clock event could not be recorded.",
-        AttendanceError::Unauthorized => NO_PERMISSION,
-        AttendanceError::CompanyArchived => "This company is archived and read-only",
-        _ => "The request could not be decided.",
+        AttendanceError::EventKeyConflict => "The clock event could not be recorded.".into(),
+        AttendanceError::Unauthorized => no_permission(),
+        AttendanceError::CompanyArchived => "This company is archived and read-only".into(),
+        _ => "The request could not be decided.".into(),
     }
 }
 fn clock_text(request: &crate::AdjustmentRequest) -> String {

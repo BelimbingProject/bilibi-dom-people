@@ -3,7 +3,7 @@ use bilibi_database::Error;
 use bilibi_people_workforce::{FieldError, Freshness, WorkforceError};
 #[derive(Debug, thiserror::Error)]
 pub enum PayrollError {
-    #[error("You cannot change this company's payroll setup.")]
+    #[error("{}", bilibi_ui::forbidden("change this company's payroll setup"))]
     Unauthorized,
     #[error("Not found")]
     NotFound,
@@ -55,7 +55,7 @@ pub enum PayrollError {
     ApprovalTooLarge,
     #[error("Payroll action refused: :invalid_document")]
     InvalidDocument,
-    #[error("Private documents require an operator-configured Base Artifacts storage directory and retention period.")]
+    #[error("To make documents, set up file storage and how long to keep them.")]
     ArtifactPolicy,
     #[error(transparent)]
     ArtifactFailed(bilibi_artifacts::Error),

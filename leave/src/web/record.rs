@@ -237,7 +237,7 @@ impl LiveState<Scope, Error> for Record {
                             !self.can_review
                         } {
                             self.flash
-                                .error("You may not take that action on this request.");
+                                .error(&bilibi_ui::forbidden("take that action on this request"));
                         } else {
                             let note = payload
                                 .get("decision[note]")

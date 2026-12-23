@@ -24,7 +24,7 @@ pub enum WorkspaceError {
     Workforce(#[from] WorkforceError),
     #[error("This request has already been reviewed.")]
     AlreadyReviewed,
-    #[error("This record has changed. Refresh it and try again.")]
+    #[error("{}", bilibi_ui::stale_record())]
     Stale,
     #[error("Invalid review")]
     InvalidReview,

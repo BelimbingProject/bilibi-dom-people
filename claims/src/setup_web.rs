@@ -27,7 +27,7 @@ use std::{
 };
 
 pub(crate) const SERVICE: &str = "people/claims.setup_pages";
-const FORBIDDEN: &str = "You no longer have permission to change this company's claim policies.";
+const FORBIDDEN_ACTION: &str = "change this company's claim policies";
 type TableSpec = (
     &'static str,
     &'static str,
@@ -331,25 +331,25 @@ impl Setup {
         };
         if !allowed {
             self.clear_forms();
-            self.message(StatusKind::Error, FORBIDDEN);
+            self.message(StatusKind::Error, bilibi_ui::forbidden(FORBIDDEN_ACTION));
         }
         Ok(allowed)
     }
     fn refused(&mut self, error: ClaimsError, fallback: &str) {
-        let message = match error {
-            ClaimsError::Unauthorized => FORBIDDEN,
-            ClaimsError::CompanyArchived => "This company is archived and read-only",
+        let message: String = match error {
+            ClaimsError::Unauthorized => bilibi_ui::forbidden(FORBIDDEN_ACTION),
+            ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
             ClaimsError::OverlappingPolicy => {
-                "This period overlaps another policy for the claim type."
+                "This period overlaps another policy for the claim type.".into()
             }
             ClaimsError::RequestsAfterEnd => {
-                "Claims under this policy were incurred after that date."
+                "Claims under this policy were incurred after that date.".into()
             }
             ClaimsError::Invalid(errors) => {
                 self.errors = errors;
-                fallback
+                fallback.into()
             }
-            _ => fallback,
+            _ => fallback.into(),
         };
         self.message(StatusKind::Error, message);
     }

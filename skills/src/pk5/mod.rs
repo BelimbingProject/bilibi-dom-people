@@ -7,6 +7,7 @@ use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
+    forbidden,
     page::{LiveState, MountFuture, Page, PageBody, PageFuture, PageRequest},
     params, BuiltinColumn, Button, ButtonVariant, Card, ConfirmDialog, EmptyState, Field, FlashMap,
     FlexRow, FlexTable, Form, Html, InputKind, ListColumns, ListSpec, ListState, SectionHeading,

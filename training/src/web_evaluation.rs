@@ -192,11 +192,11 @@ impl Reviews {
             hod
         }
     }
-    fn refusal(&self) -> &'static str {
-        self.event_name(
-            "You cannot answer this company's evaluations.",
-            "You cannot answer this company's reviews.",
-        )
+    fn refusal(&self) -> String {
+        bilibi_ui::forbidden(self.event_name(
+            "answer this company's evaluations",
+            "answer this company's reviews",
+        ))
     }
     pub fn reset(&mut self) {
         self.selected = None;
@@ -329,7 +329,7 @@ impl Reviews {
         }
         // The caller reloads current grants; recheck here before every write-shaped event too.
         let Some(company) = self.company else {
-            return Ok(Some((StatusKind::Error, self.refusal().into())));
+            return Ok(Some((StatusKind::Error, self.refusal())));
         };
         let cap = if self.own() {
             EVALUATION_SUBMIT
@@ -338,7 +338,7 @@ impl Reviews {
         };
         if !self.enabled || !training.allowed(db, scope, company, cap).await {
             self.reset();
-            return Ok(Some((StatusKind::Error, self.refusal().into())));
+            return Ok(Some((StatusKind::Error, self.refusal())));
         }
         if event == self.event_name("open_evaluation", "open_answer") {
             let id = params::positive_id(
@@ -531,7 +531,7 @@ impl Reviews {
             );
             pagination.page_event = self.event_name("evaluation_page", "page");
             pagination.filters_event = self.event_name("evaluation_filters", "review_filters");
-            body.push(&paginated_table(if self.own(){"my-evaluation-tasks"}else{"effectiveness-reviews"},&self.columns,rows,self.event_name("evaluation_grid","review_grid"),if self.own(){"No evaluations yet"}else{"No reviews yet"},if self.own(){"An evaluation appears here after an operator prepares reviews for a confirmed session you attended."}else{"An operator prepares reviews after a confirmed session ends."},Some(pagination))?);
+            body.push(&paginated_table(if self.own(){"my-evaluation-tasks"}else{"effectiveness-reviews"},&self.columns,rows,self.event_name("evaluation_grid","review_grid"),if self.own(){"No evaluations yet"}else{"No reviews yet"},if self.own(){"An evaluation appears here after your administrator prepares reviews for a confirmed session you attended."}else{"Your administrator prepares reviews after a confirmed session ends."},Some(pagination))?);
         }
         let content = render(&Section {
             id: if self.own() {

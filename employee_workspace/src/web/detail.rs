@@ -10,7 +10,7 @@ use bilibi_ui::{
     InlineChoice, InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
 };
 
-const WRITE_REFUSAL: &str = "You no longer have permission to change this employee's People facts.";
+const WRITE_REFUSAL_ACTION: &str = "change this employee's People facts";
 const UNAVAILABLE: &str = "This employee is unavailable in your company.";
 
 #[derive(Template)]
@@ -963,7 +963,7 @@ impl Detail {
             || (key == "department_id" && !self.can_department)
         {
             self.commits.clear_saved();
-            self.error(WRITE_REFUSAL);
+            self.error(&bilibi_ui::forbidden(WRITE_REFUSAL_ACTION));
             return;
         }
         let Some(company) = self.company else {
@@ -1023,20 +1023,14 @@ impl Detail {
             }
             Err(WorkspaceError::Workforce(WorkforceError::Unauthorized)) => {
                 self.commits.clear_saved();
-                self.error(WRITE_REFUSAL);
+                self.error(&bilibi_ui::forbidden(WRITE_REFUSAL_ACTION));
             }
             Err(WorkspaceError::Workforce(WorkforceError::Failed(_))) => {
                 self.commits.put(key, CommitStatus::failure());
             }
             Err(WorkspaceError::Stale | WorkspaceError::Workforce(WorkforceError::Stale)) => {
-                self.commits.put(
-                    key,
-                    CommitStatus::refusal(
-                        &key.replace('_', " "),
-                        value,
-                        &["has changed. Refresh it and try again"],
-                    ),
-                );
+                self.commits
+                    .put(key, CommitStatus::Error(bilibi_ui::stale_record().into()));
             }
             Err(e) => {
                 let reasons = match &e {
@@ -1201,7 +1195,7 @@ impl Detail {
             | "confirm_review" => {
                 self.request_open = false;
                 self.pending_review = None;
-                self.error(WRITE_REFUSAL);
+                self.error(&bilibi_ui::forbidden(WRITE_REFUSAL_ACTION));
             }
             _ => self.error("Check the proposed change."),
         }
@@ -1209,7 +1203,9 @@ impl Detail {
     }
     fn refused(&mut self, e: WorkspaceError, fallback: &str) {
         match e {
-            WorkspaceError::Workforce(WorkforceError::Unauthorized) => self.error(WRITE_REFUSAL),
+            WorkspaceError::Workforce(WorkforceError::Unauthorized) => {
+                self.error(&bilibi_ui::forbidden(WRITE_REFUSAL_ACTION))
+            }
             WorkspaceError::Workforce(WorkforceError::CompanyArchived) => {
                 self.error("This company is archived; nothing in it can change.")
             }

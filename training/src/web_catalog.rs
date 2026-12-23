@@ -247,12 +247,12 @@ impl Catalog {
             SESSIONS_MANAGE
         }
     }
-    fn denied(&self) -> &'static str {
-        if self.courses_page {
-            "You cannot change this company's courses."
+    fn denied(&self) -> String {
+        bilibi_ui::forbidden(if self.courses_page {
+            "change this company's courses"
         } else {
-            "You cannot change this company's sessions."
-        }
+            "change this company's sessions"
+        })
     }
     fn title(&self) -> &'static str {
         if self.courses_page {
@@ -292,7 +292,7 @@ impl Catalog {
         self.can_manage = false;
         let Some(company) = self.company else {
             self.error = Some(if self.courses_page {
-                "No company is available. Ask an operator to check your company access.".into()
+                "No company is available. Ask your administrator to check your access.".into()
             } else {
                 TrainingError::Unauthorized.to_string()
             });
@@ -1082,7 +1082,7 @@ impl Catalog {
                     self.course_rows()?,
                     Some(EmptyState::missing(
                         "No courses yet",
-                        "An operator can add courses for this company.",
+                        "Ask your administrator to add courses for this company.",
                     )),
                     "grid",
                     ("course-pagination", &self.list, self.courses.len(), "page"),
@@ -1095,7 +1095,7 @@ impl Catalog {
                     ))?);
                 }
                 if self.events.is_empty() {
-                    main.push(&render(&EmptyState::missing("No events yet","An operator can add an event for an active course, then schedule its sessions."))?);
+                    main.push(&render(&EmptyState::missing("No events yet","Ask your administrator to add an event for an active course, then schedule its sessions."))?);
                 } else {
                     let rows = self
                         .list
@@ -1131,7 +1131,7 @@ impl Catalog {
                 if self.sessions.is_empty() {
                     sessions.push(&render(&EmptyState::missing(
                         "No sessions this month",
-                        "Choose another month or ask an operator to schedule a session.",
+                        "Choose another month or ask your administrator to schedule a session.",
                     ))?);
                 }
                 if self

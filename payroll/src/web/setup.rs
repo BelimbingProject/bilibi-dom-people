@@ -27,17 +27,20 @@ struct FormFields {
     fields: Vec<Field>,
     extra: Html,
 }
-fn version_body(company: i64, code: &str, name: &str, from: Date, to: Option<Date>) -> Value {
-    let mut value = serde_json::json!({
-        "company_id": company,
-        "code": code,
-        "name": name,
-        "effective_from": from.to_string(),
-    });
+fn with_until(mut value: Value, to: Option<Date>) -> Value {
     if let Some(to) = to {
         value["effective_to"] = serde_json::json!(to.to_string());
     }
     value
+}
+fn version_body(company: i64, d: &Draft) -> crate::Result<Value> {
+    let value = serde_json::json!({
+        "company_id": company,
+        "code": d.get("code"),
+        "name": d.get("name"),
+        "effective_from": d.date("effective_from")?.to_string(),
+    });
+    Ok(with_until(value, d.until()?))
 }
 impl State {
     pub(super) async fn write(
@@ -65,13 +68,7 @@ impl State {
                 ),
                 "create_classification" => (
                     "people.payroll.classification.create",
-                    version_body(
-                        company,
-                        d.get("code"),
-                        d.get("name"),
-                        d.date("effective_from")?,
-                        d.until()?,
-                    ),
+                    version_body(company, d)?,
                 ),
                 "create_item" => {
                     let _: rust_decimal::Decimal = d
@@ -80,13 +77,7 @@ impl State {
                         .map_err(|_| PayrollError::InvalidItem)?;
                     let classification_id =
                         d.id("classification_id").ok_or(PayrollError::InvalidItem)?;
-                    let mut value = version_body(
-                        company,
-                        d.get("code"),
-                        d.get("name"),
-                        d.date("effective_from")?,
-                        d.until()?,
-                    );
+                    let mut value = version_body(company, d)?;
                     value["classification_id"] = serde_json::json!(classification_id);
                     value["currency"] = serde_json::json!(d.get("currency"));
                     value["amount"] = serde_json::json!(d.get("amount"));
@@ -99,61 +90,56 @@ impl State {
                         .get("rate")
                         .parse()
                         .map_err(|_| PayrollError::InvalidItem)?;
-                    let mut value = serde_json::json!({
+                    let value = serde_json::json!({
                         "company_id": company,
                         "employee_id": employee_id,
                         "item_id": item_id,
                         "rate": rate.to_string(),
                         "effective_from": d.date("effective_from")?.to_string(),
                     });
-                    if let Some(to) = d.until()? {
-                        value["effective_to"] = serde_json::json!(to.to_string());
-                    }
-                    ("people.payroll.employee_rate.create", value)
-                }
-                "create_period" => {
-                    let starts_on = d.date("starts_on")?;
-                    let ends_on = d.date("ends_on")?;
-                    let pay_on = d.date("pay_on")?;
                     (
-                        "people.payroll.period.create",
-                        serde_json::json!({
-                            "company_id": company,
-                            "code": d.get("code"),
-                            "starts_on": starts_on.to_string(),
-                            "ends_on": ends_on.to_string(),
-                            "pay_on": pay_on.to_string(),
-                        }),
+                        "people.payroll.employee_rate.create",
+                        with_until(value, d.until()?),
                     )
                 }
+                "create_period" => (
+                    "people.payroll.period.create",
+                    serde_json::json!({
+                        "company_id": company,
+                        "code": d.get("code"),
+                        "starts_on": d.date("starts_on")?.to_string(),
+                        "ends_on": d.date("ends_on")?.to_string(),
+                        "pay_on": d.date("pay_on")?.to_string(),
+                    }),
+                ),
                 "create_mapping" => {
                     let (kind, key) = d
                         .get("source")
                         .split_once(':')
                         .ok_or(PayrollError::InvalidMapping)?;
-                    let mut value = serde_json::json!({
+                    let value = serde_json::json!({
                         "company_id": company,
                         "source_kind": kind,
                         "source_key": key,
                         "item_id": d.id("item_id").ok_or(PayrollError::InvalidMapping)?,
                         "effective_from": d.date("effective_from")?.to_string(),
                     });
-                    if let Some(to) = d.until()? {
-                        value["effective_to"] = serde_json::json!(to.to_string());
-                    }
-                    ("people.payroll.mapping.create", value)
+                    (
+                        "people.payroll.mapping.create",
+                        with_until(value, d.until()?),
+                    )
                 }
                 "create" => {
-                    let mut value = serde_json::json!({
+                    let value = serde_json::json!({
                         "company_id": company,
                         "attendance_rule_code": d.get("attendance_rule_code"),
                         "item_id": d.id("item_id").ok_or(PayrollError::InvalidAttendanceMapping)?,
                         "effective_from": d.date("effective_from")?.to_string(),
                     });
-                    if let Some(to) = d.until()? {
-                        value["effective_to"] = serde_json::json!(to.to_string());
-                    }
-                    ("people.payroll.attendance_mapping.create", value)
+                    (
+                        "people.payroll.attendance_mapping.create",
+                        with_until(value, d.until()?),
+                    )
                 }
                 _ => return Err(PayrollError::RunUnavailable),
             }
@@ -585,19 +571,15 @@ impl State {
             .runs
             .iter()
             .map(|r| {
-                let unmapped = r
-                    .snapshot
-                    .get("unmapped_sources")
-                    .and_then(Value::as_array)
+                let unmapped = r.snapshot["unmapped_sources"]
+                    .as_array()
                     .map(|v| {
                         v.iter()
                             .map(|s| {
                                 format!(
                                     "{} · {}",
-                                    s.get("source_kind")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default(),
-                                    s.get("name").and_then(Value::as_str).unwrap_or_default()
+                                    s["source_kind"].as_str().unwrap_or_default(),
+                                    s["name"].as_str().unwrap_or_default()
                                 )
                             })
                             .collect::<Vec<_>>()
@@ -680,16 +662,32 @@ impl State {
                             currency_options(&data.currencies),
                         ),
                     ],
-                "Freeze setup",
+                "Lock setup",
             )?);
         }
         card("", body)
     }
     fn confirm(&self) -> Result<Html> {
         match &self.pending {
-            Some(Pending::Lock { run,.. }) => render(&ConfirmDialog { id:"payroll-lock-confirm", consequence:&format!("Run #{run} will be locked permanently."), detail:"A locked run cannot be changed or deleted.", confirm:"Lock permanently", working:"Locking…", confirm_event:"lock_run", cancel_event:"cancel_lock" }),
-            Some(Pending::Freeze { code,currency,.. }) => render(&ConfirmDialog { id:"payroll-freeze-confirm", consequence:&format!("Freeze setup for {code} · {currency}?"), detail:"Freezes current pay definitions and mappings once for this period and currency.", confirm:"Freeze setup", working:"Freezing…", confirm_event:"confirm_freeze", cancel_event:"cancel_freeze" }),
-            None => Ok(Html::EMPTY)
+            Some(Pending::Lock { run, .. }) => render(&ConfirmDialog {
+                id: "payroll-lock-confirm",
+                consequence: &format!("Run #{run} will be locked permanently."),
+                detail: "A locked run cannot be changed or deleted.",
+                confirm: "Lock permanently",
+                working: "Locking…",
+                confirm_event: "lock_run",
+                cancel_event: "cancel_lock",
+            }),
+            Some(Pending::Freeze { code, currency, .. }) => render(&ConfirmDialog {
+                id: "payroll-freeze-confirm",
+                consequence: &format!("Lock pay setup for {code} · {currency}?"),
+                detail: "This period keeps today's pay setup. You cannot change it later.",
+                confirm: "Lock setup",
+                working: "Locking…",
+                confirm_event: "confirm_freeze",
+                cancel_event: "cancel_freeze",
+            }),
+            None => Ok(Html::EMPTY),
         }
     }
     pub(super) fn value(&self, event: &str, key: &str, default: &str) -> String {

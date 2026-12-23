@@ -18,7 +18,9 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-const NO_PERMISSION: &str = "You no longer have permission to use leave self-service.";
+fn no_permission() -> String {
+    bilibi_ui::forbidden("use leave self-service")
+}
 const INVALID: &str = "Choose an active leave type and valid dates; half days and hours cover a single date, and hours apply only to hour-based types.";
 
 #[derive(Template)]
@@ -162,7 +164,7 @@ impl My {
             Err(error) => {
                 refusal(error.into())?;
                 self.pending = None;
-                self.flash.error(NO_PERMISSION);
+                self.flash.error(&no_permission());
                 Ok(None)
             }
         }
@@ -210,7 +212,7 @@ impl My {
                                 self.request_key = uuid::Uuid::new_v4().to_string();
                                 self.flash.success("Leave request submitted.");
                             }
-                            Err(error) => self.flash.error(self_refusal(&refusal(error)?)),
+                            Err(error) => self.flash.error(&self_refusal(&refusal(error)?)),
                         }
                     }
                     "cancel_request" => {
@@ -248,12 +250,12 @@ impl My {
                                 Ok(_) => self.flash.success("Leave request cancelled."),
                                 Err(error) => {
                                     let error = refusal(error)?;
-                                    self.flash.error(match error {
+                                    self.flash.error(&match error {
                                         LeaveError::Unauthorized
                                         | LeaveError::NotLinked
                                         | LeaveError::YearClosed
                                         | LeaveError::CompanyArchived => self_refusal(&error),
-                                        _ => "That request can no longer be cancelled.",
+                                        _ => "That request can no longer be cancelled.".into(),
                                     });
                                 }
                             }
@@ -343,7 +345,7 @@ impl My {
                     rows,
                     EmptyState::missing(
                         "No leave types are set up yet.",
-                        "Your balances will appear once an operator adds leave types and policies.",
+                        "Balances appear after leave types are set up. Ask your administrator.",
                     )
                     .id("my-leave-no-types"),
                 )?
@@ -351,7 +353,7 @@ impl My {
                 render(
                     &EmptyState::missing(
                         "No leave types are set up yet.",
-                        "Your balances will appear once an operator adds leave types and policies.",
+                        "Balances appear after leave types are set up. Ask your administrator.",
                     )
                     .id("my-leave-no-types"),
                 )?
@@ -443,7 +445,7 @@ impl My {
             view.state = render(
                 &EmptyState::missing(
                     "Leave is unavailable for this account.",
-                    "Ask an operator to link your account to an active employee in this company.",
+                    "Ask your administrator to link your account to your employee record.",
                 )
                 .id("my-leave-unavailable"),
             )?;
@@ -511,21 +513,23 @@ fn cancellable(r: &Request, today: Option<Date>) -> bool {
     r.status == "pending"
         || (r.status == "approved" && today.is_some_and(|today| r.starts_on > today))
 }
-fn self_refusal(error: &LeaveError) -> &str {
+fn self_refusal(error: &LeaveError) -> String {
     match error {
-        LeaveError::Unauthorized => NO_PERMISSION,
+        LeaveError::Unauthorized => no_permission(),
         LeaveError::NotLinked => {
-            "Your account is not linked to a working employee in this company."
+            "Your account is not linked to a working employee in this company.".into()
         }
-        LeaveError::InsufficientBalance => "The available balance does not cover this request.",
+        LeaveError::InsufficientBalance => {
+            "The available balance does not cover this request.".into()
+        }
         LeaveError::OverlappingRequest => {
-            "Another pending or approved request already covers part of these dates."
+            "Another pending or approved request already covers part of these dates.".into()
         }
-        LeaveError::NoWorkingDays => "The chosen dates contain no working days.",
-        LeaveError::SpansLeaveYears => "A request must fall within one leave year.",
-        LeaveError::TooFarBack => "The start date is further back than requests may start.",
-        LeaveError::YearClosed => "That leave year has been carried forward and is closed.",
-        LeaveError::CompanyArchived => "This company is archived and read-only",
-        _ => INVALID,
+        LeaveError::NoWorkingDays => "The chosen dates contain no working days.".into(),
+        LeaveError::SpansLeaveYears => "A request must fall within one leave year.".into(),
+        LeaveError::TooFarBack => "The start date is further back than requests may start.".into(),
+        LeaveError::YearClosed => "That leave year has been carried forward and is closed.".into(),
+        LeaveError::CompanyArchived => "This company is archived and read-only".into(),
+        _ => INVALID.into(),
     }
 }

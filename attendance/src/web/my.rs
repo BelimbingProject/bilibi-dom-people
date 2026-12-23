@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) const PAGES: &str = "people/attendance.my_pages";
-const PERMISSION: &str = "You no longer have permission to use attendance self-service here.";
+fn permission_refusal() -> String {
+    bilibi_ui::forbidden("use attendance self-service")
+}
 struct Core {
     attendance: Arc<Attendance>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
@@ -236,7 +238,7 @@ impl MyAttendance {
     }
     async fn permitted(&mut self, db: &Db, scope: &Scope) -> Result<bool> {
         let Some(company) = self.company else {
-            self.error(PERMISSION);
+            self.error(permission_refusal());
             return Ok(false);
         };
         let c = db.get().await?;
@@ -244,7 +246,7 @@ impl MyAttendance {
             Ok(_) => Ok(true),
             Err(bilibi_people_workforce::WorkforceError::Failed(e)) => Err(e),
             Err(_) => {
-                self.error(PERMISSION);
+                self.error(permission_refusal());
                 self.records = None;
                 self.pending_cancel = None;
                 Ok(false)
@@ -441,7 +443,7 @@ impl MyAttendance {
     fn refused(&mut self, e: AttendanceError, fallback: &str) -> Result<()> {
         let message = match e {
             AttendanceError::Failed(e) => return Err(e),
-            AttendanceError::Unauthorized => PERMISSION.into(),
+            AttendanceError::Unauthorized => permission_refusal(),
             AttendanceError::NotLinked => e.to_string(),
             AttendanceError::InvalidTime
             | AttendanceError::FutureTime
@@ -501,7 +503,7 @@ impl MyAttendance {
             unavailable: render(
                 &EmptyState::missing(
                     "Attendance is unavailable for this account.",
-                    "Ask an operator to link your account to an active employee in this company.",
+                    "Ask your administrator to link your account to your employee record.",
                 )
                 .id("my-attendance-unavailable"),
             )?,
@@ -544,7 +546,7 @@ impl MyAttendance {
                 view.clock = render(
                     &EmptyState::missing(
                         "Self clocking is off.",
-                        "An operator can enable it in Attendance rules.",
+                        "Ask your administrator to turn it on in Attendance rules.",
                     )
                     .id("my-attendance-clocking-off"),
                 )?;

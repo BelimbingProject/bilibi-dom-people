@@ -402,7 +402,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     check(
-        html.contains("You no longer have permission"),
+        html.contains("You do not have permission"),
         "revoked page grant refuses the next event",
     )?;
     check(

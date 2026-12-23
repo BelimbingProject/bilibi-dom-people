@@ -26,9 +26,7 @@ pub type Result<T> = std::result::Result<T, ProgressionError>;
 /// Bilimbi Progression.Web.Support's refusal sentences.
 #[derive(Debug, thiserror::Error)]
 pub enum ProgressionError {
-    #[error(
-        "You cannot do that for this company. Check your progression and evidence permissions."
-    )]
+    #[error("{}", bilibi_ui::forbidden("do that for this company"))]
     Unauthorized,
     #[error(
         "The record is unavailable. Check your company, employee link and evidence permissions."

@@ -263,20 +263,20 @@ async fn main() -> Result<()> {
             .await?;
         let body = outcome?;
         let refusal = match *operation {
-            "employees" => "You cannot add an employment for this company.",
-            "employee" => "You no longer have permission to change this employee",
+            "employees" => "You do not have permission to add an employment for this company. Ask your administrator if you need access.",
+            "employee" => "You do not have permission to change this employee",
             "settings" => "Working statuses could not be saved.",
-            "references" => "You cannot change this company",
-            "explorer" => "You no longer have permission to change this company",
+            "references" => "You do not have permission to change this company",
+            "explorer" => "You do not have permission to change this company",
             "rules" | "shifts" | "locations" | "allowances" | "policies" | "setup" => {
-                "You no longer have permission to change this company"
+                "You do not have permission to change this company"
             }
-            "rosters" => "You no longer have permission to plan rosters for this company.",
+            "rosters" => "You do not have permission to plan rosters for this company. Ask your administrator if you need access.",
             "approvals" => {
-                "You no longer have permission to decide attendance requests for this company."
+                "You do not have permission to decide attendance requests for this company. Ask your administrator if you need access."
             }
             "requests" => {
-                "You no longer have permission to decide leave requests for this company."
+                "You do not have permission to decide leave requests for this company. Ask your administrator if you need access."
             }
             "operations" => "This claim is no longer awaiting a decision.",
             _ => return Err(Error::Invalid),

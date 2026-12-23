@@ -5,7 +5,7 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="people-employee-detail", variant=bilibi_ui::PageVariant::Detail) %}
-{% call ui::header(subtitle=subtitle) %}Employee workbench{% endcall %}
+{% call ui::header(subtitle=subtitle) %}Employee{% endcall %}
 {{ back }}
 {% if available %}
 {% call workspace::announce(kind="people/workforce", record_id=employee_id) %}{% endcall %}

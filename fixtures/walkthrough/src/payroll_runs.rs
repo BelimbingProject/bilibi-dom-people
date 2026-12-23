@@ -521,7 +521,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "revoked grant refuses pending lock",
         html.replace("&#39;", "'")
             .replace("&#x27;", "'")
-            .contains("You cannot change this company's payroll runs.")
+            .contains("You do not have permission to change this company's payroll runs. Ask your administrator if you need access.")
             && must(payroll.run_output(db, &manager, 1, run).await)?
                 .run
                 .locked_at
@@ -666,7 +666,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && html
                 .replace("&#39;", "'")
                 .replace("&#x27;", "'")
-                .contains("You cannot change this company's payroll runs.")
+                .contains("You do not have permission to change this company's payroll runs. Ask your administrator if you need access.")
             && !html.contains("data-event=\"generate_report\""),
     )?;
     // Leave the third run uncalculated for the browser's full workflow.

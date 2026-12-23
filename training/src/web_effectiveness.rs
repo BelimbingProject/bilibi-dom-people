@@ -274,7 +274,7 @@ impl Effectiveness {
             }
         } else {
             self.error =
-                Some("No company available, so ask an operator to check your access.".into());
+                Some("No company available. Ask your administrator to check your access.".into());
         }
         self.reviews.load(db, &self.training, scope, company).await;
         Ok(())
@@ -373,11 +373,11 @@ impl Effectiveness {
             }
             _ => return Ok(()),
         };
-        let refusal = if cap == EVALUATION_POLICY_MANAGE {
-            "You cannot publish this company's policy."
+        let refusal = bilibi_ui::forbidden(if cap == EVALUATION_POLICY_MANAGE {
+            "publish this company's policy"
         } else {
-            "You cannot prepare this company's reminders."
-        };
+            "prepare this company's reminders"
+        });
         let Some(company) = self.company else {
             self.fail(refusal);
             return Ok(());
@@ -869,38 +869,36 @@ impl Effectiveness {
             &self.columns["effectiveness-summary"],
             rows,
             "table-effectiveness-summary",
-            "No frozen reporting period",
-            "Appears once the period ends, the grace window passes and an operator freezes it.",
+            "No closed reporting period",
+            "Appears once the period ends, the grace window passes and your administrator closes it.",
         )
     }
     fn render(&self) -> DbResult<String> {
         let mut body = self.reviews.render(flash(&self.flash))?;
         if self.summary_access {
-            body.push(&render(&Section{id:"effectiveness-summary-section",title:"Summary",description:"Reporting periods frozen after the grace window, suppressing small cohorts and sparse answers.",body:self.summary_table()?})?);
+            let desc = "Closed reporting periods. Small groups and sparse answers are hidden.";
+            body.push(&render(&Section {
+                id: "effectiveness-summary-section",
+                title: "Summary",
+                description: desc,
+                body: self.summary_table()?,
+            })?);
         }
         if self.policy_access {
             let rows = self
                 .policies
                 .iter()
                 .map(|p| {
+                    let period = format!("{} – {}", p.effective_from, p.effective_to);
+                    let criteria = [&p.criteria.items, &p.effectiveness_criteria.items]
+                        .into_iter()
+                        .flat_map(|xs| xs.iter().map(|c| c.label.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
                     FlexRow::new(p.id.to_string())
                         .cell("version", Cell::text(p.version.to_string()))
-                        .cell(
-                            "period",
-                            Cell::text(format!("{} – {}", p.effective_from, p.effective_to)),
-                        )
-                        .cell(
-                            "criteria",
-                            Cell::text(
-                                p.criteria
-                                    .items
-                                    .iter()
-                                    .chain(p.effectiveness_criteria.items.iter())
-                                    .map(|c| c.label.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ),
-                        )
+                        .cell("period", Cell::text(period))
+                        .cell("criteria", Cell::text(criteria))
                         .cell("reason", Cell::text(&p.reason))
                 })
                 .collect();
@@ -940,7 +938,7 @@ impl Effectiveness {
             && !self.reminder_access
             && self.error.is_none()
         {
-            body.push(&render(&EmptyState::missing("No review tasks available","Ask an operator for review or summary access, or answer your evaluations under Learning requests."))?);
+            body.push(&render(&EmptyState::missing("No review tasks available","Ask your administrator for review or summary access, or answer your evaluations under Learning requests."))?);
         }
         body.push(&self.policy_dialog()?);
         if let Some(pending) = &self.pending {

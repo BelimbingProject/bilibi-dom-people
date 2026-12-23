@@ -25,9 +25,7 @@ use jiff::civil::Date;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
-const NO_PERMISSION: &str = "You cannot change this company's references.";
-const NO_LONGER_PERMITTED: &str =
-    "You no longer have permission to change this company's references.";
+const NO_PERMISSION_ACTION: &str = "change this company's references";
 const COMPANY_UNAVAILABLE: &str = "This company is unavailable to you.";
 const ARCHIVED: &str = "This company is archived; nothing in it can change.";
 
@@ -237,7 +235,7 @@ impl References {
                     self.alias_open = false;
                     self.exception_open = false;
                     if kind.starts_with("open") {
-                        self.flash.error(NO_PERMISSION);
+                        self.flash.error(bilibi_ui::forbidden(NO_PERMISSION_ACTION));
                     }
                 } else {
                     self.entry_open = kind == "open_entry";
@@ -250,7 +248,7 @@ impl References {
                 if self.company.is_some() {
                     self.write(db, scope, credential, kind, payload).await?;
                 } else {
-                    self.flash.error(NO_PERMISSION);
+                    self.flash.error(bilibi_ui::forbidden(NO_PERMISSION_ACTION));
                 }
             }
             _ => return Err(Error::Invalid),
@@ -435,7 +433,7 @@ impl References {
                 self.entries.clear();
                 self.aliases.clear();
                 self.exceptions.clear();
-                self.flash.error(NO_LONGER_PERMITTED);
+                self.flash.error(bilibi_ui::forbidden(NO_PERMISSION_ACTION));
             }
             Refusal::Archived => self.flash.error(ARCHIVED),
             Refusal::Rejected => self.flash.error(rejected),
@@ -451,7 +449,7 @@ impl References {
             Some(
                 EmptyState::missing(
                     "No companies available",
-                    "You have no company available for managing People references. Ask an operator to review your access.",
+                    "You have no company available for managing People references. Ask your administrator if you need access.",
                 )
                 .id("reference-companies-empty"),
             )
@@ -464,7 +462,7 @@ impl References {
             Some(
                 EmptyState::missing(
                     title,
-                    "Select an authorized company to manage its references and calendar exceptions.",
+                    "Select a company to manage its references and calendar exceptions.",
                 )
                 .id("reference-company-unselected"),
             )

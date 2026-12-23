@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 const UNAVAILABLE: &str = "You are not a working employee of this company.";
-const NO_PERMISSION: &str = "You no longer have permission to submit claims here.";
+const NO_PERMISSION_ACTION: &str = "submit claims";
 
 #[derive(Template)]
 #[template(path = "submission.html")]
@@ -187,9 +187,9 @@ impl Submission {
             self.flash(
                 StatusKind::Error,
                 if permitted || self.company.is_none() {
-                    UNAVAILABLE
+                    UNAVAILABLE.to_owned()
                 } else {
-                    NO_PERMISSION
+                    bilibi_ui::forbidden(NO_PERMISSION_ACTION)
                 },
             );
             return Ok(());
@@ -262,7 +262,7 @@ impl Submission {
                                 ClaimsError::Unauthorized | ClaimsError::NotLinked => {
                                     refusal(&error)
                                 }
-                                _ => "This claim cannot be withdrawn.",
+                                _ => "This claim cannot be withdrawn.".into(),
                             },
                         ),
                     }
@@ -544,29 +544,33 @@ fn parse_request(
         _ => Err(errors),
     }
 }
-fn refusal(error: &ClaimsError) -> &'static str {
+fn refusal(error: &ClaimsError) -> String {
     match error {
-        ClaimsError::Unauthorized => NO_PERMISSION,
+        ClaimsError::Unauthorized => bilibi_ui::forbidden(NO_PERMISSION_ACTION),
         ClaimsError::NotFound | ClaimsError::NotLinked | ClaimsError::EmployeeNotFound => {
-            UNAVAILABLE
+            UNAVAILABLE.into()
         }
         ClaimsError::ClaimTypeUnavailable | ClaimsError::ClaimTypeNotFound => {
-            "Choose a claim type that is open for claims."
+            "Choose a claim type that is open for claims.".into()
         }
-        ClaimsError::ClaimTypeNotAssigned => "This claim type is not assigned to you.",
-        ClaimsError::FutureIncurredOn => "The expense date cannot be in the future.",
-        ClaimsError::NoEffectivePolicy => "No claim policy covers this type on the expense date.",
-        ClaimsError::CurrencyNotAllowed => "Use the currency shown for this claim type.",
-        ClaimsError::ReceiptRequired => "This claim needs a receipt number.",
-        ClaimsError::PerClaimLimitExceeded => "The amount is above the per-claim limit.",
-        ClaimsError::MonthlyLimitExceeded => "The amount would exceed this month's limit.",
-        ClaimsError::YearlyLimitExceeded => "The amount would exceed this year's limit.",
-        ClaimsError::DuplicateReceipt => "This receipt number is already on one of your claims.",
+        ClaimsError::ClaimTypeNotAssigned => "This claim type is not assigned to you.".into(),
+        ClaimsError::FutureIncurredOn => "The expense date cannot be in the future.".into(),
+        ClaimsError::NoEffectivePolicy => {
+            "No claim policy covers this type on the expense date.".into()
+        }
+        ClaimsError::CurrencyNotAllowed => "Use the currency shown for this claim type.".into(),
+        ClaimsError::ReceiptRequired => "This claim needs a receipt number.".into(),
+        ClaimsError::PerClaimLimitExceeded => "The amount is above the per-claim limit.".into(),
+        ClaimsError::MonthlyLimitExceeded => "The amount would exceed this month's limit.".into(),
+        ClaimsError::YearlyLimitExceeded => "The amount would exceed this year's limit.".into(),
+        ClaimsError::DuplicateReceipt => {
+            "This receipt number is already on one of your claims.".into()
+        }
         ClaimsError::PossibleDuplicate => {
-            "You already claimed this type, date, and amount. Confirm it is a separate expense to submit."
+            "You already claimed this type, date, and amount. Confirm it is a separate expense to submit.".into()
         }
-        ClaimsError::CompanyArchived => "This company is archived and read-only",
-        _ => "Check the claim details.",
+        ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
+        _ => "Check the claim details.".into(),
     }
 }
 fn limits(t: &OpenClaimType) -> String {

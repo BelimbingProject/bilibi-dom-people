@@ -147,7 +147,8 @@ impl Insights {
         self.counts = PageCounts::new(1, self.list.page_size, 0);
         let Some(company) = self.company else {
             self.error = Some(
-                "No company is available. Ask an operator to check your company access.".into(),
+                "No company is available. Ask your administrator to check your company access."
+                    .into(),
             );
             return Ok(());
         };

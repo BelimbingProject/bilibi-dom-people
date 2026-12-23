@@ -24,7 +24,7 @@ impl Command {
         match self {
             Self::Verify(_) => "Verify",
             Self::Return(..) => "Return",
-            Self::Finalize(_) => "Finalize",
+            Self::Finalize(_) => "Finalise",
             Self::Cancel(_) => "Cancel request",
         }
     }
@@ -32,7 +32,7 @@ impl Command {
         match self {
             Self::Verify(_) => "Assessment verified.",
             Self::Return(..) => "Assessment returned to the assessor.",
-            Self::Finalize(_) => "Assessment finalized; the current score is updated.",
+            Self::Finalize(_) => "Assessment finalised; the current score is updated.",
             Self::Cancel(_) => "Reassessment request cancelled.",
         }
     }
@@ -307,7 +307,7 @@ impl Assessments {
         if self.company.allowed(db, &self.core, scope, cap).await {
             true
         } else {
-            self.flash.error("You cannot do that for this company.");
+            self.flash.error(&forbidden("do that for this company"));
             false
         }
     }
@@ -556,7 +556,7 @@ impl Assessments {
             return;
         };
         if Some(p.company) != self.company.id {
-            self.flash.error("You cannot do that for this company.");
+            self.flash.error(&forbidden("do that for this company"));
             return;
         }
         let cap = match p.command {
@@ -840,7 +840,7 @@ impl Assessments {
         {
             return empty(
                 "assessment-queue-empty",
-                "Nothing is waiting for your review, finalization or correction.",
+                "Nothing is waiting for your review, finalisation or correction.",
             );
         }
         if !self.queue.review.is_empty() {
@@ -919,7 +919,7 @@ impl Assessments {
                         .slot(
                             "controls",
                             if self.can_finalize {
-                                button("finalize_assessment", "Finalize", a.id)?
+                                button("finalize_assessment", "Finalise", a.id)?
                             } else {
                                 Html::EMPTY
                             },
@@ -928,8 +928,8 @@ impl Assessments {
                 .collect::<Result<Vec<_>>>()?;
             body.push(&section(
                 "assessment-finalize-section",
-                "To finalize",
-                self.finalize_table.render("To finalize", rows, "")?,
+                "To finalise",
+                self.finalize_table.render("To finalise", rows, "")?,
             )?);
         }
         if !self.queue.returned.is_empty() {

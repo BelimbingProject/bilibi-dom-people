@@ -403,7 +403,8 @@ async fn main() -> Result<()> {
         .await?;
     let h = event(db, &mut page, &manager, json!({"type":"confirm"})).await?;
     check(
-        h.html.contains("You cannot publish or retire"),
+        h.html
+            .contains("You do not have permission to publish or retire"),
         "revoked publisher refuses confirmation in an already mounted page",
     )?;
     check(
@@ -487,7 +488,8 @@ async fn main() -> Result<()> {
         .await?;
     let h=event(db, &mut catalog, &manager, json!({"type":"create_category","category[code]":"revoked","category[name]":"Never created"})).await?;
     check(
-        h.html.contains("You cannot change this company")
+        h.html
+            .contains("You do not have permission to change this company")
             && !h.html.contains("id=\"skill-category-form\""),
         "revoked manager sees read-only catalog and write refusal",
     )?;

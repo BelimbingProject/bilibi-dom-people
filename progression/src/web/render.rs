@@ -77,7 +77,7 @@ impl State {
             rows,
             EmptyState::missing(
                 "No progression policies",
-                "An authorized policy operator must draft and publish company criteria.",
+                "No company criteria yet. Ask your administrator to publish them.",
             )
             .id("progression-empty"),
             true,
@@ -385,7 +385,7 @@ impl State {
                 body.push(&render(
                     &EmptyState::missing(
                         "Policy history is read-only",
-                        "A policy operator with manage permission can create and publish versions.",
+                        "Ask your administrator to create and publish versions.",
                     )
                     .id("progression-read-only"),
                 )?);
@@ -430,12 +430,28 @@ impl State {
             Html::EMPTY
         };
         View {
-            id: if self.my { "my-standing" } else { "progression-page" },
-            title: if self.my { "My standing" } else { "Progression policies" },
-            subtitle: if self.my { "" } else { "Published criteria explain eligibility without approving promotions or changing pay." },
-            variant: if self.my { PageVariant::Detail } else { PageVariant::List },
-            flash: self.flash(), body, confirmation,
-        }.render().map_err(|_| Error::Internal)
+            id: if self.my {
+                "my-standing"
+            } else {
+                "progression-page"
+            },
+            title: if self.my {
+                "My standing"
+            } else {
+                "Progression policies"
+            },
+            subtitle: "",
+            variant: if self.my {
+                PageVariant::Detail
+            } else {
+                PageVariant::List
+            },
+            flash: self.flash(),
+            body,
+            confirmation,
+        }
+        .render()
+        .map_err(|_| Error::Internal)
     }
 }
 #[derive(Template)]

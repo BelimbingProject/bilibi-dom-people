@@ -286,7 +286,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
     )?;
     let body = event(db, &mut restricted, &viewer, json!({"type":"open_policy"})).await?;
     proof(
-        body.html.contains("You cannot publish this company")
+        body.html
+            .contains("You do not have permission to publish this company")
             && !body.html.contains("evaluation-policy-modal"),
         "forged policy event is a recoverable refusal",
     )?;
@@ -495,7 +496,8 @@ pub async fn run(url: &str, action: &str) -> Result<()> {
         .await?;
     let body = event(db, &mut state, &manager, json!({"type":"confirm_answer"})).await?;
     proof(
-        body.html.contains("You cannot answer this company"),
+        body.html
+            .contains("You do not have permission to answer this company"),
         "mounted review refuses a revoked grant without clearing the page",
     )?;
     grants

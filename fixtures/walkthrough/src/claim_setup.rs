@@ -356,7 +356,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
         )
         .await?;
     require(
-        refused.html.contains("You no longer have permission")
+        refused.html.contains("You do not have permission")
             && !refused.html.contains("claim-policies-table"),
         "revoked permission refuses confirmation and clears setup records",
     )?;

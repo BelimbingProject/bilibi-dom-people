@@ -449,10 +449,7 @@ impl State {
         self.flash = Some((kind, text.into()));
     }
     fn refusal(&self) -> String {
-        format!(
-            "You no longer have permission to change this company's {}.",
-            self.area.noun()
-        )
+        bilibi_ui::forbidden(&format!("change this company's {}", self.area.noun()))
     }
     fn invalid(&self) -> &'static str {
         match self.area {

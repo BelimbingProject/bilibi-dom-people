@@ -198,7 +198,7 @@ impl Catalog {
             true
         } else {
             self.pending = None;
-            self.flash.error(FORBIDDEN);
+            self.flash.error(&bilibi_ui::forbidden(FORBIDDEN_ACTION));
             false
         }
     }
@@ -540,9 +540,9 @@ impl Catalog {
             Err(SkillsError::DraftExists) => {
                 self.flash.error("That scale already has an open draft.")
             }
-            Err(SkillsError::Unauthorized) => self
-                .flash
-                .error("You no longer have permission to change this company's skills."),
+            Err(SkillsError::Unauthorized) => {
+                self.flash.error(&bilibi_ui::forbidden(FORBIDDEN_ACTION))
+            }
             Err(
                 e @ (SkillsError::InvalidLevels
                 | SkillsError::ScaleInUse

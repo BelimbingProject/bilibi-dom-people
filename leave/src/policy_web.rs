@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) const SERVICE: &str = "people/leave.policy_pages";
-const FORBIDDEN: &str = "You no longer have permission to change this company's leave policies.";
+const FORBIDDEN_ACTION: &str = "change this company's leave policies";
 const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -400,7 +400,7 @@ impl Policies {
     }
     fn error(&mut self, error: LeaveError, fallback: &str) {
         let message = match error {
-            LeaveError::Unauthorized => FORBIDDEN.into(),
+            LeaveError::Unauthorized => bilibi_ui::forbidden(FORBIDDEN_ACTION),
             LeaveError::YearInUse
             | LeaveError::NotAfterLatest
             | LeaveError::GrantedAfterEffectiveDate
@@ -460,7 +460,7 @@ impl Policies {
         // before parsing input; the facade proves them again in its transaction.
         let Some(company_id) = self.company().map(|c| c.id) else {
             self.pending = None;
-            self.flash = Some((StatusKind::Error, FORBIDDEN.into()));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden(FORBIDDEN_ACTION)));
             return Ok(());
         };
         let client = db.get().await?;
@@ -469,7 +469,7 @@ impl Policies {
             .is_err()
         {
             self.pending = None;
-            self.flash = Some((StatusKind::Error, FORBIDDEN.into()));
+            self.flash = Some((StatusKind::Error, bilibi_ui::forbidden(FORBIDDEN_ACTION)));
             return Ok(());
         }
         // Forms have a small fixed vocabulary. Keep overlong strings intact so

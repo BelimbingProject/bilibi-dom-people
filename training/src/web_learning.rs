@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const LEARNING_VIEW: &str = "people.training.learning.view";
 pub(crate) const PAGES: &str = "people/training.learning_pages";
-const NO_WRITE: &str = "You cannot change this company's learning records.";
+const NO_WRITE_ACTION: &str = "change this company's learning records";
 const PROVENANCE: Provenance = Provenance {
     module: MODULE,
     source: file!(),
@@ -917,13 +917,13 @@ impl Learning {
             return Ok(());
         }
         let Some(company) = self.company else {
-            self.fail(NO_WRITE);
+            self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION));
             return Ok(());
         };
         match event {
             "open_entry"|"add_item"|"save_entry"|"save_plan_entry"|"save_budget_entry"|"save_currencies"=> {
-                let Some(cap)=self.task.create_cap() else { self.fail(NO_WRITE); return Ok(()); };
-                if !self.training.allowed(db, scope, company, cap).await { self.fail(NO_WRITE); return Ok(()); }
+                let Some(cap)=self.task.create_cap() else { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); };
+                if !self.training.allowed(db, scope, company, cap).await { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); }
                 match event {
                     "open_entry"=> {
                         self.prior_id=None;
@@ -937,7 +937,7 @@ impl Learning {
                     },
                     "add_item"=>{ if self.modal && self.task==Task::Plans { self.item_count=(self.item_count+1).min(300); } },
                     "save_currencies"=> {
-                        if self.task != Task::Budgets || !self.training.allowed(db, scope, company, BUDGETS_MANAGE).await { self.fail(NO_WRITE); return Ok(()); }
+                        if self.task != Task::Budgets || !self.training.allowed(db, scope, company, BUDGETS_MANAGE).await { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); }
                         let codes = currency::parse_codes(payload);
                         let result=self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"save_currencies",contract:"people.training.learning.currencies.replace"}, serde_json::json!({"company_id":company,"currencies":codes})).await.map(|_|()).map_err(crate::learning_agent::page_error);
                         self.finish(result,"Currencies saved.");
@@ -960,8 +960,8 @@ impl Learning {
                 let id=params::positive_id(values.get("id").map(String::as_str));
                 let action=values.get("action").map(String::as_str).unwrap_or("");
                 let eligible=self.records.iter().find(|r|Some(r.id())==id).and_then(|r|self.actions(r).into_iter().find(|(_,a,_)|*a==action));
-                let Some((_,_,cap))=eligible else { self.fail(NO_WRITE); return Ok(()); };
-                if !self.training.allowed(db, scope, company, cap).await { self.fail(NO_WRITE); return Ok(()); }
+                let Some((_,_,cap))=eligible else { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); };
+                if !self.training.allowed(db, scope, company, cap).await { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); }
                 // Read the full explanation, beyond params::form_values' 1 KiB limit.
                 let reason=posted(payload,"decision[reason]");
                 if reason.trim().is_empty() || reason.len()>4000 { self.fail("Enter a reason for this decision."); return Ok(()); }
@@ -969,7 +969,7 @@ impl Learning {
             },
             "confirm_decision"|"confirm_plan_decision"=> {
                 let Some(pending)=self.pending.take() else { return Ok(()); };
-                if !self.training.allowed(db, scope, company, pending.capability).await { self.fail(NO_WRITE); return Ok(()); }
+                if !self.training.allowed(db, scope, company, pending.capability).await { self.fail(bilibi_ui::forbidden(NO_WRITE_ACTION)); return Ok(()); }
                 let result=if self.task.kind()=="request" {
                     self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:PAGES,event:"confirm_decision",contract:crate::learning_agent::decision_key(&pending.action,pending.capability)}, serde_json::json!({"company_id":company,"request_id":pending.id,"reason":pending.reason})).await.map(|_|()).map_err(crate::learning_agent::page_error)
                 } else {

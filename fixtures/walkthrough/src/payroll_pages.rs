@@ -430,7 +430,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "grant revoked before confirmation",
         html.replace("&#39;", "'")
             .replace("&#x27;", "'")
-            .contains("You cannot change this company's payroll setup.")
+            .contains("You do not have permission to change this company's payroll setup. Ask your administrator if you need access.")
             && payroll
                 .setup(db, &manager, 1)
                 .await
@@ -519,7 +519,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = pages.0.render(request!("setup", &viewer)).await?.html;
     prove(
         "viewer has withheld sentence and no write forms",
-        html.contains("ask a payroll operator to add records.")
+        html.contains("Ask whoever runs payroll to add records.")
             && !html.contains("id=\"payroll-settings\"")
             && !html.contains("attendance-mapping-link"),
     )?;
@@ -546,7 +546,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "viewer forged write refused",
         html.replace("&#39;", "'")
             .replace("&#x27;", "'")
-            .contains("You cannot change this company's payroll setup.")
+            .contains("You do not have permission to change this company's payroll setup. Ask your administrator if you need access.")
             && payroll
                 .setup(db, &manager, 1)
                 .await

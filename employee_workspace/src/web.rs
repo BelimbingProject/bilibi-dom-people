@@ -29,7 +29,7 @@ use std::{
     sync::Arc,
 };
 
-const REFUSAL: &str = "You no longer have permission to view this company's employees.";
+const REFUSAL_ACTION: &str = "view this company's employees";
 struct Core {
     workspace: Arc<EmployeeWorkspace>,
     workforce: Arc<Workforce>,
@@ -83,7 +83,7 @@ impl Core {
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         Some(if operation == "employee" {
-            "Employee workbench"
+            "Employee"
         } else {
             "Employees"
         })
@@ -316,14 +316,14 @@ impl Employees {
                 self.company = None;
                 self.employees.clear();
                 self.views.clear();
-                self.error(REFUSAL);
+                self.error(&bilibi_ui::forbidden(REFUSAL_ACTION));
                 return Ok(());
             }
         }
         self.views = match self.core.workspace.saved_views(db, scope, company.id).await {
             Ok(rows) => rows,
             Err(error) => {
-                self.refused(error, REFUSAL)?;
+                self.refused(error, &bilibi_ui::forbidden(REFUSAL_ACTION))?;
                 vec![]
             }
         };
@@ -332,7 +332,9 @@ impl Employees {
     fn refused(&mut self, error: WorkspaceError, fallback: &str) -> Result<()> {
         match error {
             WorkspaceError::Workforce(WorkforceError::Failed(error)) => return Err(error),
-            WorkspaceError::Workforce(WorkforceError::Unauthorized) => self.error(REFUSAL),
+            WorkspaceError::Workforce(WorkforceError::Unauthorized) => {
+                self.error(&bilibi_ui::forbidden(REFUSAL_ACTION))
+            }
             WorkspaceError::Workforce(WorkforceError::CompanyArchived) => {
                 self.error("This company is archived and cannot be changed.")
             }
@@ -347,7 +349,7 @@ impl Employees {
     async fn open_add(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         if !self.can_add {
-            self.error("You cannot add an employment for this company.");
+            self.error(&bilibi_ui::forbidden("add an employment for this company"));
             return Ok(());
         }
         let Some(company) = &self.company else {
@@ -399,7 +401,7 @@ impl Employees {
             {
                 Ok(found) => found,
                 Err(Error::Forbidden | Error::Unauthorized) => {
-                    self.error("You cannot list people. Ask an operator to review your access.");
+                    self.error(&bilibi_ui::forbidden("list people"));
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -467,9 +469,7 @@ impl Employees {
                 let found = match found {
                     Ok(found) => found,
                     Err(Error::Forbidden | Error::Unauthorized) => {
-                        self.error(
-                            "You cannot list affiliations. Ask an operator to review your access.",
-                        );
+                        self.error(&bilibi_ui::forbidden("list affiliations"));
                         return Ok(());
                     }
                     Err(e) => return Err(e),
@@ -499,7 +499,7 @@ impl Employees {
         payload: &Value,
     ) -> Result<()> {
         if !self.add || !self.can_add {
-            self.error("You cannot add an employment for this company.");
+            self.error(&bilibi_ui::forbidden("add an employment for this company"));
             return Ok(());
         }
         let Some(company) = self.company.as_ref().map(|c| c.id) else {
@@ -704,7 +704,7 @@ impl Employees {
                         Err(e) => self.refused(e, "Use a unique view name.")?,
                     }
                 } else {
-                    self.error(REFUSAL);
+                    self.error(&bilibi_ui::forbidden(REFUSAL_ACTION));
                 }
             }
             "open_view" => {

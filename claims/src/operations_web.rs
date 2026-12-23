@@ -26,7 +26,7 @@ use std::{
 pub(crate) const SERVICE: &str = "people/claims.pages";
 const PATH: &str = "/people/claims";
 
-const FORBIDDEN: &str = "You are not allowed to do that for this company.";
+const FORBIDDEN_ACTION: &str = "do that for this company";
 struct Core {
     claims: Arc<Claims>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
@@ -387,7 +387,7 @@ impl Operations {
                 || selection.action.capability() == REIMBURSE && !self.can_reimburse
         }) {
             self.clear();
-            self.message(StatusKind::Error, FORBIDDEN);
+            self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
         }
         Ok(())
     }
@@ -419,28 +419,28 @@ impl Operations {
         Ok(allowed)
     }
     fn refused(&mut self, error: ClaimsError) {
-        let text = match error {
-            ClaimsError::OwnClaim => "You cannot act on your own claim.",
+        let text: String = match error {
+            ClaimsError::OwnClaim => "You cannot act on your own claim.".into(),
             ClaimsError::NotDecidable => {
-                "This claim is no longer in the right state for that action."
+                "This claim is no longer in the right state for that action.".into()
             }
-            ClaimsError::NothingToHandOff => "No approved claims in that currency are waiting.",
-            ClaimsError::NothingToReimburse => "No approved claims are left in this batch.",
-            ClaimsError::NotFound => "That record is no longer available.",
-            ClaimsError::Unauthorized => {
-                "You no longer have permission to do that for this company's claims."
+            ClaimsError::NothingToHandOff => {
+                "No approved claims in that currency are waiting.".into()
             }
-            ClaimsError::CompanyArchived => "This company is archived and read-only",
+            ClaimsError::NothingToReimburse => "No approved claims are left in this batch.".into(),
+            ClaimsError::NotFound => "That record is no longer available.".into(),
+            ClaimsError::Unauthorized => bilibi_ui::forbidden("do that for this company's claims"),
+            ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
             ClaimsError::Invalid(errors) if errors.iter().any(|e| e.field == "decision_reason") => {
-                "Enter a reason for this decision."
+                "Enter a reason for this decision.".into()
             }
             ClaimsError::Invalid(errors) if errors.iter().any(|e| e.field == "approved_amount") => {
-                "Check the approved amount: up to the claim."
+                "Check the approved amount: up to the claim.".into()
             }
-            ClaimsError::Invalid(_) => "Check the values entered.",
-            _ => "The action could not be completed.",
+            ClaimsError::Invalid(_) => "Check the values entered.".into(),
+            _ => "The action could not be completed.".into(),
         };
-        self.message(StatusKind::Error, text);
+        self.message(StatusKind::Error, &text);
     }
     async fn event(
         &mut self,
@@ -471,7 +471,7 @@ impl Operations {
         };
         if let Some(capability) = capability {
             if !self
-                .permitted(db, scope, capability, selection_refusal(event))
+                .permitted(db, scope, capability, &selection_refusal(event))
                 .await?
             {
                 return Ok(());
@@ -572,7 +572,7 @@ impl Operations {
                         subject,
                     });
                 } else {
-                    self.message(StatusKind::Error, selection_refusal(event));
+                    self.message(StatusKind::Error, &selection_refusal(event));
                 }
             }
             "review" => {
@@ -770,8 +770,7 @@ impl Operations {
     fn batch_table(&self) -> Result<Html> {
         if !self.can_reimburse {
             return render(
-                &EmptyState::missing("Hand-off batches need the reimbursement permission.", "")
-                    .id("claim-batches-forbidden"),
+                &EmptyState::forbidden("view hand-off batches").id("claim-batches-forbidden"),
             );
         }
         let rows = self
@@ -1203,13 +1202,13 @@ impl LiveState<Scope, Error> for Operations {
         })
     }
 }
-fn selection_refusal(event: &str) -> &'static str {
+fn selection_refusal(event: &str) -> String {
     match event {
-        "approve" | "reject" => "This claim is no longer awaiting a decision.",
-        "reimburse" => "This claim cannot be reimbursed.",
-        "handoff" => "You may not hand off claims.",
-        "reimburse_batch" => "This batch cannot be reimbursed.",
-        _ => FORBIDDEN,
+        "approve" | "reject" => "This claim is no longer awaiting a decision.".into(),
+        "reimburse" => "This claim cannot be reimbursed.".into(),
+        "handoff" => bilibi_ui::forbidden("hand off claims"),
+        "reimburse_batch" => "This batch cannot be reimbursed.".into(),
+        _ => bilibi_ui::forbidden(FORBIDDEN_ACTION),
     }
 }
 fn money(value: Option<Decimal>) -> String {

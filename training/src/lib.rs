@@ -97,7 +97,7 @@ pub type Result<T> = std::result::Result<T, TrainingError>;
 /// its pages show (`Training.Web.Support.message/1`).
 #[derive(Debug, thiserror::Error)]
 pub enum TrainingError {
-    #[error("You cannot access or generate this document. Ask an operator to check your access and workforce connection.")]
+    #[error("You do not have permission to access or generate this document. Ask your administrator to check your access and workforce connection.")]
     DocumentForbidden,
     #[error("This passport exceeds the document safety limit of 1,000 records. Review records on screen.")]
     PassportTooLarge,
@@ -105,7 +105,7 @@ pub enum TrainingError {
     UnsupportedPassportText,
     #[error("Choose valid dates in order, covering at most 366 days.")]
     InvalidInsightRange,
-    #[error("Choose a frozen Effectiveness reporting period. Periods appear once an operator freezes them.")]
+    #[error("Choose a closed reporting period. Ask your administrator to close one.")]
     ReportPeriodUnavailable,
     #[error("Save this company's evaluation settings on Effectiveness first.")]
     ReportNotConfigured,
@@ -152,14 +152,14 @@ pub enum TrainingError {
     BudgetBelowCommitments,
     #[error("Requests approved under this policy fall outside the corrected period. Keep their proposed dates within it.")]
     CommitmentsOutsidePeriod,
-    #[error("No budget policy covers this request's currency and proposed date. Ask the budget operator to allocate one.")]
+    #[error("No budget policy covers this request's currency and proposed date. Ask your administrator to allocate one.")]
     BudgetUnavailable,
-    #[error("This approval exceeds the effective budget. Ask the budget operator to review the allocation.")]
+    #[error("This approval exceeds the effective budget. Ask your administrator to review the allocation.")]
     BudgetExceeded,
     #[error("This employee is outside your current reporting line.")]
     OutsideTeam,
     #[error(
-        "No current employee is linked to your login. Ask an operator to check your employee link."
+        "No current employee is linked to your login. Ask your administrator to link your account to your employee record."
     )]
     EmployeeUnavailable,
     #[error("You cannot review or approve your own learning record.")]
@@ -184,7 +184,7 @@ pub enum TrainingError {
     InvalidLearningValues,
 
     /// A denied or unknown capability, or a company outside the actor's reach.
-    #[error("You cannot do that for this company.")]
+    #[error("{}", bilibi_ui::forbidden("do that for this company"))]
     Unauthorized,
     /// A company or record the scope cannot see.
     #[error("That record is not available to you.")]
@@ -214,11 +214,11 @@ pub enum TrainingError {
     ImportConflict,
     #[error("Supply a session, employee, record key and reason.")]
     InvalidRecord,
-    #[error("This session has no remaining attendance places. Correct an existing record or ask a session operator to review capacity.")]
+    #[error("This session has no remaining attendance places. Correct an existing record or ask your administrator to review capacity.")]
     AttendanceCapacityExceeded,
     #[error("Choose a PDF evidence document.")]
     InvalidPdf,
-    #[error("Ask an operator to configure private document storage in Operator Settings.")]
+    #[error("To make documents, set up file storage and how long to keep them.")]
     ArtifactPolicy,
     #[error("That could not be completed. Refresh and try again.")]
     ArtifactFailed(bilibi_artifacts::Error),
@@ -240,7 +240,7 @@ pub enum TrainingError {
     /// Refused values, in the words a form shows beside each field.
     #[error("Check the entered values. Codes must be unique and capacity must be a positive whole number.")]
     Invalid(Vec<FieldError>),
-    #[error("This course changed. Refresh and try again.")]
+    #[error("{}", bilibi_ui::stale_record())]
     CourseChanged,
     /// A database or capture failure; never a refusal.
     #[error("That could not be completed. Refresh and try again.")]
@@ -254,7 +254,7 @@ fn not_current_message(freshness: &Freshness) -> String {
             "Workforce data is stale; last confirmed {at}. Team access and document generation require current workforce data."
         ),
         Freshness::Unavailable(_) => {
-            "Workforce data is unavailable. Ask an operator to check the connection.".to_owned()
+            "Workforce data is unavailable. Ask your administrator to check the connection.".to_owned()
         }
     }
 }
