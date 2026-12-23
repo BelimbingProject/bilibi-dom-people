@@ -138,7 +138,7 @@ The third proves time clocks: setup by its own grant, a signed punch, its repeat
 
 ## Dependencies
 
-`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/public`, `base/settings`, `base/tenancy`, `base/ui`, `core/company`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
+`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/public`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `core/company`, `core/currency`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
 
 ## Roster planning and publication
 
