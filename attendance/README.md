@@ -19,10 +19,14 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 | `list_clocking_locations` | none | The company's clocking locations, active first then by code |
 | `create_clocking_location` | `people.attendance.rules.manage` | Adds one (`NewClockingLocation`); refusals are `Invalid` field errors |
 | `set_clocking_location_status` | `people.attendance.rules.manage` | `active` or `retired`, else `InvalidStatus` |
+| `time_clocks` | `people.attendance.clocks.manage` | The company's time clocks by name (`TimeClock`), with the last punch and the last refusal, never a secret |
+| `create_time_clock_in`, `replace_time_clock_secret_in` | `people.attendance.clocks.manage` | Adds a clock or makes a new secret on the caller's transaction; the secret is in the returned `IssuedTimeClock` only |
+| `update_time_clock_in`, `switch_time_clock_in` | `people.attendance.clocks.manage` | Changes the name and clocking location, or switches the clock on or off |
+| `clock_address` | none | Where clocks send punches; `None` while the public site of the tenant is off |
 
 Every operator write authorizes its capability on every call through the Workforce `Authorization` helpers with the scope it was handed, so a grant revoked while a page stays connected refuses the next event (`Unauthorized`); a company the scope cannot see is `NotFound`. Inside its mutation transaction a write holds the company's writable lock first (an archived company is `CompanyArchived`), rechecks the operator's grant after waiting for that lock, and records every row it touches as a `Change`. A clock proves working employment through Workforce's `working_employee_ids_on` on its own transaction and resolves rules and active locations under the same lock, so a queued clock observes a preceding rule change or retirement.
 
-`record_clock` has no capability of its own, as in Bilimbi: the caller authorizes what it records. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule; an approved adjustment is recorded by its approver; the device operation (PA6) declares its own key. The scope's actor is recorded as the fact's actor. An employee who is not a working employee of the company is `NotFound`.
+`record_clock` has no capability of its own, as in Bilimbi: the caller authorizes what it records. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule; an approved adjustment is recorded by its approver; a time clock is authenticated by its signature (below). The scope's actor is recorded as the fact's actor; a fact from a time clock has no actor and names the clock (`time_clock_id`). An employee who is not a working employee of the company is `NotFound`.
 
 ## Clock facts and days
 
@@ -53,14 +57,14 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 | `people.attendance.timezone` | `Etc/UTC` | Local date and time for clock events, rosters and requests; a convertible IANA name (`bilibi_datetime::valid_timezone`) |
 | `people.attendance.self_clock_enabled` | off | Linked employee accounts may clock themselves |
 | `people.attendance.max_shift_hours` | 16 | Hours after clock-in that a shift stays open (1 to 24) |
-| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location; approved adjustments are exempt |
+| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location; time clocks and approved adjustments are exempt |
 | `people.attendance.adjustment_window_days` | 7 | Days, counting today, for which an employee may request an adjustment (1 to 366) |
 
 `put_rules` validates the given values (`InvalidRules`: the sentence a page shows is "Enter a valid time zone, a shift length of 1 to 24 hours, and an adjustment window of 1 to 366 days.") and stores each one at the company target in one transaction under the company lock.
 
 ## Capabilities
 
-All six live under the Authz domain `people`. Tenant Owner holds all six. Staff holds every one except device recording, so a terminal or integration account that relied on the Staff role needs `people.attendance.clock.record` granted. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All live under the Authz domain `people`. Tenant Owner holds the six a person uses. Staff holds those except time clock setup, because the secret of a clock can record hours for any employee of its company. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
@@ -69,17 +73,43 @@ All six live under the Authz domain `people`. Tenant Owner holds all six. Staff 
 | `people.attendance.roster.manage` | Rosters |
 | `people.attendance.adjustments.approve` | Attendance approvals |
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
-| `people.attendance.clock.record` | Reviewed agent operation for a device or integration clock event |
+| `people.attendance.clocks.manage` | Time clocks |
+| `people.attendance.clock.record` | Nothing a person can open. The `people-time-clock` identity records punches with it; no role holds it |
 
-## AI Connect and device operations
+## AI Connect
 
-Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance and roster-plan writes report `created` metadata so a later step can chain to the new record.
+Attendance settings, time clock setup, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance, time clock and roster-plan writes report `created` metadata so a later step can chain to the new record.
 
-`people.attendance.clock.record` records one event through a reviewed Agent API plan. Its input schema requires `company_id`, a current working `employee_id`, a stable `event_key`, `event_type` (`in`, `out`, `break_in` or `break_out`), `source` and offset-bearing `occurred_at`; `latitude` and `longitude` are optional but must be supplied together. Keys and source identifiers are 1–160 and 1–32 bytes respectively. Coordinates are checked against the company's current location rule. Preview validates the current employee, company rules and location; commit repeats those checks after taking the company writable lock. The operation requires `people.attendance.clock.record` on the selected company. Its guide is registered under `people.attendance`.
+Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time. No operation records a punch for another employee: that is a time clock's job.
 
-Terminals and integrations use their own source name. Attendance assigns the `web` and `adjustment` sources to its self-clock and approval workflows, so the device operation refuses them.
+## Time clocks
 
-Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time.
+A company has no time clocks until an administrator adds one on `/people/attendance/rules/clocks`, or asks their AI to. The page and AI Connect call the same operations: `people.attendance.time_clock.list`, `.create`, `.update`, `.switch` and `.replace_secret`. The secret is returned once, by the write that made it. The row keeps it sealed with `Settings::seal_owned`, so adding a clock needs `BILIBI_SETTINGS_KEY`; audit records only that it was replaced. A clock is switched off, never deleted.
+
+A clock sends each punch to `https://<public site>/webhooks/people-time-clock` through Base Integration's inbound webhook boundary, so the public site of the tenant must be on. `src/clock_door.rs` checks the signature; `src/time_clocks.rs` records the punch.
+
+```text
+POST /webhooks/people-time-clock
+X-Bilibi-Clock: 7
+X-Bilibi-Timestamp: 1798075800
+X-Bilibi-Signature: <hex>
+
+{"id":"000123","employee_number":"E-0042","type":"in","occurred_at":"2026-12-24T08:30:00+08:00"}
+```
+
+- **Signature:** lowercase hex HMAC-SHA256 of `{clock id}.{timestamp}.` followed by the exact body bytes. The key is the secret text.
+- **Timestamp:** the clock's own time in Unix seconds, at most 5 minutes from the server's.
+- **Body:** exactly these four fields. `type` is `in`, `out`, `break_in` or `break_out`. `occurred_at` is when the punch happened, with a UTC offset; it may be long past (a clock that was offline) but not more than 5 minutes ahead.
+- **`id`:** the clock's own id for the punch. The same id with the same facts is accepted again and recorded once; with different facts it is refused.
+
+| Answer | Meaning |
+| --- | --- |
+| `202` | Recorded, now or before |
+| `403` | Refused; the same message will not be accepted. When the signature was right, the reason shows on the page and in `time_clock.list` |
+| `503` | Not recorded for now; send the punch again with a new timestamp and signature |
+| `404` | The public site is off; send the punch again once it is on |
+
+The boundary acts as the named identity `people-time-clock`, which holds only `people.attendance.clock.record`: it is no account or employee and can read, approve or change nothing else. The recorder accepts that identity alone, so a person's grant of the key opens nothing. The company comes from the clock, never from the message, and the employee is the working employee with that number (`Workforce::working_employee_id_by_number_on`). A punch is placed at the clock's clocking location while that location is active, so the location rule asks it for no coordinates. A tenant administrator can stop every clock by denying the identity its capability.
 
 ## Self-service seam
 
@@ -89,20 +119,25 @@ Use `people.attendance.self.clock` to clock in or out now, or `people.attendance
 
 `migrations/001-core.sql`, applied as `people-attendance-001-core`: `people_attendance_daily_summaries` (one row per company, employee and local date; status check; `(company_id, employee_id, on_date)` unique), `people_attendance_clock_facts` (`(company_id, source, event_key)` unique; type check; coordinates both or neither; `day_id` and `clocking_location_id` restrict deletes), `people_attendance_shift_definitions` (`(company_id, code)` unique; status and span checks) and `people_attendance_clocking_locations` (`(company_id, code)` unique; point, radius and status checks). `employee_id` is the employment id (`people_workforce_employments.id`), kept as a plain column as Bilimbi keeps it, because facts outlive an employment's working status; every table references `companies (tenant_id, id)`. Instants are UTC `timestamptz`, bound and read as RFC 3339 text, and dates as ISO text: the workspace's `tokio-postgres` has no date or time feature, and a Domain must not turn one on. Coordinates are `numeric(9,6)` through `rust_decimal`.
 
+`migrations/005-time-clocks.sql` adds `people_attendance_time_clocks` (`(company_id, name)` unique; the sealed `secret`; the last refusal) and the empty-for-every-other-source `time_clock_id` of a clock fact, which gives a clock its last punch.
+
 ## Walkthrough
 
-Run the two walkthrough binaries on the same disposable database:
+Run these on the same disposable database, with `BILIBI_SETTINGS_KEY` set for the third:
 
 ```sh
 BILIBI_ENV=development cargo run -p bilibi-people-walkthrough
 BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin attendance
+BILIBI_ENV=development cargo run -p bilibi-people-walkthrough -- time-clocks
 ```
 
 The first binary creates the employments. The second proves attendance: the rules with their refusals, shift templates and clocking locations added and retired, clock facts recorded for Sam Staff (replay, conflict, a cross-midnight close, a clock-out past the maximum length, a lone clock-out, the location rule against HQ before and after it is retired), the days as the operator and as `staff@example.test` see them, and PostgreSQL refusing what the facade never attempts. The queued-write proof holds the company lock while a clock or shift creation waits, then commits a location requirement or revoked grant. Both waiting calls refuse and leave no fact or template. It also unlinks the employee account through Core User, refuses a self-read with its earlier scope, then restores the link. Finally, it holds every other pool connection and proves a clock write and self-read can finish with one connection available.
 
+The third proves time clocks: setup by its own grant, a signed punch, its repeat, the refusals (signature, clock time, unknown employee, reused id, a clock switched off, a replaced secret, another tenant, a person's scope) and that neither the row nor the audit trail holds the secret.
+
 ## Dependencies
 
-`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/settings`, `base/tenancy`, `base/ui`, `core/company`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges, which Bilimbi's descriptor also has (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
+`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/public`, `base/settings`, `base/tenancy`, `base/ui`, `core/company`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
 
 ## Roster planning and publication
 
@@ -178,8 +213,8 @@ Sign in as `manager@example.test` with the Platform fixture password. The page s
 
 ## Attendance settings pages
 
-Open **People → Settings → Attendance rules** to select a company and save its five clocking rules. The Shift templates and Clocking locations tabs let you add, retire and reactivate records. The Allowance rules tab appears when you may manage allowances for the selected company; its history includes retired versions and offers End and Retire for active versions.
+Open **People → Settings → Attendance rules** to select a company and save its five clocking rules. The Shift templates and Clocking locations tabs let you add, retire and reactivate records. The Allowance rules tab appears when you may manage allowances for the selected company; its history includes retired versions and offers End and Retire for active versions. The Time clocks tab appears when you may set up time clocks: add a clock, copy its address, Clock ID and one-time secret, switch it on or off, replace its secret, and see its last punch and last refusal.
 
-The four routes are `/people/attendance/rules`, `/people/attendance/rules/shifts`, `/people/attendance/rules/locations` and `/people/attendance/rules/allowances`. Tabs use shared patch navigation and keep the company selection. Lists use `FlexTable` with `ListState` and `ListColumns`, including column arrangement and compact rows. Retire, reactivate and end actions hold the selected record and date on the server until confirmation. Every write checks the current company permission before calling the facade, which checks again under its mutation lock. Invalid forms keep entered values and show Bilimbi's refusal messages.
+The routes are `/people/attendance/rules` and, under it, `/shifts`, `/locations`, `/allowances` and `/clocks`. Tabs use shared patch navigation and keep the company selection. Lists use `FlexTable` with `ListState` and `ListColumns`, including column arrangement and compact rows. Retire, reactivate and end actions hold the selected record and date on the server until confirmation. Every write checks the current company permission before calling the facade, which checks again under its mutation lock. Invalid forms keep entered values and show Bilimbi's refusal messages.
 
 For a disposable browser proof, run `DATABASE_URL=… BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin attendance-settings -- seed`. The manager can use all four pages; the linked contractor can use rules, shifts and locations only. The binary also accepts `revoke` and `restore` for a connected manager session, and `archive-company-two` to archive the second company through Core while its form is open. Use it only against a disposable database.

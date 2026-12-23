@@ -1,8 +1,8 @@
 //! Bilimbi Attendance.Web.{Rules,Shifts,Locations,Allowances}Live and Components.
 //! Company selection and every write recheck the current company capability.
 use crate::{
-    Attendance, AttendanceError, NewAllowanceRule, NewClockingLocation, NewShiftTemplate, Rules,
-    ALLOWANCES_MANAGE, RULES_MANAGE,
+    settings_tabs::Held, Attendance, AttendanceError, NewAllowanceRule, NewClockingLocation,
+    NewShiftTemplate, Rules, ALLOWANCES_MANAGE, RULES_MANAGE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -15,7 +15,7 @@ use bilibi_ui::{
     },
     params, Badge, BadgeKind, BuiltinColumn, Button, ButtonVariant, Choice, ConfirmDialog,
     EmptyState, Field, FlashMap, FlexRow, FlexTable, Form, Html, InputKind, ListColumns, ListSpec,
-    ListState, StatusKind, Tab, TableEmpty, Tabs, NO_FLASH,
+    ListState, StatusKind, TableEmpty, NO_FLASH,
 };
 use jiff::civil::{Date, Time};
 use serde_json::{json, Value};
@@ -192,7 +192,7 @@ struct State {
     rules: Option<Rules>,
     rows: Vec<FlexRow>,
     available: bool,
-    allowances: bool,
+    held: Held,
     columns: ListColumns,
     list: ListState,
     form: HashMap<String, String>,
@@ -229,7 +229,7 @@ impl State {
             rules: None,
             rows: vec![],
             available: false,
-            allowances: false,
+            held: Held::default(),
             columns: ListColumns::mount(&format!("attendance-{}", area.key()), area.columns())
                 .map_err(|_| Error::Internal)?,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -260,11 +260,7 @@ impl State {
         self.rules = None;
         self.rows.clear();
         self.available = false;
-        self.allowances = if let Some(company) = self.company {
-            authorization::allowed(&**c, scope, company, ALLOWANCES_MANAGE).await
-        } else {
-            false
-        };
+        self.held = Held::read(&**c, scope, self.company).await;
         if let Some(company) = self.company {
             match self.read(db, scope, company).await {
                 Ok(()) => self.available = true,
@@ -1084,43 +1080,7 @@ impl State {
                 flash.error = text
             }
         }
-        let query = self
-            .company
-            .map(|id| format!("?company_id={id}"))
-            .unwrap_or_default();
-        let areas = [Area::Rules, Area::Allowances, Area::Shifts, Area::Locations];
-        let links: Vec<_> = areas
-            .iter()
-            .map(|a| format!("{}{query}", a.path()))
-            .collect();
-        let mut tabs = vec![];
-        for (i, area) in areas.iter().enumerate() {
-            if *area == Area::Allowances && !self.allowances {
-                continue;
-            }
-            let mut tab = Tab::patch(
-                &links[i],
-                if *area == Area::Rules {
-                    "Rules"
-                } else {
-                    area.title()
-                },
-                *area == self.area,
-            );
-            tab.id = match area {
-                Area::Rules => "attendance-rules-tab",
-                Area::Shifts => "attendance-shifts-tab",
-                Area::Locations => "attendance-locations-tab",
-                Area::Allowances => "attendance-allowances-tab",
-            };
-            tabs.push(tab);
-        }
-        let tabs = html(&Tabs {
-            id: "attendance-rules-tabs",
-            label: "Attendance rules",
-            tabs,
-            ..Default::default()
-        })?;
+        let tabs = self.held.strip(&self.area.path(), self.company)?;
         let company_field = Field::in_form("company", "company_id")
             .label("Company")
             .kind(InputKind::Select)

@@ -70,6 +70,11 @@ bilibi-people-attendance = { path = "../../attendance" }
 
 # Attendance (PA1).
 bilibi-settings.workspace = true
+# Time clocks: sign a punch as a clock does.
+bilibi-integration.workspace = true
+data-encoding.workspace = true
+hmac.workspace = true
+sha2.workspace = true
 
 # PT1: the Training catalog block (`src/training.rs`).
 bilibi-datetime.workspace = true

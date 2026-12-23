@@ -14,7 +14,8 @@
 //! read from the scope the authentication edge sealed. A system principal
 //! acts through `bilibi_authz::SystemScope`, a different type, so a system
 //! scope cannot reach these helpers at all, which is Bilimbi's "system scope
-//! refused". The capability is evaluated now, by Base Authz, and the company
+//! refused". A named identity the host sealed as a `Scope` (an inbound
+//! webhook's) is decided by its own declared grants. The capability is evaluated now, by Base Authz, and the company
 //! axis by Core Company's `bilibi_company::authorize_work_target`: an explicit desk
 //! plus the existing operation capability.
 //!

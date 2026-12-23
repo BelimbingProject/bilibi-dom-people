@@ -25,13 +25,18 @@ mod agent_errors;
 mod agent_operations;
 mod allowances;
 mod clock;
+mod clock_door;
 mod contributions;
 mod locations;
 mod rosters;
 mod rules;
 mod settings_agent;
+mod settings_tabs;
 mod settings_web;
 mod shifts;
+mod time_clocks;
+mod time_clocks_agent;
+mod time_clocks_web;
 mod web;
 mod workflow;
 mod workflow_agent;
@@ -39,10 +44,13 @@ mod workflow_agent;
 pub use adjustments::{AdjustmentRequest, NewAdjustment, PendingAdjustment};
 pub use allowances::{AllowanceRule, NewAllowanceRule};
 pub use clock::{ClockEvent, ClockInput, Day, DayStatus, EventType, DAYS_SHOWN};
+pub use clock_door::{
+    CLOCK_HEADER, IDENTIFIER as TIME_CLOCK_IDENTITY, SIGNATURE_HEADER, TIMESTAMP_HEADER,
+};
 pub use contributions::{
-    ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, CAPABILITIES, CLOCK_RECORD,
-    LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE, RULE_KEYS, SELF_CLOCK_KEY,
-    SELF_VIEW, TIMEZONE_KEY,
+    ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, CAPABILITIES, CLOCKS_MANAGE,
+    CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE, RULE_KEYS,
+    SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY,
 };
 pub use locations::{ClockingLocation, NewClockingLocation, MAX_RADIUS_METERS};
 pub use rosters::{
@@ -51,6 +59,7 @@ pub use rosters::{
 };
 pub use rules::{RuleChanges, Rules};
 pub use shifts::{NewShiftTemplate, ShiftTemplate};
+pub use time_clocks::{IssuedTimeClock, NewTimeClock, TimeClock};
 
 /// A refused value in the words a form shows beside the field (Workforce's
 /// type, shared across People).
@@ -60,7 +69,6 @@ use bilibi_database::{Db, Error, MutationBoundary};
 use bilibi_people_workforce::{NotCurrent, Workforce, WorkforceError};
 use bilibi_settings::Settings;
 use bilibi_tenancy::Scope;
-use serde_json::Value;
 use std::sync::Arc;
 
 /// The module ID, Bilimbi's, kept because IDs are persisted data.
@@ -149,6 +157,8 @@ pub enum AttendanceError {
     EffectivePeriodOverlap,
     #[error("Choose an earlier end date.")]
     InvalidEndDate,
+    #[error("Time clocks cannot be set up until the settings encryption key is configured.")]
+    SecretsUnavailable,
     /// A database or capture failure; never a refusal.
     #[error(transparent)]
     Failed(Error),
@@ -190,6 +200,7 @@ pub struct Attendance {
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
+    site: Arc<bilibi_public::Public>,
 }
 
 impl Attendance {
@@ -282,7 +293,7 @@ impl Attendance {
     ///
     /// No capability of its own, as in Bilimbi: a caller authorizes what it
     /// records (self-clocking proves the signed-in employee, an approved
-    /// adjustment its approver, an operation its own key). An employee who
+    /// adjustment its approver, a time clock its signature). An employee who
     /// is not a working employee of the company is `NotFound`.
     pub async fn record_clock(
         &self,
@@ -310,29 +321,6 @@ impl Attendance {
             tx.rollback().await?;
         }
         Ok(recorded.event)
-    }
-
-    /// Agent API's reviewed-write adapter: rechecks its capability after the
-    /// company lock, then records through this same facade and transaction.
-    pub(crate) async fn record_clock_for_agent(
-        &self,
-        tx: &mut bilibi_database::MutationTransaction<'_>,
-        scope: &Scope,
-        company_id: i64,
-        employee_id: i64,
-        input: &ClockInput,
-    ) -> Result<clock::RecordedClock> {
-        access::lock_company(tx, scope, company_id).await?;
-        bilibi_people_workforce::authorization::authorize(
-            tx.sql(),
-            scope,
-            company_id,
-            CLOCK_RECORD,
-        )
-        .await?;
-        clock::require_device_source(&input.source)?;
-        self.record_clock_locked(tx, scope, company_id, employee_id, input)
-            .await
     }
 
     async fn record_clock_locked(
@@ -367,47 +355,6 @@ impl Attendance {
             rules.max_shift_hours,
         )
         .await
-    }
-
-    /// Validate the same facts the eventual write will use and return its
-    /// deterministic review summary. Commit rechecks them under the company lock.
-    pub(crate) async fn preview_clock_for_agent(
-        &self,
-        client: &tokio_postgres::Client,
-        scope: &Scope,
-        company_id: i64,
-        employee_id: i64,
-        input: &ClockInput,
-    ) -> Result<Value> {
-        bilibi_people_workforce::authorization::authorize(client, scope, company_id, CLOCK_RECORD)
-            .await?;
-        access::require_employee(&self.workforce, client, scope, company_id, employee_id).await?;
-        let company = access::current_company(&self.workforce, client, scope, company_id).await?;
-        let rules = rules::read(client, &self.settings, scope, &company).await?;
-        clock::require_device_source(&input.source)?;
-        let event = clock::normalize(input, &rules.timezone)?;
-        let location = locations::place(
-            client,
-            scope,
-            company_id,
-            event.point(),
-            rules.location_required,
-        )
-        .await?;
-        let point = event.point();
-        Ok(serde_json::json!({
-            "summary": "Record attendance clock event",
-            "company_id": company_id,
-            "employee_id": employee_id,
-            "event_type": event.event_type.as_str(),
-            "source": event.source,
-            "event_key": event.key,
-            "occurred_at": event.occurred_at.to_string(),
-            "timezone": event.timezone,
-            "clocking_location_id": location,
-            "latitude": point.map(|coordinates| coordinates.0.to_string()),
-            "longitude": point.map(|coordinates| coordinates.1.to_string()),
-        }))
     }
 
     /// The [`DAYS_SHOWN`] most recent days of the signed-in actor's own

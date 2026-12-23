@@ -87,7 +87,8 @@ People connector is the first consumer that answers anything but current.
 facade authorizes through, at the public API so pages, jobs and other
 adapters share it. Pass the sealed `Scope`, never an actor or actor id; a
 system principal acts through `bilibi_authz::SystemScope`, a different type,
-so a system scope cannot reach these helpers at all.
+so a system scope cannot reach these helpers at all. A named identity the
+host sealed as a `Scope` (an inbound webhook's) is decided by its own grants.
 
 | Function | Does |
 | --- | --- |

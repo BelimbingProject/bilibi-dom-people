@@ -161,6 +161,8 @@ pub(crate) struct Event {
     pub(crate) source: String,
     pub(crate) occurred_at: Timestamp,
     pub(crate) timezone: String,
+    /// The time clock that sent the event, set by its own door only.
+    pub(crate) time_clock_id: Option<i64>,
     point: Option<(Decimal, Decimal)>,
     on_date: Date,
 }
@@ -168,16 +170,6 @@ impl Event {
     pub(crate) fn point(&self) -> Option<(Decimal, Decimal)> {
         self.point
     }
-}
-
-pub(super) fn require_device_source(source: &str) -> Result<()> {
-    if source == SELF_CLOCK_SOURCE || source == ADJUSTMENT_SOURCE {
-        return Err(AttendanceError::Invalid(vec![crate::FieldError::new(
-            "source",
-            "Use the clock terminal or integration name.",
-        )]));
-    }
-    Ok(())
 }
 
 /// Bilimbi `normalize_event/2`: bounded key and source, coordinates both
@@ -202,6 +194,7 @@ pub(crate) fn normalize(input: &ClockInput, timezone: &str) -> Result<Event> {
         source: input.source.clone(),
         occurred_at,
         timezone: timezone.to_owned(),
+        time_clock_id: None,
         point,
         on_date: local_date(occurred_at, timezone)?,
     })
@@ -284,6 +277,7 @@ struct EventRow {
     latitude: Option<Decimal>,
     longitude: Option<Decimal>,
     clocking_location_id: Option<i64>,
+    time_clock_id: Option<i64>,
 }
 impl EventRow {
     fn audit_values(&self) -> Value {
@@ -300,6 +294,7 @@ impl EventRow {
             "latitude": self.latitude.map(|value| value.to_string()),
             "longitude": self.longitude.map(|value| value.to_string()),
             "clocking_location_id": self.clocking_location_id,
+            "time_clock_id": self.time_clock_id,
         })
     }
     fn view(&self) -> ClockEvent {
@@ -318,9 +313,9 @@ const DAY_COLUMNS: &str = "id, company_id, employee_id, to_char(on_date, 'YYYY-M
     to_char(last_out_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS last_out_at, worked_minutes";
 const EVENT_COLUMNS: &str = "id, company_id, employee_id, day_id, event_key, event_type, source, \
     to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at, \
-    timezone, actor_user_id, latitude, longitude, clocking_location_id";
+    timezone, actor_user_id, latitude, longitude, clocking_location_id, time_clock_id";
 
-fn timestamp(row: &Row, column: &str) -> std::result::Result<Option<Timestamp>, Error> {
+pub(crate) fn timestamp(row: &Row, column: &str) -> std::result::Result<Option<Timestamp>, Error> {
     row.get::<_, Option<String>>(column)
         .map(|text| text.parse::<Timestamp>().map_err(|_| Error::Internal))
         .transpose()
@@ -357,6 +352,7 @@ fn read_event(row: &Row) -> std::result::Result<EventRow, Error> {
         latitude: row.get("latitude"),
         longitude: row.get("longitude"),
         clocking_location_id: row.get("clocking_location_id"),
+        time_clock_id: row.get("time_clock_id"),
     })
 }
 
@@ -561,7 +557,8 @@ pub(crate) async fn write_with(
     mode: Replay,
 ) -> Result<RecordedClock> {
     let tenant = scope.tenant();
-    let actor = Some(scope.user());
+    // A time clock's identity is not a person: it leaves the actor empty.
+    let actor = scope.principal().is_none().then(|| scope.user());
     if let Some(existing) =
         find_event(tx.sql(), tenant, company_id, &event.source, &event.key).await?
     {
@@ -607,8 +604,8 @@ pub(crate) async fn write_with(
             };
             let row = sql
                 .query_one(
-                    &format!("INSERT INTO people_attendance_clock_facts (tenant_id, company_id, employee_id, day_id, event_key, event_type, source, occurred_at, timezone, actor_user_id, latitude, longitude, clocking_location_id) \
-                              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::timestamptz, $9, $10, $11, $12, $13) RETURNING {EVENT_COLUMNS}"),
+                    &format!("INSERT INTO people_attendance_clock_facts (tenant_id, company_id, employee_id, day_id, event_key, event_type, source, occurred_at, timezone, actor_user_id, latitude, longitude, clocking_location_id, time_clock_id) \
+                              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::timestamptz, $9, $10, $11, $12, $13, $14) RETURNING {EVENT_COLUMNS}"),
                     &[
                         &tenant,
                         &company_id,
@@ -623,6 +620,7 @@ pub(crate) async fn write_with(
                         &latitude,
                         &longitude,
                         &clocking_location_id,
+                        &event.time_clock_id,
                     ],
                 )
                 .await?;

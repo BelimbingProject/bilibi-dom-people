@@ -586,6 +586,31 @@ impl Workforce {
         ))
     }
 
+    /// The working employee holding one employee number of the company, on the
+    /// caller's connection or transaction: what a device that knows only the
+    /// number resolves. Applies the rules of [`Self::working_employee_ids_on`].
+    pub async fn working_employee_id_by_number_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_number: &str,
+    ) -> Result<ReadResult<Option<i64>>> {
+        let company = live_company(client, scope, company_id).await?;
+        let statuses = self
+            .company_working_statuses(client, scope, &company)
+            .await?;
+        let id = employments::id_by_number(
+            client,
+            scope.tenant(),
+            company.id,
+            employee_number,
+            &statuses,
+        )
+        .await?;
+        Ok(ReadResult::current(id))
+    }
+
     /// Matches at most [`LOOKUP_LIMIT`] Core staff Person ids to
     /// employment ids in this company, at any status. Identity references
     /// only: this neither exposes employment facts nor grants authority.

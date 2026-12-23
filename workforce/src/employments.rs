@@ -94,6 +94,25 @@ pub(crate) async fn by_ids(
         .collect()
 }
 
+/// The employment holding one employee number of the company, in the given
+/// statuses. Numbers are unique in a company.
+pub(crate) async fn id_by_number(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    number: &str,
+    statuses: &[String],
+) -> Result<Option<i64>> {
+    Ok(client
+        .query_opt(
+            "SELECT id FROM people_workforce_employments WHERE tenant_id = $1 AND company_id = $2 AND employee_number = $3 AND status = ANY($4::text[])",
+            &[&tenant, &company_id, &number, &statuses],
+        )
+        .await
+        .map_err(Error::from)?
+        .map(|row| row.get(0)))
+}
+
 /// The working employments reporting to one employment, by id.
 pub(crate) async fn reporting_to(
     client: &(impl GenericClient + Sync),
