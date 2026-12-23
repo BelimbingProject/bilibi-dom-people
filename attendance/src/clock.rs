@@ -20,6 +20,8 @@ pub const DAYS_SHOWN: i64 = 31;
 /// Bilimbi's bounds on an event key and source.
 const KEY_BYTES: std::ops::RangeInclusive<usize> = 1..=160;
 const SOURCE_BYTES: std::ops::RangeInclusive<usize> = 1..=32;
+pub(super) const SELF_CLOCK_SOURCE: &str = "web";
+pub(super) const ADJUSTMENT_SOURCE: &str = "adjustment";
 
 /// What a clock fact records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -166,6 +168,16 @@ impl Event {
     pub(crate) fn point(&self) -> Option<(Decimal, Decimal)> {
         self.point
     }
+}
+
+pub(super) fn require_device_source(source: &str) -> Result<()> {
+    if source == SELF_CLOCK_SOURCE || source == ADJUSTMENT_SOURCE {
+        return Err(AttendanceError::Invalid(vec![crate::FieldError::new(
+            "source",
+            "Use the clock terminal or integration name.",
+        )]));
+    }
+    Ok(())
 }
 
 /// Bilimbi `normalize_event/2`: bounded key and source, coordinates both

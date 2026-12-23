@@ -60,7 +60,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All six live under the Authz domain `people` and are held by Tenant Owner and Staff; Bilimbi gave none of them to a system role. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All six live under the Authz domain `people`. Tenant Owner holds all six. Staff holds every one except device recording, so a terminal or integration account that relied on the Staff role needs `people.attendance.clock.record` granted. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
@@ -76,6 +76,10 @@ All six live under the Authz domain `people` and are held by Tenant Owner and St
 Attendance settings, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance and roster-plan writes report `created` metadata so a later step can chain to the new record.
 
 `people.attendance.clock.record` records one event through a reviewed Agent API plan. Its input schema requires `company_id`, a current working `employee_id`, a stable `event_key`, `event_type` (`in`, `out`, `break_in` or `break_out`), `source` and offset-bearing `occurred_at`; `latitude` and `longitude` are optional but must be supplied together. Keys and source identifiers are 1–160 and 1–32 bytes respectively. Coordinates are checked against the company's current location rule. Preview validates the current employee, company rules and location; commit repeats those checks after taking the company writable lock. The operation requires `people.attendance.clock.record` on the selected company. Its guide is registered under `people.attendance`.
+
+Terminals and integrations use their own source name. Attendance assigns the `web` and `adjustment` sources to its self-clock and approval workflows, so the device operation refuses them.
+
+Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time.
 
 ## Self-service seam
 

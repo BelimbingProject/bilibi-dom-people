@@ -177,6 +177,21 @@ struct ClockBody {
     #[serde(default)]
     longitude: Option<String>,
 }
+impl ClockBody {
+    fn coordinates(&self) -> bilibi_agent_api::Result<(Option<Decimal>, Option<Decimal>)> {
+        let latitude = self
+            .latitude
+            .as_deref()
+            .map(|v| decimal("latitude", v))
+            .transpose()?;
+        let longitude = self
+            .longitude
+            .as_deref()
+            .map(|v| decimal("longitude", v))
+            .transpose()?;
+        Ok((latitude, longitude))
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitBody {
@@ -290,11 +305,37 @@ impl WriteHandler for WorkflowWrite {
                 "clock" => {
                     let input: ClockBody = parse(value)?;
                     let event_type = punch(&input.event_type)?;
+                    let (latitude, longitude) = input.coordinates()?;
+                    if scope.impersonator().is_some() || scope.channel() == Channel::Job {
+                        return Err(refusal(AttendanceError::SelfClockUnavailable));
+                    }
+                    let connection = client.sql_client().await?;
+                    let facade = attendance()?;
+                    let employee = facade
+                        .workforce
+                        .self_employee(connection, scope, company_id)
+                        .await
+                        .map_err(AttendanceError::from)
+                        .map_err(refusal)?;
+                    let (_, location, _) = facade
+                        .prepare_self_clock(
+                            connection,
+                            scope,
+                            company_id,
+                            event_type,
+                            &input.event_key,
+                            latitude,
+                            longitude,
+                        )
+                        .await
+                        .map_err(refusal)?;
                     json!({
+                        "employee_id": employee.employee_id,
                         "event_type": event_type.as_str(),
                         "event_key": input.event_key,
-                        "latitude": input.latitude.as_deref().map(|v| decimal("latitude", v).map(|d| d.to_string())).transpose()?,
-                        "longitude": input.longitude.as_deref().map(|v| decimal("longitude", v).map(|d| d.to_string())).transpose()?,
+                        "latitude": latitude.map(|value| value.to_string()),
+                        "longitude": longitude.map(|value| value.to_string()),
+                        "clocking_location_id": location,
                     })
                 }
                 "submit" => {
@@ -388,6 +429,7 @@ impl WriteHandler for WorkflowWrite {
                 }
                 "clock" => {
                     let input: ClockBody = parse(value)?;
+                    let (latitude, longitude) = input.coordinates()?;
                     let recorded = facade
                         .self_clock_in(
                             tx,
@@ -395,16 +437,8 @@ impl WriteHandler for WorkflowWrite {
                             input.company_id,
                             punch(&input.event_type)?,
                             &input.event_key,
-                            input
-                                .latitude
-                                .as_deref()
-                                .map(|value| decimal("latitude", value))
-                                .transpose()?,
-                            input
-                                .longitude
-                                .as_deref()
-                                .map(|value| decimal("longitude", value))
-                                .transpose()?,
+                            latitude,
+                            longitude,
                         )
                         .await
                         .map_err(refusal)?;
@@ -603,6 +637,13 @@ inventory::submit! {
             workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema, Channels::Every),
             workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema, Channels::Every),
         ],
-        guides: &[],
+        guides: &[bilibi_agent_api::Guide {
+            key: "people.attendance.self",
+            title: "Clock in or out",
+            summary: "Clock in or out for yourself.",
+            keywords: &["attendance", "clock", "clock-in", "clock-out"],
+            capability: SELF_VIEW,
+            body: "Use people.attendance.self.clock to clock in or out for yourself. Send the company, punch type and a fresh event key. Reuse that key only when retrying the same punch. If the company requires a clocking location, send your current coordinates as decimal strings. For a missed punch, use people.attendance.adjustment.submit.",
+        }],
     })
 }

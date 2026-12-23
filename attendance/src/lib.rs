@@ -304,7 +304,11 @@ impl Attendance {
         let recorded = self
             .record_clock_locked(&mut tx, scope, company_id, employee_id, input)
             .await?;
-        tx.commit().await?;
+        if recorded.changed {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(recorded.event)
     }
 
@@ -326,6 +330,7 @@ impl Attendance {
             CLOCK_RECORD,
         )
         .await?;
+        clock::require_device_source(&input.source)?;
         self.record_clock_locked(tx, scope, company_id, employee_id, input)
             .await
     }
@@ -379,6 +384,7 @@ impl Attendance {
         access::require_employee(&self.workforce, client, scope, company_id, employee_id).await?;
         let company = access::current_company(&self.workforce, client, scope, company_id).await?;
         let rules = rules::read(client, &self.settings, scope, &company).await?;
+        clock::require_device_source(&input.source)?;
         let event = clock::normalize(input, &rules.timezone)?;
         let location = locations::place(
             client,
