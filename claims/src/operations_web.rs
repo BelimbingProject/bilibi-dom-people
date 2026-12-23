@@ -633,6 +633,9 @@ impl Operations {
                     } else if let Some(finer) = self.finer_than_currency(db, scope).await? {
                         self.message(StatusKind::Error, &finer.to_string());
                     } else {
+                        // An earlier refusal is answered; do not leave it
+                        // beside the confirmation.
+                        self.flash = None;
                         self.pending = Some(Pending {
                             selection,
                             values: self.values.clone(),
