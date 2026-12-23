@@ -425,7 +425,7 @@ pub async fn run(
     refused(
         "allocation below commitments",
         training
-            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("39.9999"))
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("39.99"))
             .await,
         TrainingError::BudgetBelowCommitments,
     )?;
