@@ -586,6 +586,35 @@ impl Workforce {
         ))
     }
 
+    /// The employee a device that knows only the number credits with work on
+    /// `on`, on the caller's connection or transaction: the holder of the
+    /// number who is working now, or who has since left (`inactive` or
+    /// `terminated`) with an end date on or after `on` and no start date
+    /// after it. Without an end date a departed employee is not found.
+    pub async fn employee_id_by_number_on(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_number: &str,
+        on: Date,
+    ) -> Result<ReadResult<Option<i64>>> {
+        let company = live_company(client, scope, company_id).await?;
+        let statuses = self
+            .company_working_statuses(client, scope, &company)
+            .await?;
+        let id = employments::id_by_number(
+            client,
+            scope.tenant(),
+            company.id,
+            employee_number,
+            &statuses,
+            on,
+        )
+        .await?;
+        Ok(ReadResult::current(id))
+    }
+
     /// Matches at most [`LOOKUP_LIMIT`] Core staff Person ids to
     /// employment ids in this company, at any status. Identity references
     /// only: this neither exposes employment facts nor grants authority.

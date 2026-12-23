@@ -1,0 +1,13 @@
+{# Time clocks, a tab of the Attendance settings pages. #}
+{% import "components.html" as ui %}
+{% import "feedback.html" as feedback %}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="attendance-clocks-page", variant=bilibi_ui::PageVariant::Form) %}
+{% call ui::header(actions=create) %}Attendance rules{% endcall %}
+{{ tabs }}
+{% if has_company %}<div class="mt-5">{{ company_form }}</div>{% endif %}
+<div class="mt-5 space-y-4">{{ body }}</div>
+{{ dialog }}
+{% endcall %}
+</div>

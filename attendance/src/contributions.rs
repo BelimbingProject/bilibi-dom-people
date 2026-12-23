@@ -1,11 +1,14 @@
 //! What Attendance adds to the shared catalogs (Bilimbi
 //! `Bilimbi.People.Attendance.Contributions`): the module descriptor with its
-//! migration and facade service, the six capabilities under the `people`
-//! Authz domain (and the `approve` and `record` verbs Base does not declare),
+//! migrations and services, the capabilities under the `people` Authz domain
+//! (and the `approve` and `record` verbs Base does not declare), the identity
+//! time clocks record as,
 //! and the five company rule settings, each editable with `people.attendance.rules.manage`.
 //! The menu leaves land with their pages (port plan rows PA3 to PA5).
 use crate::{Attendance, MODULE, SERVICE};
-use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
+use bilibi_authz::{
+    CapabilityDefinition as C, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,
+};
 use bilibi_database::MutationBoundary;
 use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
@@ -22,16 +25,19 @@ pub const ROSTER_MANAGE: &str = "people.attendance.roster.manage";
 pub const ADJUSTMENTS_APPROVE: &str = "people.attendance.adjustments.approve";
 /// Edits a company's allowance rules.
 pub const ALLOWANCES_MANAGE: &str = "people.attendance.allowances.manage";
-/// Records a clock event from a device or integration through a reviewed agent operation.
+/// Adds and edits a company's time clocks and makes their secrets.
+pub const CLOCKS_MANAGE: &str = "people.attendance.clocks.manage";
+/// Records the punch of a time clock. Only the `people-time-clock` identity
+/// uses it (`time_clocks.rs`); no role holds it.
 pub const CLOCK_RECORD: &str = "people.attendance.clock.record";
-/// Every Attendance capability.
+/// Every Attendance capability a person uses.
 pub const CAPABILITIES: [&str; 6] = [
     SELF_VIEW,
     RULES_MANAGE,
     ROSTER_MANAGE,
     ADJUSTMENTS_APPROVE,
     ALLOWANCES_MANAGE,
-    CLOCK_RECORD,
+    CLOCKS_MANAGE,
 ];
 
 /// The company's attendance time zone (IANA), default `Etc/UTC`.
@@ -70,14 +76,14 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/module_registry",
-            "base/menu", "base/party_ids", "base/settings", "base/system", "base/tenancy", "base/ui",
+            "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/integration", "base/module_registry",
+            "base/menu", "base/party_ids", "base/public", "base/settings", "base/system", "base/tenancy", "base/ui",
             "core/company", "core/currency", "people/settings", "people/workforce",
         ],
         migrations: &[(
             "people-attendance-001-core",
             include_str!("../migrations/001-core.sql"),
-        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql"))],
+        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql")), ("people-attendance-005-time-clocks", include_str!("../migrations/005-time-clocks.sql"))],
         services: &[Service {
             id: SERVICE,
             factory: |services| {
@@ -85,6 +91,7 @@ inventory::submit! {
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
+                    site: services.get(bilibi_public::SERVICE)?,
                 });
                 crate::agent_operations::bind(attendance.clone())?;
                 Ok(attendance)
@@ -98,6 +105,15 @@ inventory::submit! {
         }, Service {
             id: crate::settings_web::PAGES,
             factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::settings_web::Pages::new(
+                services.get(SERVICE)?,
+                services.get(bilibi_agent_api::page::SERVICE)?,
+            ))))),
+        }, Service {
+            id: crate::clock_door::SERVICE,
+            factory: |services| Ok(crate::clock_door::service(services.get(SERVICE)?)),
+        }, Service {
+            id: crate::time_clocks_web::PAGES,
+            factory: |services| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::time_clocks_web::Pages::new(
                 services.get(SERVICE)?,
                 services.get(bilibi_agent_api::page::SERVICE)?,
             ))))),
@@ -120,10 +136,11 @@ inventory::submit! {
         verbs: &["approve", "record"],
         capabilities: &[
             C::tenant(SELF_VIEW), C::tenant(RULES_MANAGE), C::tenant(ROSTER_MANAGE),
-            C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCK_RECORD),
+            C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCKS_MANAGE).describe("Set up time clocks"),
+            C::tenant(CLOCK_RECORD).describe("Record punches sent by time clocks"),
         ],
         roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, RULES_MANAGE, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE])],
-        system_principals: &[],
+        system_principals: &[SystemPrincipalDefinition { name: crate::clock_door::IDENTIFIER, capabilities: &[CLOCK_RECORD] }],
     })
 }
 
@@ -154,7 +171,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_SHIFT_KEY, provenance!()
 inventory::submit! { Contribution::new(DEFINITIONS, LOCATION_REQUIRED_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false),
     nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for approved adjustments.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for time clocks and approved adjustments.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, ADJUSTMENT_WINDOW_KEY, provenance!(), &Setting::Definition(Definition {
@@ -273,6 +290,25 @@ settings_route!(
     "allowances",
     ALLOWANCES_MANAGE
 );
+// Time clocks have their own page service; the tab strip joins them.
+inventory::submit! {
+    Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/attendance.clocks", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+        method: bilibi_module_registry::contributions::Method::Get,
+        path: crate::time_clocks_web::PATH, service: crate::time_clocks_web::PAGES, operation: "clocks",
+        access: bilibi_module_registry::contributions::Access::Capability(CLOCKS_MANAGE), framed: true,
+    })
+}
+inventory::submit! {
+    Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::time_clocks_web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
+        service: crate::time_clocks_web::PAGES, contracts: &[
+            ("save_clock", "people.attendance.time_clock.create"),
+            ("save_clock", "people.attendance.time_clock.update"),
+            ("switch", "people.attendance.time_clock.switch"),
+            ("confirm_replace", "people.attendance.time_clock.replace_secret"),
+        ],
+        pending: bilibi_module_registry::contributions::Pending::None,
+    })
+}
 inventory::submit! {
     Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::settings_web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
         service: crate::settings_web::PAGES, contracts: &[

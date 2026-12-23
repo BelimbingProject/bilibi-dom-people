@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-fn refusal(error: AttendanceError) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: AttendanceError) -> bilibi_agent_api::Error {
     match error {
         AttendanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         AttendanceError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -101,6 +101,7 @@ fn field_name(key: &str) -> &'static str {
         "effective_until" => "effective_until",
         "timezone" => "timezone",
         "company_id" => "company_id",
+        "clocking_location_id" => "clocking_location_id",
         _ => "attendance",
     }
 }

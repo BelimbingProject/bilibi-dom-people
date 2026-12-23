@@ -1,0 +1,8 @@
+{# What a person enters in the time clock; the secret only right after it was made. #}
+{% import "components.html" as ui %}
+<div id="time-clock-connection-values" class="space-y-2" data-hook="ClipboardCopy">
+{% if let Some(address) = address %}{% call ui::copy_box(id="time-clock-address", label="Address", text=address, copy_label="Copy address") %}{% endcall %}{% else %}{{ site_off }}{% endif %}
+{% call ui::copy_box(id="time-clock-id", label="Clock ID", text=clock_id, copy_label="Copy clock ID") %}{% endcall %}
+{% if let Some(secret) = secret %}{% call ui::copy_box(id="time-clock-secret", label="Secret", text=secret, copy_label="Copy secret") %}{% endcall %}{% endif %}
+</div>
+<div class="mt-3 flex flex-wrap justify-end gap-2">{{ actions }}</div>

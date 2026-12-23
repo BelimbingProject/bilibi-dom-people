@@ -10,7 +10,7 @@ use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_people_attendance::{
     Attendance, AttendanceError, ClockInput, EventType, NewShiftTemplate, RosterValue, RuleChanges,
-    ADJUSTMENTS_APPROVE, CLOCK_RECORD, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
+    ADJUSTMENTS_APPROVE, CLOCKS_MANAGE, CLOCK_RECORD, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
 };
 use bilibi_people_payroll::{
     NewClassification, NewContribution, NewItem, NewPeriod, Payroll, MANAGE,
@@ -164,8 +164,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_authz::holds(&**client, &staff, SELF_VIEW).await?,
     )?;
     check(
-        "Staff records device clocks only with a separate grant",
-        !bilibi_authz::holds(&**client, &staff, CLOCK_RECORD).await?,
+        "Staff neither sets up time clocks nor records as one",
+        !bilibi_authz::holds(&**client, &staff, CLOCKS_MANAGE).await?
+            && !bilibi_authz::holds(&**client, &staff, CLOCK_RECORD).await?,
     )?;
     for capability in [
         RULES_MANAGE,
@@ -183,6 +184,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         ROSTER_MANAGE,
         RULES_MANAGE,
         SELF_VIEW,
+        CLOCKS_MANAGE,
         CLOCK_RECORD,
         MANAGE,
         bilibi_people_payroll::VIEW,
@@ -655,11 +657,47 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && (clock_before..=jiff::Timestamp::now().as_second())
                 .contains(&clock_time.as_second()),
     )?;
+    let device = plans
+        .commit_with_review(
+            db,
+            &agent_scope,
+            &authority,
+            &[PlannedOperation {
+                key: "people.attendance.clock.record".into(),
+                input: json!({"company_id": COMPANY, "employee_id": emp.id, "event_type": "break_in", "event_key": "dev-89-agent", "source": "terminal", "occurred_at": first.occurred_at.to_string()}),
+            }],
+            CommitReview::Standard,
+        )
+        .await;
+    check(
+        "AI Connect has no operation that records a punch for an employee, even with every grant",
+        matches!(device, Err(bilibi_agent_api::Error::UnknownOperation)),
+    )?;
+    plans
+        .commit_with_review(
+            db,
+            &agent_scope,
+            &authority,
+            &[PlannedOperation {
+                key: "people.attendance.time_clock.create".into(),
+                input: json!({"company_id": COMPANY, "name": "Gate 89"}),
+            }],
+            CommitReview::Standard,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("time clock through AI Connect failed: {e:?}");
+            Error::Internal
+        })?;
+    let clocks = must(
+        "list time clocks",
+        attendance.time_clocks(&**client, &manager, COMPANY).await,
+    )?;
+    check(
+        "an administrator's AI adds a time clock",
+        clocks.iter().any(|clock| clock.name == "Gate 89"),
+    )?;
     for op in [
-        PlannedOperation {
-            key: CLOCK_RECORD.into(),
-            input: json!({"company_id": COMPANY, "employee_id": emp.id, "event_type": "break_in", "event_key": "dev-89-agent", "source": "terminal", "occurred_at": first.occurred_at.to_string()}),
-        },
         PlannedOperation {
             key: "people.payroll.payslip.generate".into(),
             input: json!({"company_id": COMPANY, "run_id": run.id, "employee_id": emp.id}),
