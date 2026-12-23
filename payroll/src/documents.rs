@@ -1,6 +1,7 @@
 //! Bilimbi Payroll.DocumentOwner: re-read approved frozen data before rendering.
 //! Keep the owner ID and this concrete type's name stable: Artifacts persists both.
 use crate::{
+    replay,
     store::{self, Kind},
     Document, Payroll, PayrollError, Result, MANAGE, VIEW,
 };
@@ -86,6 +87,19 @@ impl PdfOwner for DocumentOwner {
                 pdf::Block::Text(format!("Currency: {}", frozen.currency)),
                 pdf::Block::Text(format!("Calculation: {}", frozen.digest)),
             ];
+            // A version 1 result prints as it always has: it was issued that way.
+            let rounded = frozen.result.version > 1;
+            // A rounded amount carries its currency's decimals as its scale.
+            let places = frozen
+                .result
+                .lines
+                .first()
+                .and_then(|line| replay::decimal(&line.amount).ok())
+                .map_or(0, |amount| amount.scale());
+            let shown = |figure: &str| match replay::decimal(figure) {
+                Ok(figure) if rounded => bilibi_locale::money_in_full(figure, places),
+                _ => figure.to_owned(),
+            };
             for line in frozen.result.lines {
                 blocks.push(pdf::Block::Text(format!(
                     "Employee {} / item {} / {}: {} x {} = {}",
@@ -93,14 +107,18 @@ impl PdfOwner for DocumentOwner {
                     line.item_id,
                     line.direction,
                     line.units,
-                    line.rate,
-                    line.amount
+                    shown(&line.rate),
+                    shown(&line.amount)
                 )));
             }
             for total in frozen.result.totals {
                 blocks.push(pdf::Block::Text(format!(
                     "Employee {}: earnings {}, deductions {}, net {}, employer {}",
-                    total.employee_id, total.earning, total.deduction, total.net, total.employer
+                    total.employee_id,
+                    shown(&total.earning),
+                    shown(&total.deduction),
+                    shown(&total.net),
+                    shown(&total.employer)
                 )));
             }
             Ok(pdf::Document {
@@ -148,6 +166,7 @@ struct Total {
 }
 #[derive(Deserialize)]
 struct FrozenResult {
+    version: u32,
     lines: Vec<Line>,
     totals: Vec<Total>,
 }

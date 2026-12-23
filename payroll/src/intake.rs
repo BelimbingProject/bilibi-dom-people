@@ -212,7 +212,7 @@ impl Payroll {
             &date.to_string(),
         )?
         .unwrap_or_else(|| item.amount.clone());
-        replay::multiply(&rate, input.units)?;
+        replay::multiply(replay::decimal(&rate)?, input.units)?;
         // Keys are unique across every run of the company, not only this run.
         let previous:Option<i64>=tx.sql().query_opt("SELECT id FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND source_key=$3",&[&scope.tenant(),&company,&input.source_key]).await?.map(|r|r.get(0));
         if let Some(id) = previous {

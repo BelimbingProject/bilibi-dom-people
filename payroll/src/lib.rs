@@ -50,8 +50,22 @@ pub struct Payroll {
     attendance: Arc<bilibi_people_attendance::Attendance>,
     events: Arc<bilibi_events::Events>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
+    currencies: Arc<bilibi_currency::Currencies>,
 }
 impl Payroll {
+    /// The decimals pay in `code` is rounded to, from Core's currency list.
+    async fn places(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: &str,
+    ) -> Result<bilibi_currency::Places> {
+        self.currencies
+            .get(client, scope, code)
+            .await?
+            .map(|currency| currency.places())
+            .ok_or(PayrollError::UnknownCurrency)
+    }
     /// Presentation only; writes always authorize again in their transaction.
     pub async fn allowed(&self, db: &Db, scope: &Scope, company: i64, capability: &str) -> bool {
         let Ok(c) = db.get().await else {

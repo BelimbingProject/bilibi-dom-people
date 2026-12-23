@@ -76,6 +76,7 @@ inventory::submit! {
                 include_str!("../migrations/003-workflow-history.sql"),
             ),
         ("people-claims-004-rule-revision", include_str!("../migrations/004-rule-revision.sql")),
+        ("people-claims-005-currency-decimals", include_str!("../migrations/005-currency-decimals.sql")),
 ],
         services: &[Service {
             id: SERVICE,
@@ -85,6 +86,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     events: services.get(bilibi_events::SERVICE)?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
+                    currencies: services.get(bilibi_currency::SERVICE)?,
                 });
                 crate::agent::bind(facade.clone())?;
                 Ok(facade)

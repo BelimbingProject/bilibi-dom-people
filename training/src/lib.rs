@@ -180,8 +180,13 @@ pub enum TrainingError {
     InvalidPeriod,
     #[error("A plan can link only an approved team request.")]
     RequestUnapproved,
-    #[error("Check required fields, dates and amounts. Amounts must be nonnegative with up to four decimal places.")]
+    #[error("Check required fields, dates and amounts. Amounts cannot be negative.")]
     InvalidLearningValues,
+    #[error("This currency code is not recognised. Change the learning currencies.")]
+    UnknownCurrency,
+    /// An amount with more decimals than its currency has.
+    #[error(transparent)]
+    TooFine(#[from] bilibi_currency::TooManyDecimals),
 
     /// A denied or unknown capability, or a company outside the actor's reach.
     #[error("{}", bilibi_ui::forbidden("do that for this company"))]
@@ -399,6 +404,7 @@ pub struct Training {
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
+    currencies: Arc<bilibi_currency::Currencies>,
 }
 
 impl Training {

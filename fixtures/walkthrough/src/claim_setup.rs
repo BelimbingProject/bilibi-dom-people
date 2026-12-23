@@ -217,7 +217,7 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             .await,
     )?;
     let currencies = saved(claims.currencies(db, &manager, company).await)?;
-    let currency = currencies.first().cloned().unwrap_or_else(|| "ABC".into());
+    let currency = currencies.first().cloned().unwrap_or_else(|| "MYR".into());
     if currencies.is_empty() {
         saved(
             claims

@@ -9,6 +9,7 @@ use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_people_workforce::Employee;
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
 use jiff::ToSpan;
+// money-rounding: imported for a score mean, not money
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -953,11 +954,13 @@ fn aggregate(rows: &[&EvaluationTask], minimum: usize) -> Vec<EffectivenessGroup
                             let mean =
                                 (Decimal::from(known.iter().map(|(_, score)| score).sum::<i64>())
                                     / Decimal::from(known.len() as u64))
+                                // money-rounding: a mean survey score, not money
                                 .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
                             EffectivenessCriterion {
                                 label: criterion.label.clone(),
                                 status: "current".into(),
                                 answered: Some(known.len()),
+                                // money-rounding: a mean survey score, not money
                                 mean: Some(format!("{mean:.2}")),
                             }
                         } else {

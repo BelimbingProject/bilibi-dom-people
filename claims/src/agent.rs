@@ -86,7 +86,7 @@ impl Input {
             receipt_number: self.receipt_number.clone(),
             confirm_duplicate: self.confirm_duplicate,
         };
-        crate::requests::validate(&input).map_err(refusal)
+        crate::requests::validate(&input, None).map_err(refusal)
     }
     fn id(&self) -> bilibi_agent_api::Result<i64> {
         self.request_id
@@ -168,7 +168,10 @@ impl WriteHandler for Write {
             .map_err(refusal)?;
             let facts = match self.0 {
                 Action::Submit => {
-                    let request = input.request()?;
+                    let request = claims
+                        .checked_request(connection, scope, &input.request()?)
+                        .await
+                        .map_err(refusal)?;
                     let me = claims
                         .self_service_employee_on(connection, scope, input.company_id)
                         .await
@@ -231,7 +234,13 @@ impl WriteHandler for Write {
                     }
                     match self.0 {
                         Action::Approve => {
-                            input.approval()?;
+                            let places = claims
+                                .places(connection, scope, &row.request.currency)
+                                .await
+                                .map_err(refusal)?;
+                            crate::workflow::Decision::Approve(&input.approval()?)
+                                .apply(&row.request, scope.user(), places)
+                                .map_err(refusal)?;
                         }
                         Action::Reject
                             if input

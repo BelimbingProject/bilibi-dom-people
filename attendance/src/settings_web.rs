@@ -505,6 +505,12 @@ impl State {
                     } else {
                         "The break window must fit inside the shift.".into()
                     }
+                } else if self.area == Area::Allowances
+                    && fields
+                        .iter()
+                        .any(|f| f.message == crate::allowances::TOO_FINE)
+                {
+                    "Value takes at most 4 decimal places.".into()
                 } else {
                     self.invalid().into()
                 }

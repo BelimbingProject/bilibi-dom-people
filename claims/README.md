@@ -38,7 +38,7 @@ Every write runs through `MutationBoundary` and holds the company's writable loc
 are `ClaimsError` variants or `FieldError`s with Bilimbi's changeset words
 (`can't be blank`, `has already been taken`, `must not be before the start
 date`, `is not an allowed claim currency for this company`, `must have at
-most two decimal places`, `is too large`, …).
+most 2 decimal places`, `must be a whole number`, `is too large`, …).
 
 ## Currencies and policies
 
@@ -46,13 +46,20 @@ Claim currencies are the company setting `people.claims.currencies`, edited
 through `Claims::put_currencies` or Base Settings (editor capability
 `people.claims.manage`). The default is empty: a company accepts no policy
 or claim until an operator chooses up to twenty codes of three uppercase
-letters. The module ships no currency list.
+letters. The module ships no currency list: a code's decimals come from
+Core's (ADR 48), so a policy or claim in a code Core does not know is
+refused.
+
+Each claim, approved amount and policy limit takes at most its currency's
+decimals — a finer one is refused, never rounded — and is stored with exactly
+those (`100` yen, `12.345` dinar). Amounts recorded before keep their digits,
+and approving one in full takes it as claimed.
 
 A claim type belongs to one category and declares a receipt rule (`always`,
 `above_threshold`, `never`) and who may claim it (`all_employees`,
 `assigned_only`). A policy gives one claim type a period, a currency from the
 company's list and optional per-claim, calendar-month and calendar-year
-limits, each a two-decimal amount in a `numeric(14, 2)` column. A threshold
+limits, each an amount in its currency below twelve integer digits. A threshold
 receipt rule needs the policy's receipt threshold; any other rule drops it.
 `create_policy` locks the claim type's row and refuses a period that overlaps
 another policy of the type (`OverlappingPolicy`); `end_policy` closes an
@@ -105,7 +112,7 @@ Call `submit_request(scope, company_id, &NewRequest)` for the signed-in employee
 
 The write holds Company → Employment locks and re-proves the account link under the employment lock. It checks that the claim type and category are active, any assignment covers the expense date, and the date is not in the future in the company's time zone. The policy must cover that expense date. Its currency must match the request and remain in the company's allowed currencies.
 
-Amounts are positive, have at most two decimal places and fit `numeric(14,2)`. Receipt rules are `always`, `never`, or strictly `above_threshold`. Receipt references collapse whitespace and uppercase before comparison. A reference already used by this employee's live claim refuses with `DuplicateReceipt`. A claim of the same type, date, amount and currency refuses with `PossibleDuplicate` until `confirm_duplicate` is true; only a real match records `duplicate_confirmed = true`.
+Amounts are positive, take at most the currency's decimals and have at most twelve integer digits. Receipt rules are `always`, `never`, or strictly `above_threshold`. Receipt references collapse whitespace and uppercase before comparison. A reference already used by this employee's live claim refuses with `DuplicateReceipt`. A claim of the same type, date, amount and currency refuses with `PossibleDuplicate` until `confirm_duplicate` is true; only a real match records `duplicate_confirmed = true`.
 
 Calendar-month and calendar-year limits count every live claim of that type and currency, across policy versions. An approved amount replaces its claimed amount in the sum. Rejected and withdrawn claims release both receipt references and limit usage. The company and employment locks prevent concurrent requests from passing the same remaining limit.
 
@@ -125,7 +132,7 @@ The unified `requests` read accepts an empty status (all) or any request status,
 
 ## Hand-off and CSV download
 
-`handoff_waiting` groups approved, unbatched claims by currency. `create_handoff_batch` requires `people.claims.reimburse` and claims every waiting approved request in the chosen currency under the company lock. The stored batch records its creator, time, count and exact approved total. It refuses empty queues with `NothingToHandOff`. A total that cannot fit the batch's `numeric(14,2)` column is a `total_amount` field error.
+`handoff_waiting` groups approved, unbatched claims by currency. `create_handoff_batch` requires `people.claims.reimburse` and claims every waiting approved request in the chosen currency under the company lock. The stored batch records its creator, time, count and exact approved total. It refuses empty queues with `NothingToHandOff`. A total of more than twelve integer digits is a `total_amount` field error.
 
 `handoff_batches` needs `people.claims.approve` and returns the newest 500 batches. `reimburse_batch` needs `people.claims.reimburse`; it pays every still-approved claim in one transaction. One own claim refuses the entire batch before any payment is recorded. A fully paid batch returns `NothingToReimburse`. Already reimbursed claims are skipped when the remaining claims are paid.
 

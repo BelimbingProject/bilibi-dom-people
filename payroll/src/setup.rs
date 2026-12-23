@@ -218,7 +218,7 @@ impl Payroll {
         if !currencies.contains(&new.currency)
             || new.amount < rust_decimal::Decimal::ZERO
             || new.amount >= rust_decimal::Decimal::from(100_000_000_000_000i64)
-            || new.amount.round_dp(6) != new.amount
+            || new.amount.normalize().scale() > 6
             || !input::covers(
                 &parent.effective_from,
                 parent.effective_to.as_deref(),
@@ -228,6 +228,7 @@ impl Payroll {
         {
             return Err(PayrollError::InvalidItem);
         }
+        self.places(tx.sql(), scope, &new.currency).await?;
         let existing: Vec<Item> = store::list(tx.sql(), scope, company, Kind::Item).await?;
         if existing.iter().any(|v| {
             v.code == code
@@ -554,7 +555,7 @@ impl Payroll {
         let to = new.effective_to.map(|d| d.to_string());
         if new.rate < rust_decimal::Decimal::ZERO
             || new.rate >= rust_decimal::Decimal::from(100_000_000_000_000i64)
-            || new.rate.round_dp(6) != new.rate
+            || new.rate.normalize().scale() > 6
             || new.effective_to.is_some_and(|d| d < new.effective_from)
         {
             return Err(PayrollError::Invalid(vec![FieldError::new(

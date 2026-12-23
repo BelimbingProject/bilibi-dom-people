@@ -314,7 +314,7 @@ pub struct NewClaimType {
 
 /// What creates a policy: the claim type, the period (open-ended without
 /// `effective_to`), a currency from the company's list and optional limits
-/// and receipt threshold, each a two-decimal amount.
+/// and receipt threshold, each an amount in its currency.
 #[derive(Clone, Debug)]
 pub struct NewPolicy {
     pub claim_type_id: i64,
@@ -343,9 +343,44 @@ pub struct Claims {
     settings: Arc<Settings>,
     events: Arc<bilibi_events::Events>,
     workforce: Arc<Workforce>,
+    currencies: Arc<bilibi_currency::Currencies>,
 }
 
 impl Claims {
+    /// The decimals a code's amounts take, from Core's currency list (ADR 48);
+    /// `None` for a code ISO never had.
+    pub(crate) async fn places(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        code: &str,
+    ) -> Result<Option<bilibi_currency::Places>> {
+        Ok(self
+            .currencies
+            .get(client, scope, code)
+            .await?
+            .map(|currency| currency.places()))
+    }
+
+    /// A new claim checked against its currency: the amount comes back with
+    /// that currency's decimals.
+    pub(crate) async fn checked_request(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        input: &NewRequest,
+    ) -> Result<NewRequest> {
+        let places = self.places(client, scope, &input.currency).await?;
+        let checked = requests::validate(input, places)?;
+        if places.is_none() {
+            return Err(ClaimsError::Invalid(vec![FieldError::new(
+                "currency",
+                "is not a currency code",
+            )]));
+        }
+        Ok(checked)
+    }
+
     // Currencies
 
     /// The company's allowed claim currencies, in operator order
@@ -535,8 +570,8 @@ impl Claims {
     ///
     /// The currency must be one of the company's claim currencies; the end,
     /// when given, not before the start; each limit positive and the
-    /// threshold not negative, with at most two decimals and below the
-    /// column's ceiling (`Invalid` field errors). A threshold is required
+    /// threshold not negative, with at most its currency's decimals and
+    /// below the column's ceiling (`Invalid` field errors). A threshold is required
     /// when the claim type asks for receipts above a threshold and dropped
     /// otherwise. Under the claim type's row lock the period must not
     /// overlap another policy of the type (`OverlappingPolicy`).

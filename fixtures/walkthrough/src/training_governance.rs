@@ -55,12 +55,12 @@ fn request(cost: &str) -> NewLearningRequest {
         expected_result: "Demonstrate the skill at work".into(),
         proposed_on: "2026-11-10".into(),
         estimated_cost: cost.into(),
-        currency: "ABC".into(),
+        currency: "MYR".into(),
     }
 }
 fn budget(amount: &str) -> NewBudgetPolicy {
     NewBudgetPolicy {
-        currency: "ABC".into(),
+        currency: "MYR".into(),
         effective_from: "2026-11-01".into(),
         effective_to: "2026-11-30".into(),
         amount: amount.into(),
@@ -206,10 +206,10 @@ pub async fn run(
     let currencies = saved(
         "currencies deduplicate",
         training
-            .put_learning_currencies(db, admin, COMPANY, &["ABC".into(), "ABC".into()])
+            .put_learning_currencies(db, admin, COMPANY, &["MYR".into(), "MYR".into()])
             .await,
     )?;
-    proof("one enabled currency", currencies == ["ABC"])?;
+    proof("one enabled currency", currencies == ["MYR"])?;
     let allocation = saved(
         "initial allocation",
         training
@@ -224,11 +224,11 @@ pub async fn run(
         TrainingError::OverlappingPolicy,
     )?;
     refused(
-        "more than four decimal places",
+        "finer than the currency",
         training
             .create_learning_request(db, &staff, COMPANY, &request("0.00001"))
             .await,
-        TrainingError::InvalidLearningValues,
+        TrainingError::TooFine(bilibi_currency::TooManyDecimals { places: 2 }),
     )?;
     refused(
         "money upper bound",
@@ -425,7 +425,7 @@ pub async fn run(
     refused(
         "allocation below commitments",
         training
-            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("39.9999"))
+            .supersede_budget_policy(db, admin, COMPANY, allocation.id, &budget("39.99"))
             .await,
         TrainingError::BudgetBelowCommitments,
     )?;

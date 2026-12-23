@@ -47,6 +47,7 @@ impl Payroll {
         if country.trim().is_empty() || !currencies.iter().any(|v| v == currency) {
             return Err(PayrollError::RunUnavailable);
         }
+        self.places(tx.sql(), scope, currency).await?;
         let period: Period = store::get(tx.sql(), scope, company, Kind::Period, period_id)
             .await?
             .ok_or(PayrollError::RunUnavailable)?;

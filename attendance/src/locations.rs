@@ -108,7 +108,9 @@ pub(crate) fn validate(new: &NewClockingLocation) -> std::result::Result<Valid, 
     Ok(Valid {
         code,
         name,
+        // money-rounding: a map coordinate, not money
         latitude: new.latitude.round_dp(6),
+        // money-rounding: a map coordinate, not money
         longitude: new.longitude.round_dp(6),
         radius_meters: new.radius_meters,
     })

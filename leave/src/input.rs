@@ -9,10 +9,12 @@ const MAX_QUANTITY: Decimal = Decimal::from_parts(999_999, 0, 0, false, 2);
 /// either direction and with at most two decimals, normalized to two:
 /// finer values are refused rather than rounded.
 pub(crate) fn bounded_quantity(value: Decimal) -> Option<Decimal> {
+    // money-rounding: a leave quantity, not money; only compared
     let mut rounded = value.round_dp(2);
     if rounded != value || value.abs() > MAX_QUANTITY {
         return None;
     }
+    // money-rounding: a leave quantity, not money; already exact
     rounded.rescale(2);
     Some(rounded)
 }

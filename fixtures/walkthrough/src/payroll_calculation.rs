@@ -496,18 +496,18 @@ pub async fn run(url: &str) -> Result<()> {
         .find(|l| l["source_key"] == "py2-earning")
         .ok_or(Error::Internal)?;
     check(
-        "six by six places remain exact",
-        earning["amount"] == "15.241566651426",
+        "six by six places round once to the currency",
+        earning["amount"] == "15.24",
     )?;
     check(
         "allowance uses frozen pay rate",
         lines
             .iter()
-            .any(|l| l["source_key"] == "py2-allowance" && l["amount"] == "12.345678000000"),
+            .any(|l| l["source_key"] == "py2-allowance" && l["amount"] == "12.35"),
     )?;
     check(
         "net excludes employer",
-        calculation.snapshot["result"]["totals"][0]["net"] == "27.587232305748",
+        calculation.snapshot["result"]["totals"][0]["net"] == "27.59",
     )?;
     let digest: String = c
         .query_one(
@@ -582,11 +582,11 @@ pub async fn run(url: &str) -> Result<()> {
         "event has exact sorted components and frozen currency",
         payload["run_id"] == run.id
             && payload["company_id"] == COMPANY
-            && payload["currency"] == "XAA"
+            && payload["currency"] == "MYR"
             && payload["components"]
                 .as_array()
                 .is_some_and(|a| a.len() == 3)
-            && payload["components"][1]["amount"] == "27.587244651426",
+            && payload["components"][1]["amount"] == "27.590000000000",
     )?;
     println!("APPROVAL_EVENT={payload}");
     // A second run separates the locker role, and proves rejection emits nothing.
@@ -687,7 +687,7 @@ async fn bounds_and_pages(
     let from = jiff::civil::date(previous_start.year() + 2, 1, 1);
     must(
         payroll
-            .put_settings(db, manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
+            .put_settings(db, manager, COMPANY, "proof-jurisdiction", &["MYR".into()])
             .await,
     )?;
     let class = must(
@@ -715,7 +715,7 @@ async fn bounds_and_pages(
                     code: "py2-high-rate".into(),
                     name: "Decimal boundary proof".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: Decimal::from_str_exact("99999999999999.999999")
                         .map_err(|_| Error::Invalid)?,
                     effective_from: from,
@@ -734,7 +734,7 @@ async fn bounds_and_pages(
                     code: "py2-small-rate".into(),
                     name: "Membership proof".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: Decimal::from_str_exact("0.000001").map_err(|_| Error::Invalid)?,
                     effective_from: from,
                     effective_to: None,
@@ -753,7 +753,7 @@ async fn bounds_and_pages(
                     code: "py2-later-version".into(),
                     name: "Effective date proof".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: Decimal::ONE,
                     effective_from: later,
                     effective_to: None,
@@ -778,7 +778,7 @@ async fn bounds_and_pages(
     )?;
     let run = must(
         payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
             .await,
     )?;
     let input = NewContribution {
@@ -969,7 +969,7 @@ async fn bounds_and_pages(
                         code: format!("py2-component-{i:03}"),
                         name: format!("Event component proof {i}"),
                         classification_id: class.id,
-                        currency: "XAA".into(),
+                        currency: "MYR".into(),
                         amount: Decimal::ONE,
                         effective_from: from,
                         effective_to: None,
@@ -995,7 +995,7 @@ async fn bounds_and_pages(
     )?;
     let run = must(
         payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
             .await,
     )?;
     for (i, item) in items.into_iter().enumerate() {

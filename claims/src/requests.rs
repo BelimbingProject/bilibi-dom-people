@@ -155,7 +155,12 @@ pub(crate) fn optional_text(
     }
     value
 }
-pub(crate) fn validate(input: &NewRequest) -> Result<NewRequest> {
+/// Without `places` only the shape is checked; [`Claims::checked_request`](crate::Claims)
+/// is the full check.
+pub(crate) fn validate(
+    input: &NewRequest,
+    places: Option<bilibi_currency::Places>,
+) -> Result<NewRequest> {
     let mut input = input.clone();
     let mut errors = Vec::new();
     if input.claim_type_id <= 0 {
@@ -179,12 +184,20 @@ pub(crate) fn validate(input: &NewRequest) -> Result<NewRequest> {
             .to_uppercase()
     });
     input.receipt_number = optional_text(&mut errors, "receipt_number", receipt.as_deref(), 100);
-    money::validate_amount(
-        &mut errors,
-        "amount",
-        Some(input.amount),
-        money::Min::Positive,
-    );
+    match places {
+        Some(places) => {
+            if let Some(amount) = money::validate_amount(
+                &mut errors,
+                "amount",
+                Some(input.amount),
+                money::Min::Positive,
+                places,
+            ) {
+                input.amount = amount;
+            }
+        }
+        None => money::validate_bounds(&mut errors, "amount", input.amount, money::Min::Positive),
+    }
     if errors.is_empty() {
         Ok(input)
     } else {

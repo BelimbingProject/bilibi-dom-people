@@ -72,7 +72,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/module_registry",
             "base/menu", "base/party_ids", "base/settings", "base/system", "base/tenancy", "base/ui",
-            "core/company", "people/settings", "people/workforce",
+            "core/company", "core/currency", "people/settings", "people/workforce",
         ],
         migrations: &[(
             "people-attendance-001-core",

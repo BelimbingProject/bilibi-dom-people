@@ -275,6 +275,7 @@ pub(crate) fn item(input: &ItemInput) -> Result<ItemInput> {
         errors.push("weight_percent", "must be greater than or equal to 0");
     } else if input.weight_percent > Decimal::ONE_HUNDRED {
         errors.push("weight_percent", "must be less than or equal to 100");
+    // money-rounding: a weight percentage, not money; only compared
     } else if input.weight_percent.round_dp(2) != input.weight_percent {
         errors.push("weight_percent", "has at most two decimals");
     }

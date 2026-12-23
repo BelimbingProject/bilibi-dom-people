@@ -72,7 +72,7 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/module_registry",
+            "base/agent_api", "base/artifacts", "base/authz", "base/database", "base/datetime", "base/locale", "base/module_registry",
             "base/party_ids", "base/settings", "base/tenancy", "base/menu", "base/system", "base/ui",
             "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
@@ -91,6 +91,7 @@ inventory::submit! {
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                     artifacts: services.get("base/artifacts.store")?,
+                    currencies: services.get(bilibi_currency::SERVICE)?,
                 });
                 crate::learning_agent::bind(facade.clone())?;
                 Ok(facade)

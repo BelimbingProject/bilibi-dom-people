@@ -85,6 +85,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
+    crate::currencies::seed(db, &services).await?;
     let admin = sign_in(db, &services, "admin@example.test").await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
@@ -224,7 +225,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"save_settings","country":"proof","currencies[]":["","XAA"]}),
+        json!({"type":"save_settings","country":"proof","currencies[]":["","MYR"]}),
     )
     .await?;
     prove("settings save", html.contains("Payroll setup saved."))?;
@@ -236,7 +237,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?
         .classifications[0]
         .id;
-    let html=send(db, &mut *page, &manager, json!({"type":"create_item","record[code]":"page_item","record[name]":"Page item","record[classification_id]":class.to_string(),"record[currency]":"XAA","record[amount]":"12.345678","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
+    let html=send(db, &mut *page, &manager, json!({"type":"create_item","record[code]":"page_item","record[name]":"Page item","record[classification_id]":class.to_string(),"record[currency]":"MYR","record[amount]":"12.345678","record[effective_from]":"2035-01-01","record[effective_to]":"2035-12-31"})).await?;
     prove("pay item exact amount", html.contains("12.345678"))?;
     let item = payroll
         .setup(db, &manager, 1)
@@ -310,7 +311,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 name: "Page allowance".into(),
                 unit: "day".into(),
                 value: "1.50".parse().map_err(|_| Error::Invalid)?,
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 effective_from: date(2035, 1, 1),
                 effective_until: Some(date(2035, 12, 31)),
             },
@@ -356,7 +357,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"create_run","period_id":period.to_string(),"currency":"XAA"}),
+        json!({"type":"create_run","period_id":period.to_string(),"currency":"MYR"}),
     )
     .await?;
     prove(
@@ -374,7 +375,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"confirm_freeze","period_id":period.to_string(),"currency":"XAA"}),
+        json!({"type":"confirm_freeze","period_id":period.to_string(),"currency":"MYR"}),
     )
     .await?;
     prove(
@@ -390,7 +391,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         db,
         &mut *page,
         &manager,
-        json!({"type":"create_run","period_id":period.to_string(),"currency":"XAA"}),
+        json!({"type":"create_run","period_id":period.to_string(),"currency":"MYR"}),
     )
     .await?;
     send(
@@ -406,7 +407,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     prove(
         "freeze uses server-held selection",
-        data.runs.len() == 1 && data.runs[0].period_id == period && data.runs[0].currency == "XAA",
+        data.runs.len() == 1 && data.runs[0].period_id == period && data.runs[0].currency == "MYR",
     )?;
     let run = data.runs[0].id;
     send(
@@ -569,7 +570,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 name: "Browser allowance".into(),
                 unit: "day".into(),
                 value: "2.50".parse().map_err(|_| Error::Invalid)?,
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 effective_from: date(2026, 1, 1),
                 effective_until: Some(date(2026, 12, 31)),
             },

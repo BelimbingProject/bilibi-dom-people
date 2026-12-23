@@ -138,6 +138,20 @@ impl Claims {
         ))
     }
 
+    /// The field checks of a policy before its plan runs. An earlier step may
+    /// set the company's currency list, so only the write checks the list.
+    pub(crate) async fn preview_policy(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        new: &NewPolicy,
+    ) -> crate::Result<()> {
+        let places = self.places(client, scope, &new.currency).await?;
+        let own = [new.currency.trim().to_ascii_uppercase()];
+        policies::validate(new, &own, places).map_err(ClaimsError::Invalid)?;
+        Ok(())
+    }
+
     pub(crate) async fn create_policy_in(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -147,7 +161,9 @@ impl Claims {
     ) -> crate::Result<Policy> {
         self.lock_setup(tx, scope, company_id).await?;
         let currencies = self.company_currencies(tx.sql(), scope, company_id).await?;
-        let mut valid = policies::validate(new, &currencies).map_err(ClaimsError::Invalid)?;
+        let places = self.places(tx.sql(), scope, &new.currency).await?;
+        let mut valid =
+            policies::validate(new, &currencies, places).map_err(ClaimsError::Invalid)?;
         let claim_type =
             catalog::lock_claim_type(tx.sql(), scope.tenant(), company_id, new.claim_type_id)
                 .await?
