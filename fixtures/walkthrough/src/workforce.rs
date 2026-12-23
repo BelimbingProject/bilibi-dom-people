@@ -35,6 +35,8 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // them Tenant Owner with the two Workforce employment capabilities.
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
+    crate::currencies::seed(db, &services).await?;
+    crate::currencies::seed(db, &services).await?;
     let authentication = services.get::<Authentication>("base/tenancy.authentication")?;
     let workforce = services.get::<Workforce>(SERVICE)?;
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;

@@ -25,6 +25,8 @@ pub enum PayrollError {
     NotCurrent(Freshness),
     #[error("Choose a configured country, currency and unused period.")]
     RunUnavailable,
+    #[error("This currency code is not recognised. Change the payroll currencies.")]
+    UnknownCurrency,
     #[error("Check required fields, date ranges and unique codes.")]
     Invalid(Vec<FieldError>),
     #[error("Payroll action refused: :intake_unavailable")]

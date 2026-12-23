@@ -202,7 +202,7 @@ Plans start as drafts. An owner with a current team may submit or cancel a draft
 
 ### Budget commitments
 
-`NewBudgetPolicy`, `NewLearningRequest`, `NewLearningPlan` and `NewLearningPlanItem` are the input records. Dates use `YYYY-MM-DD`. Amounts use exact decimal strings: nonnegative, less than `100000000000000`, with at most four decimal places. Output amounts are strings too, preserving the database's four decimal places. Required text is trimmed and bounded to 4,000 characters. The service derives employee, manager, author and impersonator identities itself.
+`NewBudgetPolicy`, `NewLearningRequest`, `NewLearningPlan` and `NewLearningPlanItem` are the input records. Dates use `YYYY-MM-DD`. Amounts use exact decimal strings: nonnegative, less than `100000000000000`, with at most the decimals their currency has in Core's currency list (ADR 48); a finer one is refused, never rounded, and a code Core does not know is refused. Output amounts are strings too, preserving the database's four decimal places; the pages show them with at least the currency's decimals. Required text is trimmed and bounded to 4,000 characters. The service derives employee, manager, author and impersonator identities itself.
 
 An approval needs an enabled currency and an active policy covering the proposed date. It snapshots that policy's ID and the request's estimated cost; approval above the remaining allocation is refused. Committed totals sum approved costs in the policy's currency and inclusive period. Remaining is allocation minus commitments, calculated together in one SQL snapshot.
 

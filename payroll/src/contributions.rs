@@ -33,7 +33,7 @@ macro_rules! provenance {
 }
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/locale", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
     migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
@@ -46,6 +46,7 @@ inventory::submit! { Module {
             attendance: s.get(bilibi_people_attendance::SERVICE)?,
             events: s.get(bilibi_events::SERVICE)?,
             artifacts: s.get("base/artifacts.store")?,
+            currencies: s.get(bilibi_currency::SERVICE)?,
         });
         crate::agent::bind(facade.clone())?;
         Ok(facade)

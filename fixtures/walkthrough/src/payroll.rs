@@ -149,7 +149,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "impersonated write refused",
         payroll
-            .put_settings(db, &impersonated, COMPANY, "proof", &["XAA".into()])
+            .put_settings(db, &impersonated, COMPANY, "proof", &["MYR".into()])
             .await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
@@ -168,7 +168,7 @@ pub async fn run(url: &str) -> Result<()> {
                 &manager,
                 COMPANY,
                 "proof-jurisdiction",
-                &["XAA".into(), "XBB".into(), "XAA".into()],
+                &["MYR".into(), "SGD".into(), "MYR".into()],
             )
             .await,
     )?;
@@ -217,7 +217,7 @@ pub async fn run(url: &str) -> Result<()> {
         code: "py1-item".into(),
         name: "Payroll proof item".into(),
         classification_id: classification.id,
-        currency: "XAA".into(),
+        currency: "MYR".into(),
         amount: "12.345678".parse().map_err(|_| Error::Invalid)?,
         effective_from: start,
         effective_to: Some(future_end),
@@ -275,7 +275,7 @@ pub async fn run(url: &str) -> Result<()> {
                 COMPANY,
                 &NewItem {
                     code: "py1-currency".into(),
-                    currency: "XCC".into(),
+                    currency: "USD".into(),
                     ..new_item.clone()
                 },
             )
@@ -291,7 +291,7 @@ pub async fn run(url: &str) -> Result<()> {
                 COMPANY,
                 &NewItem {
                     code: "py1-other-item".into(),
-                    currency: "XBB".into(),
+                    currency: "SGD".into(),
                     amount: Decimal::ZERO,
                     ..new_item.clone()
                 },
@@ -425,7 +425,7 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     claims
-        .put_currencies(db, &manager, COMPANY, &["XAA".into()])
+        .put_currencies(db, &manager, COMPANY, &["MYR".into()])
         .await
         .map_err(|_| Error::Internal)?;
     claims
@@ -437,7 +437,7 @@ pub async fn run(url: &str) -> Result<()> {
                 claim_type_id: claim_type.id,
                 effective_from: start,
                 effective_to: Some(end),
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 per_claim_limit: None,
                 monthly_limit: None,
                 yearly_limit: None,
@@ -455,7 +455,7 @@ pub async fn run(url: &str) -> Result<()> {
                 claim_type_id: claim_type.id,
                 incurred_on: today,
                 amount: Decimal::ONE,
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 description: Some("Payroll proof".into()),
                 receipt_number: None,
                 confirm_duplicate: false,
@@ -569,7 +569,7 @@ pub async fn run(url: &str) -> Result<()> {
         name: "Payroll allowance proof".into(),
         unit: "hour".into(),
         value: Decimal::ONE,
-        currency: "XAA".into(),
+        currency: "MYR".into(),
         effective_from: start,
         effective_until: None,
     };
@@ -624,7 +624,7 @@ pub async fn run(url: &str) -> Result<()> {
     let run = must(
         "freeze setup",
         payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
             .await,
     )?;
     let unmapped = run.snapshot["unmapped_sources"]
@@ -650,7 +650,7 @@ pub async fn run(url: &str) -> Result<()> {
             .as_array()
             .ok_or(Error::Internal)?
             .iter()
-            .all(|i| i["currency"] == "XAA"),
+            .all(|i| i["currency"] == "MYR"),
     )?;
     check(
         "exact frozen amount",
@@ -659,14 +659,14 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "duplicate run",
         payroll
-            .create_run(db, &manager, COMPANY, period.id, "XAA")
+            .create_run(db, &manager, COMPANY, period.id, "MYR")
             .await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
     denied(
         "unknown run currency",
         payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "XCC")
+            .freeze_setup(db, &manager, COMPANY, period.id, "USD")
             .await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
@@ -684,7 +684,7 @@ pub async fn run(url: &str) -> Result<()> {
         run.id,
     )
     .await?;
-    sql_denied(&c,"cross-company item parent refused","INSERT INTO people_payroll_items (tenant_id,company_id,created_by_actor_id,code,name,classification_id,currency,amount,effective_from) SELECT tenant_id,company_id+999999,created_by_actor_id,'py1-foreign','Foreign proof',id,'XAA',1,effective_from FROM people_payroll_classifications WHERE id=$1",classification.id).await?;
+    sql_denied(&c,"cross-company item parent refused","INSERT INTO people_payroll_items (tenant_id,company_id,created_by_actor_id,code,name,classification_id,currency,amount,effective_from) SELECT tenant_id,company_id+999999,created_by_actor_id,'py1-foreign','Foreign proof',id,'MYR',1,effective_from FROM people_payroll_classifications WHERE id=$1",classification.id).await?;
     let locked = must(
         "lock run",
         payroll.lock_run(db, &manager, COMPANY, run.id).await,
@@ -717,7 +717,7 @@ pub async fn run(url: &str) -> Result<()> {
             COMPANY,
             &NewAllowanceRule {
                 effective_from: future,
-                currency: "XBB".into(),
+                currency: "SGD".into(),
                 ..new_rule.clone()
             },
         )
@@ -726,7 +726,7 @@ pub async fn run(url: &str) -> Result<()> {
     let future_run = must(
         "freeze later changed rule",
         payroll
-            .freeze_setup(db, &manager, COMPANY, next_period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, next_period.id, "MYR")
             .await,
     )?;
     check(
@@ -756,7 +756,7 @@ pub async fn run(url: &str) -> Result<()> {
                 &manager,
                 COMPANY,
                 "changed-jurisdiction",
-                &["XBB".into()],
+                &["SGD".into()],
             )
             .await,
     )?;
@@ -785,7 +785,7 @@ pub async fn run(url: &str) -> Result<()> {
                 COMPANY,
                 &NewItem {
                     classification_id: successor_class.id,
-                    currency: "XBB".into(),
+                    currency: "SGD".into(),
                     effective_from: successor_start,
                     effective_to: None,
                     ..new_item.clone()
@@ -857,7 +857,7 @@ pub async fn run(url: &str) -> Result<()> {
     denied(
         "archived company refuses writes",
         payroll
-            .put_settings(db, &admin, archived.id, "proof", &["XAA".into()])
+            .put_settings(db, &admin, archived.id, "proof", &["MYR".into()])
             .await,
         |e| matches!(e, Refusal::CompanyArchived),
     )?;

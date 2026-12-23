@@ -128,7 +128,7 @@ impl Claims {
             .workforce
             .lock_self_employee(tx, scope, company_id, SUBMIT)
             .await?;
-        let input = requests::validate(input)?;
+        let input = self.checked_request(tx.sql(), scope, input).await?;
         let claim_type =
             catalog::lock_claim_type(tx.sql(), scope.tenant(), company_id, input.claim_type_id)
                 .await?
@@ -334,7 +334,8 @@ impl Claims {
         if old.status != from {
             return Err(ClaimsError::NotDecidable);
         }
-        let new = decision.apply(&old, scope.user())?;
+        let places = self.places(tx.sql(), scope, &old.currency).await?;
+        let new = decision.apply(&old, scope.user(), places)?;
         let saved =
             requests::transition(tx, scope.tenant(), company_id, old, new, scope.user()).await?;
         if saved.status != "rejected" {
@@ -562,18 +563,41 @@ pub(super) enum Decision<'a> {
     Reimburse(&'a Reimbursement),
 }
 impl Decision<'_> {
-    fn apply(self, old: &Request, actor: i64) -> Result<Request> {
+    /// `places` are the claim currency's decimals; only a typed approved
+    /// amount is checked against them.
+    pub(crate) fn apply(
+        self,
+        old: &Request,
+        actor: i64,
+        places: Option<bilibi_currency::Places>,
+    ) -> Result<Request> {
         let mut new = old.clone();
         let mut errors = Vec::new();
         match self {
             Self::Approve(input) => {
-                let amount = input.approved_amount.unwrap_or(old.amount);
-                money::validate_amount(
-                    &mut errors,
-                    "approved_amount",
-                    Some(amount),
-                    money::Min::Positive,
-                );
+                // The claimed amount is already on record, so approving it
+                // whole is not a new figure, however finely it was claimed.
+                let typed = input.approved_amount.filter(|typed| *typed != old.amount);
+                let amount = match (typed, places) {
+                    (None, _) => old.amount,
+                    (Some(typed), Some(places)) => money::validate_amount(
+                        &mut errors,
+                        "approved_amount",
+                        Some(typed),
+                        money::Min::Positive,
+                        places,
+                    )
+                    .unwrap_or(typed),
+                    (Some(typed), None) => {
+                        money::validate_bounds(
+                            &mut errors,
+                            "approved_amount",
+                            typed,
+                            money::Min::Positive,
+                        );
+                        typed
+                    }
+                };
                 let reason = requests::optional_text(
                     &mut errors,
                     "decision_reason",
@@ -630,7 +654,7 @@ impl Decision<'_> {
     }
 }
 pub(crate) fn reimbursement(old: &Request, actor: i64, input: &Reimbursement) -> Result<Request> {
-    Decision::Reimburse(input).apply(old, actor)
+    Decision::Reimburse(input).apply(old, actor, None)
 }
 
 async fn submission_limits(

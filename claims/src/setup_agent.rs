@@ -278,6 +278,11 @@ impl WriteHandler for SetupWrite {
                     if let Some(end) = &input.effective_to {
                         date("effective_to", end)?;
                     }
+                    let places = crate::agent::facade()?
+                        .places(client.sql_client().await?, scope, &input.currency)
+                        .await
+                        .map_err(refusal)?;
+                    let mut errors = Vec::new();
                     for (field, amount) in [
                         ("per_claim_limit", &input.per_claim_limit),
                         ("monthly_limit", &input.monthly_limit),
@@ -285,8 +290,20 @@ impl WriteHandler for SetupWrite {
                         ("receipt_threshold", &input.receipt_threshold),
                     ] {
                         if let Some(amount) = amount {
-                            money(field, amount)?;
+                            let amount = money(field, amount)?;
+                            if let Some(places) = places {
+                                crate::money::validate_amount(
+                                    &mut errors,
+                                    field,
+                                    Some(amount),
+                                    crate::money::Min::Zero,
+                                    places,
+                                );
+                            }
                         }
+                    }
+                    if !errors.is_empty() {
+                        return Err(refusal(ClaimsError::Invalid(errors)));
                     }
                 }
                 "end_policy" | "end_assignment" => {

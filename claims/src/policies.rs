@@ -5,6 +5,7 @@ use crate::{
     currency_shaped, date_column, money, period_field, required_date, ClaimType, FieldError,
     NewPolicy, OpenClaimType, Policy, Result, Tx,
 };
+use bilibi_currency::Places;
 use bilibi_database::{Change, Error};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -165,6 +166,7 @@ pub(crate) struct Valid {
 pub(crate) fn validate(
     new: &NewPolicy,
     allowed_currencies: &[String],
+    places: Option<Places>,
 ) -> std::result::Result<Valid, Vec<FieldError>> {
     let mut errors = Vec::new();
     if new.claim_type_id <= 0 {
@@ -178,41 +180,27 @@ pub(crate) fn validate(
             "currency",
             "is not an allowed claim currency for this company",
         ));
+    } else if places.is_none() {
+        errors.push(FieldError::new("currency", "is not a currency code"));
     }
     period_field(&mut errors, new.effective_from, new.effective_to);
-    money::validate_amount(
-        &mut errors,
-        "per_claim_limit",
-        new.per_claim_limit,
-        money::Min::Positive,
-    );
-    money::validate_amount(
-        &mut errors,
-        "monthly_limit",
-        new.monthly_limit,
-        money::Min::Positive,
-    );
-    money::validate_amount(
-        &mut errors,
-        "yearly_limit",
-        new.yearly_limit,
-        money::Min::Positive,
-    );
-    money::validate_amount(
-        &mut errors,
-        "receipt_threshold",
-        new.receipt_threshold,
-        money::Min::Zero,
-    );
+    let mut limit = |field, amount: Option<Decimal>, min| match places {
+        Some(places) => money::validate_amount(&mut errors, field, amount, min, places),
+        None => amount,
+    };
+    let per_claim_limit = limit("per_claim_limit", new.per_claim_limit, money::Min::Positive);
+    let monthly_limit = limit("monthly_limit", new.monthly_limit, money::Min::Positive);
+    let yearly_limit = limit("yearly_limit", new.yearly_limit, money::Min::Positive);
+    let receipt_threshold = limit("receipt_threshold", new.receipt_threshold, money::Min::Zero);
     if errors.is_empty() {
         Ok(Valid {
             effective_from: new.effective_from,
             effective_to: new.effective_to,
             currency,
-            per_claim_limit: new.per_claim_limit,
-            monthly_limit: new.monthly_limit,
-            yearly_limit: new.yearly_limit,
-            receipt_threshold: new.receipt_threshold,
+            per_claim_limit,
+            monthly_limit,
+            yearly_limit,
+            receipt_threshold,
         })
     } else {
         Err(errors)

@@ -1,7 +1,7 @@
-//! Two-decimal amounts in a `numeric(14, 2)` column (Bilimbi
-//! `Bilimbi.People.Claims.Money`): twelve integer digits and two minor-unit
-//! digits, in whatever currency the row names.
+//! Claim amounts, in whatever currency the row names: its decimals come from
+//! Core's currency list (ADR 48) and a finer amount is refused, never rounded.
 use crate::FieldError;
+use bilibi_currency::Places;
 use rust_decimal::Decimal;
 
 /// The lower bound an amount must respect.
@@ -13,27 +13,44 @@ pub(crate) enum Min {
     Zero,
 }
 
-/// The first value a `numeric(14, 2)` column cannot hold.
+/// The first value the amount columns refuse (twelve integer digits).
 fn ceiling() -> Decimal {
     Decimal::from(1_000_000_000_000_i64)
 }
 
-/// Validates one optional amount in Bilimbi's words, appending to `errors`.
+/// Checks a typed amount against its currency's `places`, appending to
+/// `errors`, and answers it written with exactly those decimals.
 pub(crate) fn validate_amount(
     errors: &mut Vec<FieldError>,
     field: &'static str,
     amount: Option<Decimal>,
     min: Min,
-) {
-    let Some(amount) = amount else {
-        return;
-    };
-    if amount.normalize().scale() > 2 {
+    places: Places,
+) -> Option<Decimal> {
+    let amount = amount?;
+    let Ok(amount) = places.check(amount) else {
         errors.push(FieldError::new(
             field,
-            "must have at most two decimal places",
+            match places.get() {
+                0 => "must be a whole number".into(),
+                n => format!("must have at most {n} decimal places"),
+            },
         ));
-    } else if matches!(min, Min::Positive) && amount <= Decimal::ZERO {
+        return Some(amount);
+    };
+    validate_bounds(errors, field, amount, min);
+    Some(amount)
+}
+
+/// The bounds alone, for a figure that is already recorded or added up from
+/// recorded ones.
+pub(crate) fn validate_bounds(
+    errors: &mut Vec<FieldError>,
+    field: &'static str,
+    amount: Decimal,
+    min: Min,
+) {
+    if matches!(min, Min::Positive) && amount <= Decimal::ZERO {
         errors.push(FieldError::new(field, "must be greater than zero"));
     } else if matches!(min, Min::Zero) && amount < Decimal::ZERO {
         errors.push(FieldError::new(field, "must not be negative"));

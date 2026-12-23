@@ -4,6 +4,7 @@ use crate::{
     workflow::{action, decode, lock},
     Attendance, AttendanceError as Refusal, FieldError, Result, ALLOWANCES_MANAGE,
 };
+use bilibi_currency::Places;
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
@@ -34,6 +35,7 @@ pub struct NewAllowanceRule {
     pub effective_from: Date,
     pub effective_until: Option<Date>,
 }
+pub(crate) const TOO_FINE: &str = "must have at most 4 decimal places";
 fn validate(new: &NewAllowanceRule) -> Result<(String, String, String, String)> {
     let mut errors = Vec::new();
     let (code, name) = shifts::code_and_name(&new.code, &new.name, &mut errors);
@@ -52,15 +54,12 @@ fn validate(new: &NewAllowanceRule) -> Result<(String, String, String, String)> 
     if new.value <= Decimal::ZERO {
         errors.push(FieldError::new("value", "must be greater than 0"));
     }
-    // PostgreSQL rounds numeric(14,4) half away from zero; validate that stored value before SQL.
-    let stored = new
-        .value
-        .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-    if stored <= Decimal::ZERO || stored >= Decimal::from(10_000_000_000i64) {
-        errors.push(FieldError::new(
-            "value",
-            "must fit a positive amount with 10 integer digits and 4 decimal places",
-        ));
+    // A value per unit is a unit price (ADR 48): a finer one is refused, so
+    // the numeric(14,4) column never rounds it.
+    if Places::UNIT_PRICE.check(new.value).is_err() {
+        errors.push(FieldError::new("value", TOO_FINE));
+    } else if new.value >= Decimal::from(10_000_000_000i64) {
+        errors.push(FieldError::new("value", "is too large"));
     }
     if new.effective_until.is_some_and(|d| d < new.effective_from) {
         errors.push(FieldError::new(

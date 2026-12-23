@@ -445,7 +445,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     must(
         "put_settings",
         payroll
-            .put_settings(db, &manager, COMPANY, "issue89", &["XAA".into()])
+            .put_settings(db, &manager, COMPANY, "issue89", &["MYR".into()])
             .await,
     )?;
     let class = must(
@@ -475,7 +475,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     code: "i89".into(),
                     name: "Item 89".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: Decimal::from_str_exact("10.00").map_err(|_| Error::Invalid)?,
                     effective_from: date(2091, 1, 1),
                     effective_to: None,
@@ -502,7 +502,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let run = must(
         "freeze_setup",
         payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
             .await,
     )?;
     must(

@@ -1,11 +1,17 @@
-//! Bilimbi Payroll.Replay: pure exact arithmetic over frozen data, no live reads.
+//! Bilimbi Payroll.Replay: pure arithmetic over frozen data, no live reads.
+//! A line is rounded once to its currency's units and totals add rounded lines
+//! (ADR 48). Version 1 results, calculated before that rule, are kept as they
+//! are: nothing here runs again for a calculated run.
 use crate::{Contribution, EmployeeRate, Item, PayrollError, Result, Run};
+use bilibi_currency::Places;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const SCALE: u32 = 12;
+/// The calculation rules a result was made with.
+pub(crate) const VERSION: u32 = 2;
 /// Rust Decimal arithmetic can silently reduce scale on overflow. Work on
 /// integer mantissas instead and require the entire twelve-place result to fit.
 fn at_scale(value: Decimal, scale: u32) -> Result<i128> {
@@ -21,8 +27,8 @@ fn at_scale(value: Decimal, scale: u32) -> Result<i128> {
 fn fixed(mantissa: i128) -> Result<Decimal> {
     Decimal::try_from_i128_with_scale(mantissa, SCALE).map_err(|_| PayrollError::DecimalRange)
 }
-pub(crate) fn multiply(rate: &str, units: Decimal) -> Result<Decimal> {
-    let rate = Decimal::from_str_exact(rate).map_err(|_| PayrollError::DecimalRange)?;
+/// The exact product, refused when it does not fit twelve places.
+pub(crate) fn multiply(rate: Decimal, units: Decimal) -> Result<Decimal> {
     let a = at_scale(rate, 6)?;
     let b = at_scale(units, 6)?;
     fixed(a.checked_mul(b).ok_or(PayrollError::DecimalRange)?)
@@ -38,7 +44,10 @@ pub(crate) fn amount(text: &str) -> Result<Decimal> {
     let value = Decimal::from_str_exact(text).map_err(|_| PayrollError::DecimalRange)?;
     fixed(at_scale(value, SCALE)?)
 }
-pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
+pub(crate) fn decimal(text: &str) -> Result<Decimal> {
+    Decimal::from_str_exact(text).map_err(|_| PayrollError::DecimalRange)
+}
+pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
     // Runs frozen before employee rates existed carry no key; they keep the item rate.
     let rates: Vec<EmployeeRate> = match run.snapshot.get("employee_rates") {
@@ -52,8 +61,7 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
             .iter()
             .find(|i| i.id == input.item_id)
             .ok_or(PayrollError::IntakeUnavailable)?;
-        let units =
-            Decimal::from_str_exact(&input.units).map_err(|_| PayrollError::DecimalRange)?;
+        let units = decimal(&input.units)?;
         // The employee's own rate in force on the contribution's date wins
         // over the item's.
         let rate = rates
@@ -61,11 +69,15 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
             .find(|r| in_force(r, input.employee_id, input.item_id, &input.on_date))
             .map(|r| r.rate.as_str())
             .unwrap_or(&item.amount);
-        let product = multiply(rate, units)?;
+        let price = decimal(rate)?;
+        multiply(price, units)?;
+        let paid = places
+            .line(units, price)
+            .ok_or(PayrollError::DecimalRange)?;
         let mut line = serde_json::to_value(input).map_err(|_| bilibi_database::Error::Internal)?;
         line["item_code"] = json!(item.code);
         line["rate"] = json!(rate);
-        line["amount"] = json!(product.to_string());
+        line["amount"] = json!(paid.to_string());
         lines.push(line);
         let index = match input.direction.as_str() {
             "earning" => 0,
@@ -76,13 +88,22 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution]) -> Result<Value> {
         let sums = totals
             .entry(input.employee_id)
             .or_insert([Decimal::ZERO; 3]);
-        sums[index] = add(sums[index], product)?;
+        sums[index] = add(sums[index], paid)?;
     }
-    let totals=totals.into_iter().map(|(employee,sums)| {
-        let net=add(sums[0],-sums[1])?;
-        Ok(json!({"employee_id":employee,"earning":amount(&sums[0].to_string())?.to_string(),"deduction":amount(&sums[1].to_string())?.to_string(),"employer":amount(&sums[2].to_string())?.to_string(),"net":net.to_string()}))
-    }).collect::<Result<Vec<_>>>()?;
-    Ok(json!({"version":1,"lines":lines,"totals":totals}))
+    // Sums of rounded lines, written with the currency's decimals.
+    let total = |sum: Decimal| {
+        places
+            .check(sum)
+            .map(|sum| sum.to_string())
+            .map_err(|_| PayrollError::DecimalRange)
+    };
+    let totals = totals
+        .into_iter()
+        .map(|(employee, [earning, deduction, employer])| {
+            Ok(json!({"employee_id":employee,"earning":total(earning)?,"deduction":total(deduction)?,"employer":total(employer)?,"net":total(add(earning,-deduction)?)?}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"version":VERSION,"lines":lines,"totals":totals}))
 }
 /// A rate version covers this employee, item and date.
 fn in_force(rate: &EmployeeRate, employee_id: i64, item_id: i64, on_date: &str) -> bool {

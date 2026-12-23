@@ -166,6 +166,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
+    crate::currencies::seed(db, &services).await?;
+    crate::currencies::seed(db, &services).await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let admin = sign_in(db, &services, "admin@example.test").await?;
@@ -271,7 +273,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     must(
         payroll
-            .put_settings(db, &manager, 1, "proof", &["XAA".into()])
+            .put_settings(db, &manager, 1, "proof", &["MYR".into()])
             .await,
     )?;
     let class = must(
@@ -299,7 +301,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     code: "py5_item".into(),
                     name: "Run proof item".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: "12.345678".parse().map_err(|_| Error::Invalid)?,
                     effective_from: date(2040, 1, 1),
                     effective_to: None,
@@ -374,7 +376,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 name: "Run proof allowance".into(),
                 unit: "day".into(),
                 value: "1.50".parse().map_err(|_| Error::Invalid)?,
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 effective_from: date(2040, 1, 1),
                 effective_until: None,
             },
@@ -416,7 +418,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         run_ids.push(
             must(
                 payroll
-                    .freeze_setup(db, &manager, 1, period.id, "XAA")
+                    .freeze_setup(db, &manager, 1, period.id, "MYR")
                     .await,
             )?
             .id,

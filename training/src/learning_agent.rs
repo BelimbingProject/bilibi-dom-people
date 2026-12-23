@@ -157,6 +157,7 @@ pub(super) fn page_error(e: bilibi_agent_api::Error) -> TrainingError {
                 TrainingError::InvalidPeriod,
                 TrainingError::RequestUnapproved,
                 TrainingError::InvalidLearningValues,
+                TrainingError::UnknownCurrency,
                 TrainingError::Unauthorized,
                 TrainingError::NotFound,
                 TrainingError::CompanyUnavailable,
@@ -182,6 +183,17 @@ pub(super) fn page_error(e: bilibi_agent_api::Error) -> TrainingError {
                     .any(|message| *message == candidate.to_string())
                 {
                     return candidate;
+                }
+            }
+            // One sentence per number of decimals a currency can have.
+            for places in 0..=4 {
+                let candidate = bilibi_currency::TooManyDecimals { places };
+                if fields
+                    .values()
+                    .flatten()
+                    .any(|message| *message == candidate.to_string())
+                {
+                    return candidate.into();
                 }
             }
             let list: Vec<FieldError> = fields

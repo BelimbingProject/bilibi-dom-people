@@ -227,6 +227,7 @@ fn text(payload: &Value, key: &str) -> String {
         .to_owned()
 }
 fn quantity(value: rust_decimal::Decimal) -> String {
+    // money-rounding: a leave quantity of at most two decimals, not money
     group_decimal(&format!("{value:.2}"))
 }
 fn group_decimal(raw: &str) -> String {

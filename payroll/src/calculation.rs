@@ -72,7 +72,8 @@ impl Payroll {
                 return Err(PayrollError::EmployeeNotFound);
             }
         }
-        let result = replay::calculate(&run, &inputs)?;
+        let places = self.places(tx.sql(), scope, &run.currency).await?;
+        let result = replay::calculate(&run, &inputs, places)?;
         let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});
         let digest = replay::digest(&snapshot);
         // Entries precede Calculation: the database stage trigger closes intake

@@ -211,6 +211,7 @@ fn coordinate(value: Decimal, bound: i64) -> Result<Decimal> {
     if value.abs() > Decimal::from(bound) {
         return Err(AttendanceError::InvalidEvent);
     }
+    // money-rounding: a map coordinate, not money
     Ok(value.round_dp(6))
 }
 

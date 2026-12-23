@@ -418,6 +418,36 @@ impl Operations {
         }
         Ok(allowed)
     }
+    /// Why a typed approved amount is finer than the claim's currency, said
+    /// before the confirmation rather than after it.
+    async fn finer_than_currency(
+        &self,
+        db: &Db,
+        scope: &Scope,
+    ) -> Result<Option<bilibi_currency::TooManyDecimals>> {
+        let Some(Selection {
+            action: Action::Approve,
+            subject: Subject::Claim(row),
+            ..
+        }) = &self.selection
+        else {
+            return Ok(None);
+        };
+        let Ok(typed) = self.value("approved_amount").trim().parse::<Decimal>() else {
+            return Ok(None);
+        };
+        if typed == row.request.amount {
+            return Ok(None);
+        }
+        let client = db.get().await?;
+        let places = self
+            .core
+            .claims
+            .places(&**client, scope, &row.request.currency)
+            .await
+            .map_err(|_| Error::Internal)?;
+        Ok(places.and_then(|places| places.check(typed).err()))
+    }
     fn refused(&mut self, error: ClaimsError) {
         let text: String = match error {
             ClaimsError::OwnClaim => "You cannot act on your own claim.".into(),
@@ -597,6 +627,8 @@ impl Operations {
                             StatusKind::Error,
                             "Check the approved amount: up to the claim.",
                         );
+                    } else if let Some(finer) = self.finer_than_currency(db, scope).await? {
+                        self.message(StatusKind::Error, &finer.to_string());
                     } else {
                         self.pending = Some(Pending {
                             selection,

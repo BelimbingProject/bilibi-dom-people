@@ -116,10 +116,11 @@ impl Claims {
             })
             .ok_or_else(total_too_large)?;
         let mut errors = Vec::new();
-        crate::money::validate_amount(
+        // A sum of recorded amounts, so only its bounds are left to check.
+        crate::money::validate_bounds(
             &mut errors,
             "total_amount",
-            Some(total),
+            total,
             crate::money::Min::Positive,
         );
         if !errors.is_empty() {

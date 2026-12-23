@@ -96,6 +96,8 @@ async fn run(url: &str) -> Result<()> {
 
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(&mut db).await?;
+    crate::currencies::seed(&mut db, &services).await?;
+    crate::currencies::seed(&mut db, &services).await?;
     let users = services.get::<UserService>("core/user.accounts")?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
@@ -139,7 +141,7 @@ async fn run(url: &str) -> Result<()> {
     // Payroll setup: a country, one currency, one item and one pay window.
     let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
     payroll
-        .put_settings(&mut db, &manager, crate::COMPANY, "proof", &["XAA".into()])
+        .put_settings(&mut db, &manager, crate::COMPANY, "proof", &["MYR".into()])
         .await
         .map_err(fail)?;
     let classification = payroll
@@ -165,7 +167,7 @@ async fn run(url: &str) -> Result<()> {
                 code: "basic".into(),
                 name: "Basic pay".into(),
                 classification_id: classification.id,
-                currency: "XAA".into(),
+                currency: "MYR".into(),
                 amount: Decimal::new(100, 0),
                 effective_from: date(2026, 1, 1),
                 effective_to: None,
@@ -236,7 +238,7 @@ async fn run(url: &str) -> Result<()> {
     // 2. run.create plan shows what will be frozen; an unknown period is refused.
     let create = [op(
         "people.payroll.run.create",
-        json!({"company_id": crate::COMPANY, "period_id": period.id, "currency": "XAA"}),
+        json!({"company_id": crate::COMPANY, "period_id": period.id, "currency": "MYR"}),
     )];
     let plan = plans
         .preview(&mut db, &authority, &create)
@@ -246,7 +248,7 @@ async fn run(url: &str) -> Result<()> {
     check(
         plan["valid"] == true
             && preview["country"] == "proof"
-            && preview["currency"] == "XAA"
+            && preview["currency"] == "MYR"
             && preview["period"]["code"] == "2026-01",
         format!("expected a meaningful run.create preview, got {plan}"),
     )?;
@@ -256,7 +258,7 @@ async fn run(url: &str) -> Result<()> {
             &authority,
             &[op(
                 "people.payroll.run.create",
-                json!({"company_id": crate::COMPANY, "period_id": 999999, "currency": "XAA"}),
+                json!({"company_id": crate::COMPANY, "period_id": 999999, "currency": "MYR"}),
             )],
         )
         .await
@@ -353,7 +355,7 @@ async fn run(url: &str) -> Result<()> {
     check(
         locked["valid"] == true
             && locked["results"][0]["preview"]["result"]["run"]["locked"] == false
-            && locked["results"][0]["preview"]["result"]["run"]["currency"] == "XAA",
+            && locked["results"][0]["preview"]["result"]["run"]["currency"] == "MYR",
         format!("expected the run's lock state in the preview, got {locked}"),
     )?;
 

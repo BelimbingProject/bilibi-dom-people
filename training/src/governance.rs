@@ -97,12 +97,11 @@ fn period(from: &str, to: &str) -> Result<()> {
     }
     Ok(())
 }
+/// A typed amount's shape and bounds; its decimals are checked against its
+/// currency by [`Training::checked_amount`].
 fn money(value: &str) -> Result<Decimal> {
     let amount = Decimal::from_str(value).map_err(|_| TrainingError::InvalidLearningValues)?;
-    if amount < Decimal::ZERO
-        || amount.scale() > 4
-        || amount >= Decimal::from(100_000_000_000_000i64)
-    {
+    if amount < Decimal::ZERO || amount >= Decimal::from(100_000_000_000_000i64) {
         return Err(TrainingError::InvalidLearningValues);
     }
     Ok(amount)
@@ -239,6 +238,23 @@ impl Training {
         }
         Ok(())
     }
+    /// A new amount with its currency's decimals from Core's list (ADR 48): a
+    /// finer one is refused, never rounded.
+    async fn checked_amount(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        currency: &str,
+        amount: Decimal,
+    ) -> Result<Decimal> {
+        let places = self
+            .currencies
+            .get(client, scope, currency)
+            .await?
+            .ok_or(TrainingError::UnknownCurrency)?
+            .places();
+        Ok(places.check(amount)?)
+    }
     /// Creates an immutable effective budget (`budgets.manage`).
     pub async fn create_budget_policy(
         &self,
@@ -298,7 +314,6 @@ impl Training {
         fields(&mut data, &["reason"])?;
         period(&input.effective_from, &input.effective_to)?;
         let amount = money(&input.amount)?;
-        data["amount"] = json!(amount.to_string());
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, BUDGETS_MANAGE)
             .await?;
@@ -328,6 +343,10 @@ impl Training {
         };
         self.currency_enabled(tx.sql(), scope, company, &currency)
             .await?;
+        let amount = self
+            .checked_amount(tx.sql(), scope, &currency, amount)
+            .await?;
+        data["amount"] = json!(amount.to_string());
         let overlap=tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM people_training_budget_policies r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.currency=$3 AND r.effective_from<=$5::text::date AND r.effective_to>=$4::text::date AND ($6::bigint IS NULL OR r.id<>$6) AND NOT EXISTS(SELECT 1 FROM people_training_budget_policies s WHERE s.tenant_id=$1 AND s.company_id=$2 AND s.supersedes_id=r.id))",&[&scope.tenant(),&company,&currency,&input.effective_from,&input.effective_to,&prior_id]).await.map_err(Error::from)?.get::<_,bool>(0);
         if overlap {
             return Err(TrainingError::OverlappingPolicy);
@@ -400,7 +419,6 @@ impl Training {
         )?;
         date(&input.proposed_on)?;
         let cost = money(&input.estimated_cost)?;
-        data["estimated_cost"] = json!(cost.to_string());
         writable(tx.sql(), scope, company).await?;
         self.authorize(tx.sql(), scope, company, REQUESTS_SUBMIT)
             .await?;
@@ -413,15 +431,16 @@ impl Training {
                 return Err(TrainingError::CourseUnavailable);
             }
         }
-        self.currency_enabled(
-            tx.sql(),
-            scope,
-            company,
-            data["currency"]
-                .as_str()
-                .ok_or(TrainingError::InvalidLearningValues)?,
-        )
-        .await?;
+        let currency = data["currency"]
+            .as_str()
+            .ok_or(TrainingError::InvalidLearningValues)?
+            .to_owned();
+        self.currency_enabled(tx.sql(), scope, company, &currency)
+            .await?;
+        let cost = self
+            .checked_amount(tx.sql(), scope, &currency, cost)
+            .await?;
+        data["estimated_cost"] = json!(cost.to_string());
         data["employee_id"] = json!(me);
         data["status"] = json!("draft");
         let row: LearningRequest = store::insert(tx, scope, company, Table::Request, data).await?;

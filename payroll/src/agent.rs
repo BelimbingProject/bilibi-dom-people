@@ -90,6 +90,7 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::InvalidAttendanceMapping,
         PayrollError::NotCurrent(Freshness::Unavailable(String::new())),
         PayrollError::RunUnavailable,
+        PayrollError::UnknownCurrency,
         PayrollError::IntakeUnavailable,
         PayrollError::ReplayConflict,
         PayrollError::SourceNotMapped,
@@ -587,6 +588,10 @@ impl WriteHandler for PayrollWrite {
                     if country.trim().is_empty() || !currencies.contains(&currency) {
                         return Err(refusal(PayrollError::RunUnavailable));
                     }
+                    payroll
+                        .places(connection, scope, &currency)
+                        .await
+                        .map_err(refusal)?;
                     let runs = payroll
                         .runs_on(connection, scope, company_id)
                         .await

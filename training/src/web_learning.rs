@@ -311,6 +311,8 @@ struct Learning {
     tabs: Vec<(String, String, bool)>,
     currencies: Vec<String>,
     currency_options: Vec<Choice>,
+    /// The decimals of each currency the listed records use.
+    places: HashMap<String, bilibi_currency::Places>,
     error: Option<String>,
     flash: Option<(StatusKind, String)>,
     modal: bool,
@@ -370,6 +372,7 @@ impl Learning {
             tabs: vec![],
             currencies: vec![],
             currency_options: vec![],
+            places: HashMap::new(),
             error: None,
             flash: None,
             modal: false,
@@ -612,6 +615,19 @@ impl Learning {
         match result {
             Ok(records) => self.records = records,
             Err(e) => self.error = Some(e.to_string()),
+        }
+        self.places.clear();
+        for record in &self.records {
+            let code = match record {
+                Record::Request(r) => &r.currency,
+                Record::Budget(b) => &b.policy.currency,
+                Record::Plan(_) => continue,
+            };
+            if !self.places.contains_key(code) {
+                if let Some(currency) = self.currency_store.get(&**client, scope, code).await? {
+                    self.places.insert(code.clone(), currency.places());
+                }
+            }
         }
         self.employees.clear();
         for record in &self.records {
@@ -1321,6 +1337,14 @@ impl Learning {
             ..Fold::default()
         })
     }
+    /// A recorded amount in full, with at least its currency's decimals.
+    fn amount(&self, recorded: &str, currency: &str) -> String {
+        let places = self.places.get(currency).map_or(0, |places| places.get());
+        recorded.parse().map_or_else(
+            |_| recorded.to_owned(),
+            |amount| bilibi_locale::money_in_full(amount, places),
+        )
+    }
     fn record_content(&self, record: &Record) -> DbResult<(Html, Html)> {
         match record {
             Record::Request(r) => Ok((
@@ -1333,7 +1357,9 @@ impl Learning {
                     heading: request_status(&r.status),
                     lines: vec![format!(
                         "{} {} · {}",
-                        r.estimated_cost, r.currency, r.proposed_on
+                        self.amount(&r.estimated_cost, &r.currency),
+                        r.currency,
+                        r.proposed_on
                     )],
                     extra: Html::EMPTY,
                 })?,
@@ -1395,9 +1421,9 @@ impl Learning {
                     render(&RecordView {
                         heading: &status,
                         lines: vec![
-                            format!("Allocation {}", p.amount),
-                            format!("Committed {}", b.committed),
-                            format!("Remaining {}", b.remaining),
+                            format!("Allocation {}", self.amount(&p.amount, &p.currency)),
+                            format!("Committed {}", self.amount(&b.committed, &p.currency)),
+                            format!("Remaining {}", self.amount(&b.remaining, &p.currency)),
                         ],
                         extra: Html::EMPTY,
                     })?,
@@ -1543,11 +1569,19 @@ impl Learning {
                 ("Proposed date", request.proposed_on.clone()),
                 (
                     "Estimated cost",
-                    format!("{} {}", request.estimated_cost, request.currency),
+                    format!(
+                        "{} {}",
+                        self.amount(&request.estimated_cost, &request.currency),
+                        request.currency
+                    ),
                 ),
                 (
                     "Approved cost",
-                    request.approved_cost.clone().unwrap_or_else(|| "—".into()),
+                    request
+                        .approved_cost
+                        .as_deref()
+                        .map(|cost| self.amount(cost, &request.currency))
+                        .unwrap_or_else(|| "—".into()),
                 ),
             ];
             let mut content = render(&bilibi_ui::Facts {

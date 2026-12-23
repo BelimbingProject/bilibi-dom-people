@@ -145,7 +145,7 @@ pub async fn run(url: &str) -> Result<()> {
     let from = date(2090, 1, 1);
     must(
         payroll
-            .put_settings(db, &manager, COMPANY, "proof-jurisdiction", &["XAA".into()])
+            .put_settings(db, &manager, COMPANY, "proof-jurisdiction", &["MYR".into()])
             .await,
     )?;
     let class = must(
@@ -173,7 +173,7 @@ pub async fn run(url: &str) -> Result<()> {
                     code: "py3-item".into(),
                     name: "Document proof".into(),
                     classification_id: class.id,
-                    currency: "XAA".into(),
+                    currency: "MYR".into(),
                     amount: Decimal::from_str_exact("12.345678").map_err(|_| Error::Invalid)?,
                     effective_from: from,
                     effective_to: None,
@@ -198,7 +198,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let run = must(
         payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
             .await,
     )?;
     denied(
@@ -268,7 +268,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let rejected = must(
         payroll
-            .freeze_setup(db, &manager, COMPANY, rejected_period.id, "XAA")
+            .freeze_setup(db, &manager, COMPANY, rejected_period.id, "MYR")
             .await,
     )?;
     must(
@@ -367,7 +367,7 @@ pub async fn run(url: &str) -> Result<()> {
                 &manager,
                 COMPANY,
                 "changed-after-approval",
-                &["XAA".into(), "XBB".into()],
+                &["MYR".into(), "SGD".into()],
             )
             .await,
     )?;
