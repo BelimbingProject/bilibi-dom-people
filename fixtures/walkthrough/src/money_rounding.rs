@@ -314,6 +314,38 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
         )?;
     }
 
+    // A claim kept from before in a code Core does not know still refuses
+    // more than the four decimals its column holds.
+    let legacy = must(
+        claims
+            .submit_request(db, &staff, COMPANY, &claim(kinds[0], "MYR", d("20")?))
+            .await,
+    )?;
+    db.get()
+        .await?
+        .execute(
+            "UPDATE people_claim_submissions SET currency='ZZZ' WHERE id=$1",
+            &[&legacy.id],
+        )
+        .await?;
+    for (typed, accepted) in [("10.12345", false), ("10.1234", true)] {
+        let part = Approval {
+            approved_amount: Some(d(typed)?),
+            decision_reason: Some("Part".into()),
+        };
+        let outcome = claims
+            .approve_request(db, &manager, COMPANY, legacy.id, &part)
+            .await;
+        proof(
+            &format!("unknown code approved amount {typed} accepted: {accepted}"),
+            match outcome {
+                Ok(approved) => accepted && approved.approved_amount == Some(d(typed)?),
+                Err(ClaimsError::Invalid(_)) => !accepted,
+                Err(_) => false,
+            },
+        )?;
+    }
+
     // Learning amounts are refused, never rounded.
     let training = ctx
         .services

@@ -578,9 +578,12 @@ impl Decision<'_> {
                 // The claimed amount is already on record, so approving it
                 // whole is not a new figure, however finely it was claimed.
                 let typed = input.approved_amount.filter(|typed| *typed != old.amount);
-                let amount = match (typed, places) {
-                    (None, _) => old.amount,
-                    (Some(typed), Some(places)) => money::validate_amount(
+                // A legacy code Core does not know still has the column's
+                // limit of four decimals.
+                let places = places.unwrap_or(bilibi_currency::Places::UNIT_PRICE);
+                let amount = match typed {
+                    None => old.amount,
+                    Some(typed) => money::validate_amount(
                         &mut errors,
                         "approved_amount",
                         Some(typed),
@@ -588,15 +591,6 @@ impl Decision<'_> {
                         places,
                     )
                     .unwrap_or(typed),
-                    (Some(typed), None) => {
-                        money::validate_bounds(
-                            &mut errors,
-                            "approved_amount",
-                            typed,
-                            money::Min::Positive,
-                        );
-                        typed
-                    }
                 };
                 let reason = requests::optional_text(
                     &mut errors,

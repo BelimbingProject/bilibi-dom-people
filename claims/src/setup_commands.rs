@@ -138,6 +138,20 @@ impl Claims {
         ))
     }
 
+    /// The field checks of a policy before its plan runs. An earlier step may
+    /// set the company's currency list, so only the write checks the list.
+    pub(crate) async fn preview_policy(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        new: &NewPolicy,
+    ) -> crate::Result<()> {
+        let places = self.places(client, scope, &new.currency).await?;
+        let own = [new.currency.trim().to_ascii_uppercase()];
+        policies::validate(new, &own, places).map_err(ClaimsError::Invalid)?;
+        Ok(())
+    }
+
     pub(crate) async fn create_policy_in(
         &self,
         tx: &mut MutationTransaction<'_>,

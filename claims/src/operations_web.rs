@@ -446,7 +446,10 @@ impl Operations {
             .places(&**client, scope, &row.request.currency)
             .await
             .map_err(|_| Error::Internal)?;
-        Ok(places.and_then(|places| places.check(typed).err()))
+        Ok(places
+            .unwrap_or(bilibi_currency::Places::UNIT_PRICE)
+            .check(typed)
+            .err())
     }
     fn refused(&mut self, error: ClaimsError) {
         let text: String = match error {

@@ -97,7 +97,6 @@ async fn run(url: &str) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(&mut db).await?;
     crate::currencies::seed(&mut db, &services).await?;
-    crate::currencies::seed(&mut db, &services).await?;
     let users = services.get::<UserService>("core/user.accounts")?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;

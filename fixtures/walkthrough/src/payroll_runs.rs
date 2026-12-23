@@ -167,7 +167,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
     crate::currencies::seed(db, &services).await?;
-    crate::currencies::seed(db, &services).await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
     let admin = sign_in(db, &services, "admin@example.test").await?;

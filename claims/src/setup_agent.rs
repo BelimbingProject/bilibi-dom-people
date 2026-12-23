@@ -218,6 +218,30 @@ struct PolicyInput {
     #[serde(default)]
     receipt_threshold: Option<String>,
 }
+impl PolicyInput {
+    fn policy(&self) -> bilibi_agent_api::Result<NewPolicy> {
+        let limit = |field, value: &Option<String>| {
+            value
+                .as_deref()
+                .map(|amount| money(field, amount))
+                .transpose()
+        };
+        Ok(NewPolicy {
+            claim_type_id: self.claim_type_id,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: self
+                .effective_to
+                .as_deref()
+                .map(|end| date("effective_to", end))
+                .transpose()?,
+            currency: self.currency.clone(),
+            per_claim_limit: limit("per_claim_limit", &self.per_claim_limit)?,
+            monthly_limit: limit("monthly_limit", &self.monthly_limit)?,
+            yearly_limit: limit("yearly_limit", &self.yearly_limit)?,
+            receipt_threshold: limit("receipt_threshold", &self.receipt_threshold)?,
+        })
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EndInput {
@@ -273,38 +297,11 @@ impl WriteHandler for SetupWrite {
                     let _: MembersInput = parse(value)?;
                 }
                 "policy" => {
-                    let input: PolicyInput = parse(value)?;
-                    date("effective_from", &input.effective_from)?;
-                    if let Some(end) = &input.effective_to {
-                        date("effective_to", end)?;
-                    }
-                    let places = crate::agent::facade()?
-                        .places(client.sql_client().await?, scope, &input.currency)
+                    let policy = parse::<PolicyInput>(value)?.policy()?;
+                    crate::agent::facade()?
+                        .preview_policy(client.sql_client().await?, scope, &policy)
                         .await
                         .map_err(refusal)?;
-                    let mut errors = Vec::new();
-                    for (field, amount) in [
-                        ("per_claim_limit", &input.per_claim_limit),
-                        ("monthly_limit", &input.monthly_limit),
-                        ("yearly_limit", &input.yearly_limit),
-                        ("receipt_threshold", &input.receipt_threshold),
-                    ] {
-                        if let Some(amount) = amount {
-                            let amount = money(field, amount)?;
-                            if let Some(places) = places {
-                                crate::money::validate_amount(
-                                    &mut errors,
-                                    field,
-                                    Some(amount),
-                                    crate::money::Min::Zero,
-                                    places,
-                                );
-                            }
-                        }
-                    }
-                    if !errors.is_empty() {
-                        return Err(refusal(ClaimsError::Invalid(errors)));
-                    }
                 }
                 "end_policy" | "end_assignment" => {
                     let input: EndInput = parse(value)?;
@@ -429,41 +426,7 @@ impl WriteHandler for SetupWrite {
                 "policy" => {
                     let input: PolicyInput = parse(value)?;
                     let policy = claims
-                        .create_policy_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewPolicy {
-                                claim_type_id: input.claim_type_id,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: input
-                                    .effective_to
-                                    .as_deref()
-                                    .map(|end| date("effective_to", end))
-                                    .transpose()?,
-                                currency: input.currency,
-                                per_claim_limit: input
-                                    .per_claim_limit
-                                    .as_deref()
-                                    .map(|amount| money("per_claim_limit", amount))
-                                    .transpose()?,
-                                monthly_limit: input
-                                    .monthly_limit
-                                    .as_deref()
-                                    .map(|amount| money("monthly_limit", amount))
-                                    .transpose()?,
-                                yearly_limit: input
-                                    .yearly_limit
-                                    .as_deref()
-                                    .map(|amount| money("yearly_limit", amount))
-                                    .transpose()?,
-                                receipt_threshold: input
-                                    .receipt_threshold
-                                    .as_deref()
-                                    .map(|amount| money("receipt_threshold", amount))
-                                    .transpose()?,
-                            },
-                        )
+                        .create_policy_in(tx, scope, input.company_id, &input.policy()?)
                         .await
                         .map_err(refusal)?;
                     Ok(json!(policy).into())
@@ -557,10 +520,10 @@ fn policy_schema() -> Value {
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"},
         "currency":{"type":"string","maxLength":3},
-        "per_claim_limit":{"type":"string","maxLength":16},
-        "monthly_limit":{"type":"string","maxLength":16},
-        "yearly_limit":{"type":"string","maxLength":16},
-        "receipt_threshold":{"type":"string","maxLength":16}
+        "per_claim_limit":{"type":"string","maxLength":17},
+        "monthly_limit":{"type":"string","maxLength":17},
+        "yearly_limit":{"type":"string","maxLength":17},
+        "receipt_threshold":{"type":"string","maxLength":17}
     }})
 }
 fn end_schema() -> Value {
