@@ -61,7 +61,7 @@ identity never implies a login actor.
 
 Use `company(client, scope, company)` and `working_employee_ids_on(client, scope, company, ids)` inside a port or transaction. They apply the same live-company and working-status rules on that client's view. The ids read is bounded to 1,000 positive ids and returns a current `ReadResult<Vec<i64>>`; it skips names and contacts when you need only membership. Organisation uses these reads so a position scan does not rent nested pool connections or miss a caller's pending employment changes.
 
-`employee_id_by_number_on(client, scope, company, number, on)` answers a device that knows only an employee number. It returns the holder who is working now, or who is `inactive` or `terminated` and whose employment dates cover `on`; an empty date is open. Time clocks use it for punches delivered after a person left.
+`employee_id_by_number_on(client, scope, company, number, on)` answers a device that knows only an employee number. It returns the holder who is working now, or who is `inactive` or `terminated` with an end date on or after `on` and no start date after it; without an end date it finds no departed employee. Time clocks use it for punches delivered after a person left.
 
 ### Names and contacts through Core
 

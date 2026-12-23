@@ -589,8 +589,8 @@ impl Workforce {
     /// The employee a device that knows only the number credits with work on
     /// `on`, on the caller's connection or transaction: the holder of the
     /// number who is working now, or who has since left (`inactive` or
-    /// `terminated`) and whose employment dates cover `on`, an empty date
-    /// being open.
+    /// `terminated`) with an end date on or after `on` and no start date
+    /// after it. Without an end date a departed employee is not found.
     pub async fn employee_id_by_number_on(
         &self,
         client: &(impl GenericClient + Sync),

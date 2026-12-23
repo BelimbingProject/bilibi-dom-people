@@ -110,7 +110,7 @@ X-Bilibi-Signature: <hex>
 | `503` | Not recorded for now; send the punch again with a new timestamp and signature |
 | `404` | The public site is off; send the punch again once it is on |
 
-The boundary acts as the named identity `people-time-clock`, which holds only `people.attendance.clock.record`: it is no account or employee and can read, approve or change nothing else. The recorder accepts that identity alone, so a person's grant of the key opens nothing. The company comes from the clock, never from the message, and the employee is the one with that number who is working, or who has since left and was employed on the punch's local date in the attendance time zone (`Workforce::employee_id_by_number_on`). A punch is placed at the clock's clocking location while that location is active, so the location rule asks it for no coordinates. A tenant administrator can stop every clock by denying the identity its capability.
+The boundary acts as the named identity `people-time-clock`, which holds only `people.attendance.clock.record`: it is no account or employee and can read, approve or change nothing else. The recorder accepts that identity alone, so a person's grant of the key opens nothing. The company comes from the clock, never from the message, and the employee is the one with that number who is working, or who has since left with an employment end date on or after the punch's local date in the attendance time zone, and no start date after it (`Workforce::employee_id_by_number_on`). A punch is placed at the clock's clocking location while that location is active, so the location rule asks it for no coordinates. A tenant administrator can stop every clock by denying the identity its capability.
 
 ## Self-service seam
 

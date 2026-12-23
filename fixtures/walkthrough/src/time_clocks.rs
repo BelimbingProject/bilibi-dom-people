@@ -496,6 +496,28 @@ async fn run(url: &str) -> Result<()> {
         "only the punch within the employment was added",
         facts(&client, clock.id).await? == recorded + 1,
     )?;
+    let open_ended = workforce
+        .update_employment(
+            db,
+            &admin,
+            COMPANY,
+            employee,
+            &EmploymentChange {
+                employment_end: Some(None),
+                ..EmploymentChange::at(left.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let body = message("punch-11", &renumbered, "out", "2026-03-05T17:30:00+08:00");
+    let answer = door
+        .deliver(db, TENANT, &renewed.sign(&body), &body, None)
+        .await?;
+    check(
+        "a punch for a departed employee with no end date is refused",
+        answer == Answer::NotHandled(DeliveryError::Refused)
+            && facts(&client, clock.id).await? == recorded + 1,
+    )?;
     workforce
         .update_employment(
             db,
@@ -507,7 +529,7 @@ async fn run(url: &str) -> Result<()> {
                 status: Some(before.status),
                 employment_start: Some(before.employment_start),
                 employment_end: Some(before.employment_end),
-                ..EmploymentChange::at(left.version)
+                ..EmploymentChange::at(open_ended.version)
             },
         )
         .await
