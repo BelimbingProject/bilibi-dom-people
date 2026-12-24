@@ -868,6 +868,17 @@ pub async fn run(url: &str) -> Result<()> {
             return Err(Error::Internal);
         }
     };
+    // Policy reads and writes also need the actor's desk in the company.
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(
+            db,
+            &admin,
+            company.id,
+            admin.actor().person().ok_or(Error::Invalid)?.get(),
+            true,
+        )
+        .await?;
     saved(pg.draft(db, &admin, company.id, &performance_only).await)?;
     saved(
         companies
@@ -889,9 +900,11 @@ pub async fn run(url: &str) -> Result<()> {
         .query_one("SELECT pg_backend_pid()", &[])
         .await?
         .get(0);
+    // The lock a company write takes. FOR UPDATE would also stop the grant
+    // change below, which only proves the company still exists.
     transaction
         .query_one(
-            "SELECT id FROM companies WHERE tenant_id=1 AND id=1 FOR UPDATE",
+            "SELECT id FROM companies WHERE tenant_id=1 AND id=1 FOR NO KEY UPDATE",
             &[],
         )
         .await?;
