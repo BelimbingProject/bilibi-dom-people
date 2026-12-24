@@ -150,13 +150,14 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
     }
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let company = 1;
-    // The full walkthrough archives Company 002 as part of its refusal proofs.
+    // The chooser offers only active companies; the default walkthrough
+    // archives Company 002.
     let switch_company =
         bilibi_people_workforce::authorization::selectable_companies(&**client, &manager, MANAGE)
             .await
             .map_err(|_| Error::Invalid)?
             .into_iter()
-            .find(|choice| choice.id != company)
+            .find(|choice| choice.id != company && choice.status == "active")
             .ok_or(Error::NotFound)?
             .id
             .to_string();
@@ -408,5 +409,5 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
 }
 
 walkthrough_command!("claim-setup", |url, argument| async move {
-    run(url, argument.unwrap_or("prepare")).await
+    run(url, argument.unwrap_or("proof")).await
 });
