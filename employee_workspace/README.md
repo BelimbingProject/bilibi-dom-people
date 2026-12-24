@@ -69,3 +69,13 @@ See [Workforce](../workforce/README.md) for employment creation and directory ow
 ## Queued writes
 
 Profile, portal-access, change-request and review writes check their permission again after Workforce locks the employee and company. Saved-view writes recheck after the company lock too. A permission revoked while a write waits cannot authorize the queued write. The `people-sweep-a` walkthrough command proves this with a queued profile write.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| Employees | `people.employee_workspace.employee.list` | `people.employees.view` |
+| One employee: details, contacts, access, changes | `people.employee_workspace.employee.get` | `people.employees.view` |
+| Saved views | `people.employee_workspace.view.list` | `people.employees.view` |

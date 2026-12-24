@@ -58,7 +58,7 @@ fn parse(input: &Value) -> bilibi_agent_api::Result<(i64, i64, NewEntry)> {
         },
     ))
 }
-fn refusal(error: LeaveError) -> bilibi_agent_api::Error {
+pub(crate) fn refusal(error: LeaveError) -> bilibi_agent_api::Error {
     match error {
         LeaveError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         LeaveError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -301,14 +301,16 @@ impl WriteHandler for RequestWrite {
 }
 fn request_schema(submit: bool) -> Value {
     json!({"type":"object","required":if submit{vec!["company_id","leave_type_id","starts_on","ends_on","request_key"]}else{vec!["company_id","request_id"]},"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1},"leave_type_id":{"type":"integer","minimum":1},
-        "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"note":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160}
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.leave.my.get (your own) or people.leave.request.list (waiting for you)."},"leave_type_id":{"type":"integer","minimum":1,"description":"leave_type.id of an active type in people.leave.my.get."},
+        "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"note":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160,"description":"Any new text for this request; repeat it only to retry the same one."}
     }})
 }
 macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$cap:ident) => {
     Operation{key:$key,title:$title,summary:$title,keywords:&["leave","request"],capability:crate::$cap,input:||request_schema($action=="submit"),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&RequestWrite($action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/leave.request_operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions {operations:&[
+    crate::agent_reads::MY,
+    crate::agent_reads::WAITING,
     request_operation!("people.leave.request.submit","Submit a leave request","submit",SELF_VIEW),
     request_operation!("people.leave.request.cancel","Cancel a leave request","cancel",SELF_VIEW),
     request_operation!("people.leave.request.approve","Approve a leave request","approve",REQUESTS_APPROVE),

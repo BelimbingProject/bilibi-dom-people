@@ -9,7 +9,7 @@ use crate::{
 };
 use bilibi_agent_api::{
     plans::PlanAuthority, Channels, CreatedRecord, Definitions, Guide, Handler, Operation,
-    OperationClient, OperationFuture, PrepareFuture, ReadHandler, WriteHandler, DEFINITIONS,
+    OperationClient, OperationFuture, PrepareFuture, WriteHandler, DEFINITIONS,
 };
 use bilibi_database::{Db, Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
@@ -32,14 +32,14 @@ pub(super) fn bind(facade: Arc<Payroll>) -> bilibi_module_registry::Result<()> {
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static Payroll> {
+pub(crate) fn facade() -> bilibi_agent_api::Result<&'static Payroll> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: PayrollError) -> bilibi_agent_api::Error {
+pub(crate) fn refusal(error: PayrollError) -> bilibi_agent_api::Error {
     match error {
         PayrollError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         PayrollError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -231,7 +231,7 @@ fn contribution(
 }
 
 /// What a plan or list shows about a frozen run without its whole snapshot.
-fn run_plan(run: &Run) -> Value {
+pub(crate) fn run_plan(run: &Run) -> Value {
     let period = &run.snapshot["period"];
     json!({
         "run_id": run.id,
@@ -245,85 +245,6 @@ fn run_plan(run: &Run) -> Value {
         "locked": run.locked_at.is_some(),
         "locked_at": run.locked_at,
     })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompanyInput {
-    company_id: i64,
-}
-
-struct ListRuns;
-impl ReadHandler for ListRuns {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let input = parse::<CompanyInput>(value)?;
-            allow(client, scope, input.company_id, VIEW).await?;
-            let connection = client.sql_client().await?;
-            let runs = facade()?
-                .runs_on(connection, scope, input.company_id)
-                .await
-                .map_err(refusal)?;
-            let output: Vec<Value> = runs.iter().map(run_plan).collect();
-            Ok(json!(output).into())
-        })
-    }
-}
-
-struct ListEmployeeRates;
-impl ReadHandler for ListEmployeeRates {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let input = parse::<CompanyInput>(value)?;
-            allow(client, scope, input.company_id, VIEW).await?;
-            let connection = client.sql_client().await?;
-            let rates = facade()?
-                .employee_rates_on(connection, scope, input.company_id)
-                .await
-                .map_err(refusal)?;
-            Ok(json!(rates).into())
-        })
-    }
-}
-
-struct GetRun;
-impl ReadHandler for GetRun {
-    fn owner(&self) -> &'static str {
-        MODULE
-    }
-    fn call<'a>(
-        &'a self,
-        client: &'a dyn OperationClient,
-        scope: &'a Scope,
-        value: &'a Value,
-    ) -> OperationFuture<'a> {
-        Box::pin(async move {
-            let input = parse::<RunInput>(value)?;
-            allow(client, scope, input.company_id, VIEW).await?;
-            let connection = client.sql_client().await?;
-            let run = facade()?
-                .run_on(connection, scope, input.company_id, input.run_id)
-                .await
-                .map_err(refusal)?;
-            Ok(json!(run).into())
-        })
-    }
 }
 
 fn saved<T: serde::Serialize>(applied: Applied<T>, id: impl FnOnce(&T) -> i64) -> (Value, Value) {
@@ -1092,10 +1013,6 @@ const DOCUMENT_CHANNELS: Channels = Channels::Only {
     reason: "Generating a payroll PDF reserves an Artifact outside the write transaction before linking provenance.",
 };
 
-fn company_schema() -> Value {
-    json!({"type":"object","required":["company_id"],"properties":{"company_id":{"type":"integer","minimum":1}}})
-}
-
 macro_rules! payroll_op {
     ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr) => {
         Operation {
@@ -1119,49 +1036,18 @@ macro_rules! payroll_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/payroll.operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::SETUP,
+            crate::agent_reads::ATTENDANCE,
             payroll_op!("people.payroll.settings.replace", "Replace payroll settings", "settings", MANAGE, settings_schema, &[]),
             payroll_op!("people.payroll.classification.create", "Add a pay classification", "classification", MANAGE, version_schema, &[]),
             payroll_op!("people.payroll.item.create", "Add a pay item", "item", MANAGE, item_schema, &[]),
-            Operation {
-                key: "people.payroll.employee_rate.list",
-                title: "List employee pay rates",
-                summary: "List a company's per-employee pay rates with their items and effective dates.",
-                keywords: &["payroll", "employee", "rate", "salary", "history"],
-                capability: VIEW,
-                input: company_schema,
-                output: || json!({"type": "array", "description": "Rate versions in stable id order: {id, employee_id, item_id, rate, effective_from, effective_to}."}),
-                handler: Handler::Read(&ListEmployeeRates),
-                channels: Channels::Every,
-                step_up: &[],
-            },
+            crate::agent_reads::RATES,
             payroll_op!("people.payroll.employee_rate.create", "Add an employee pay rate", "employee_rate", MANAGE, employee_rate_schema, &[]),
             payroll_op!("people.payroll.period.create", "Add a pay period", "period", MANAGE, period_schema, &[]),
             payroll_op!("people.payroll.mapping.create", "Add a pay-item mapping", "mapping", MANAGE, mapping_schema, &[]),
             payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema, &[]),
-            Operation {
-                key: "people.payroll.run.list",
-                title: "List payroll runs",
-                summary: "List a company's frozen payroll runs with their period, currency and lock state.",
-                keywords: &["payroll", "run", "list", "period", "setup"],
-                capability: VIEW,
-                input: company_schema,
-                output: || json!({"type": "array", "description": "Runs in stable id order: {run_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, locked_at}."}),
-                handler: Handler::Read(&ListRuns),
-                channels: Channels::Every,
-                step_up: &[],
-            },
-            Operation {
-                key: "people.payroll.run.get",
-                title: "Read a payroll run",
-                summary: "Read one frozen payroll run, its snapshot and lock state.",
-                keywords: &["payroll", "run", "read", "detail", "snapshot"],
-                capability: VIEW,
-                input: run_schema,
-                output: || json!({"type": "object", "description": "The run: id, period_id, country, currency, snapshot, locked_at and locked_by_actor_id."}),
-                handler: Handler::Read(&GetRun),
-                channels: Channels::Every,
-                step_up: &[],
-            },
+            crate::agent_reads::RUNS,
+            crate::agent_reads::RUN,
             payroll_op!("people.payroll.run.create", "Create a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),

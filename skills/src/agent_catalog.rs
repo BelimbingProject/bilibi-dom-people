@@ -705,14 +705,14 @@ fn create_category_schema() -> Value {
 fn category_active_schema() -> Value {
     json!({"type":"object","required":["company_id","category_id","active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "category_id":{"type":"integer","minimum":1},
+        "category_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "active":{"type":"boolean"}
     }})
 }
 fn create_skill_schema() -> Value {
     json!({"type":"object","required":["company_id","category_id","code","name","definition"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "category_id":{"type":"integer","minimum":1},
+        "category_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "code":{"type":"string","maxLength":64},
         "name":{"type":"string","maxLength":160},
         "definition":{"type":"string","maxLength":4000},
@@ -724,7 +724,7 @@ fn create_skill_schema() -> Value {
 fn skill_active_schema() -> Value {
     json!({"type":"object","required":["company_id","skill_id","active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "skill_id":{"type":"integer","minimum":1},
+        "skill_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "active":{"type":"boolean"}
     }})
 }
@@ -738,13 +738,13 @@ fn create_scale_schema() -> Value {
 fn scale_id_schema() -> Value {
     json!({"type":"object","required":["company_id","scale_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "scale_id":{"type":"integer","minimum":1}
+        "scale_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."}
     }})
 }
 fn put_level_schema() -> Value {
     json!({"type":"object","required":["company_id","scale_id","level","name","anchor","authority"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "scale_id":{"type":"integer","minimum":1},
+        "scale_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "level":{"type":"integer","minimum":0,"maximum":20},
         "name":{"type":"string","maxLength":160},
         "anchor":{"type":"string","maxLength":2000},
@@ -754,7 +754,7 @@ fn put_level_schema() -> Value {
 fn delete_level_schema() -> Value {
     json!({"type":"object","required":["company_id","scale_id","level"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "scale_id":{"type":"integer","minimum":1},
+        "scale_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "level":{"type":"integer","minimum":0,"maximum":20}
     }})
 }
@@ -763,28 +763,28 @@ fn create_profile_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "code":{"type":"string","maxLength":64},
         "name":{"type":"string","maxLength":160},
-        "scale_id":{"type":"integer","minimum":1}
+        "scale_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."}
     }})
 }
 fn update_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "name":{"type":"string","maxLength":160,"nullable":true},
-        "scale_id":{"type":"integer","minimum":1,"nullable":true}
+        "scale_id":{"type":"integer","minimum":1,"nullable":true,"description":"From people.skills.catalog.get."}
     }})
 }
 fn profile_id_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1}
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."}
     }})
 }
 fn put_item_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","skill_id","required_level","criticality","weight_percent"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
-        "skill_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
+        "skill_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "required_level":{"type":"integer","minimum":0,"maximum":20},
         "criticality":{"type":"string","enum":["critical","essential","development"]},
         "weight_percent":{"type":"string","maxLength":40},
@@ -795,14 +795,14 @@ fn put_item_schema() -> Value {
 fn remove_item_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","item_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "item_id":{"type":"integer","minimum":1}
     }})
 }
 fn move_item_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","item_id","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "item_id":{"type":"integer","minimum":1},
         "direction":{"type":"string","enum":["up","down"]}
     }})
@@ -810,7 +810,7 @@ fn move_item_schema() -> Value {
 fn add_selector_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","target_type"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "target_type":{"type":"string","enum":["company","position"]},
         "position_id":{"type":"integer","minimum":1,"nullable":true}
     }})
@@ -818,21 +818,21 @@ fn add_selector_schema() -> Value {
 fn remove_selector_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","selector_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "selector_id":{"type":"integer","minimum":1}
     }})
 }
 fn publish_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","effective_from"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "effective_from":{"type":"string","format":"date"}
     }})
 }
 fn retire_profile_schema() -> Value {
     json!({"type":"object","required":["company_id","profile_id","effective_to"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "profile_id":{"type":"integer","minimum":1},
+        "profile_id":{"type":"integer","minimum":1,"description":"From people.skills.catalog.get."},
         "effective_to":{"type":"string","format":"date"}
     }})
 }
@@ -860,6 +860,8 @@ macro_rules! op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/skills.catalog_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::catalog::CATALOG,
+            crate::agent_reads::catalog::PROFILE,
             op!("people.skills.category.create", "Create a skill category", "create_category", CATALOG_MANAGE, create_category_schema),
             op!("people.skills.category.set_active", "Activate or deactivate a skill category", "set_category_active", CATALOG_MANAGE, category_active_schema),
             op!("people.skills.skill.create", "Create a skill", "create_skill", CATALOG_MANAGE, create_skill_schema),

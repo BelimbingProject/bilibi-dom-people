@@ -1,5 +1,7 @@
 //! People EmployeeWorkspace, mirroring Bilimbi's EmployeeWorkspace facade.
 mod agent;
+mod agent_reads;
+mod contacts;
 mod contributions;
 
 pub const MODULE: &str = "people/employee_workspace";

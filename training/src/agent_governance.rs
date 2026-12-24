@@ -443,7 +443,7 @@ fn budget_create_schema() -> Value {
 fn budget_supersede_schema() -> Value {
     json!({"type":"object","required":["company_id","budget_id","effective_from","effective_to","amount","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "budget_id":{"type":"integer","minimum":1},
+        "budget_id":{"type":"integer","minimum":1,"description":"From people.training.budget.list."},
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"},
         "amount":{"type":"string","maxLength":40},
@@ -460,7 +460,7 @@ fn plan_body_schema() -> Value {
 }
 fn plan_items_schema() -> Value {
     json!({"type":"array","items":{"type":"object","required":["need","expected_result","target_cohort","responsible_owner","intended_timing","evaluation_approach"],"properties":{
-        "request_id":{"type":"integer","minimum":1,"nullable":true},
+        "request_id":{"type":"integer","minimum":1,"nullable":true,"description":"An approved request from people.training.request.list."},
         "need":{"type":"string","maxLength":4000},
         "expected_result":{"type":"string","maxLength":4000},
         "target_cohort":{"type":"string","maxLength":4000},
@@ -479,7 +479,7 @@ fn plan_create_schema() -> Value {
 fn plan_amend_schema() -> Value {
     json!({"type":"object","required":["company_id","plan_id","plan","items"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "plan_id":{"type":"integer","minimum":1},
+        "plan_id":{"type":"integer","minimum":1,"description":"From people.training.plan.list."},
         "plan":plan_body_schema(),
         "items":plan_items_schema()
     }})
@@ -487,7 +487,7 @@ fn plan_amend_schema() -> Value {
 fn plan_decide_schema() -> Value {
     json!({"type":"object","required":["company_id","plan_id","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "plan_id":{"type":"integer","minimum":1},
+        "plan_id":{"type":"integer","minimum":1,"description":"From people.training.plan.list."},
         "reason":{"type":"string","maxLength":4000}
     }})
 }
@@ -523,7 +523,7 @@ fn eval_policy_schema() -> Value {
 fn prepare_reviews_schema() -> Value {
     json!({"type":"object","required":["company_id","session_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "session_id":{"type":"integer","minimum":1}
+        "session_id":{"type":"integer","minimum":1,"description":"From people.training.attendance.list."}
     }})
 }
 fn company_schema() -> Value {
@@ -534,7 +534,7 @@ fn company_schema() -> Value {
 fn answer_schema() -> Value {
     json!({"type":"object","required":["company_id","review_id","values","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "review_id":{"type":"integer","minimum":1},
+        "review_id":{"type":"integer","minimum":1,"description":"From people.training.my.get, or people.training.effectiveness.get for a direct report."},
         "values":{"type":"object","additionalProperties":true,"x-bilibi-literal-json":true},
         "reason":{"type":"string","maxLength":4000}
     }})
@@ -563,6 +563,10 @@ macro_rules! gov_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/training.governance_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::governance::PLANS,
+            crate::agent_reads::governance::BUDGETS,
+            crate::agent_reads::governance::EFFECTIVENESS,
+            crate::agent_reads::governance::INSIGHTS,
             gov_op!("people.training.learning.currencies.replace", "Replace learning currencies", "currencies", BUDGETS_MANAGE, currencies_schema),
             gov_op!("people.training.budget.create", "Create a training budget policy", "budget_create", BUDGETS_MANAGE, budget_create_schema),
             gov_op!("people.training.budget.supersede", "Supersede a training budget policy", "budget_supersede", BUDGETS_MANAGE, budget_supersede_schema),

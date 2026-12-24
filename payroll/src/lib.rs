@@ -2,6 +2,7 @@
 //! This facade owns authorization, version validation, snapshots and locking.
 mod agent;
 mod agent_input;
+mod agent_reads;
 mod calculation;
 mod contributions;
 mod documents;

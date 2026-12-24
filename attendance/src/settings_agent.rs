@@ -711,7 +711,7 @@ fn status_schema() -> Value {
         &["company_id", "id", "status"],
         json!({
             "company_id":{"type":"integer","minimum":1},
-            "id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"From people.attendance.settings.get, or people.attendance.allowance.list for an allowance."},
             "status":{"type":"string","enum":["active","retired"]}
         }),
     )
@@ -721,7 +721,7 @@ fn end_schema() -> Value {
         &["company_id", "id", "effective_until"],
         json!({
             "company_id":{"type":"integer","minimum":1},
-            "id":{"type":"integer","minimum":1},
+            "id":{"type":"integer","minimum":1,"description":"From people.attendance.settings.get, or people.attendance.allowance.list for an allowance."},
             "effective_until":{"type":"string","format":"date"}
         }),
     )
@@ -731,7 +731,7 @@ fn retire_schema() -> Value {
         &["company_id", "id"],
         json!({
             "company_id":{"type":"integer","minimum":1},
-            "id":{"type":"integer","minimum":1}
+            "id":{"type":"integer","minimum":1,"description":"From people.attendance.settings.get, or people.attendance.allowance.list for an allowance."}
         }),
     )
 }
@@ -739,6 +739,8 @@ fn retire_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/attendance.settings_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::SETTINGS,
+            crate::agent_reads::ALLOWANCES,
             settings_op!("people.attendance.rules.replace", "Replace attendance rules", "rules", RULES_MANAGE, rules_schema),
             settings_op!("people.attendance.shift.create", "Add a shift template", "shift", RULES_MANAGE, shift_schema),
             settings_op!("people.attendance.shift.update", "Edit a shift template", "shift_update", RULES_MANAGE, shift_update_schema),

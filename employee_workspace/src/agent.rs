@@ -28,14 +28,14 @@ pub(super) fn bind(facade: Arc<EmployeeWorkspace>) -> bilibi_module_registry::Re
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static EmployeeWorkspace> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static EmployeeWorkspace> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: WorkspaceError) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: WorkspaceError) -> bilibi_agent_api::Error {
     match error {
         WorkspaceError::Workforce(WorkforceError::Unauthorized) => {
             bilibi_agent_api::Error::Forbidden
@@ -370,7 +370,7 @@ fn field_schema() -> Value {
         "properties": {
             "company_id": {"type": "integer"},
             "employee_id": {"type": "integer"},
-            "version": {"type": "integer"},
+            "version": {"type": "integer", "description": "The version of this part in people.employee_workspace.employee.get."},
             "field": {"type": "string"},
             "value": {"type": "string"}
         }
@@ -396,7 +396,7 @@ fn review_schema() -> Value {
         "properties": {
             "company_id": {"type": "integer"},
             "employee_id": {"type": "integer"},
-            "request_id": {"type": "integer"},
+            "request_id": {"type": "integer", "description": "From change_requests in people.employee_workspace.employee.get."},
             "status": {"type": "string"}
         }
     })
@@ -430,6 +430,9 @@ fn delete_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/employee_workspace.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::LIST,
+            crate::agent_reads::GET,
+            crate::agent_reads::VIEWS,
             Operation {
                 key: "people.employee_workspace.profile.update",
                 title: "Update work profile",

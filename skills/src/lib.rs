@@ -36,6 +36,7 @@ mod agent;
 mod agent_actions;
 mod agent_assessments;
 mod agent_catalog;
+mod agent_reads;
 mod assessment_api;
 mod assessment_types;
 mod assessments;

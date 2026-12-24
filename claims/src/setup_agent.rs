@@ -481,14 +481,14 @@ fn category_schema() -> Value {
 fn active_schema() -> Value {
     json!({"type":"object","required":["company_id","id","active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "id":{"type":"integer","minimum":1},
+        "id":{"type":"integer","minimum":1,"description":"From people.claims.setup.get."},
         "active":{"type":"boolean"}
     }})
 }
 fn claim_type_schema() -> Value {
     json!({"type":"object","required":["company_id","category_id","code","name","receipt_requirement"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "category_id":{"type":"integer","minimum":1},
+        "category_id":{"type":"integer","minimum":1,"description":"From people.claims.setup.get."},
         "code":{"type":"string","maxLength":60},
         "name":{"type":"string","maxLength":120},
         "receipt_requirement":{"type":"string","enum":["always","above_threshold","never"]},
@@ -505,10 +505,10 @@ fn assignment_schema() -> Value {
     }})
 }
 fn members_schema() -> Value {
-    let ids = json!({"type":"array","items":{"type":"integer","minimum":1}});
+    let ids = json!({"type":"array","description":"From people.claims.setup.get.","items":{"type":"integer","minimum":1}});
     json!({"type":"object","required":["company_id","assignment_id","claim_type_ids","employee_ids"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "assignment_id":{"type":"integer","minimum":1},
+        "assignment_id":{"type":"integer","minimum":1,"description":"From people.claims.setup.get."},
         "claim_type_ids":ids,
         "employee_ids":ids
     }})
@@ -516,7 +516,7 @@ fn members_schema() -> Value {
 fn policy_schema() -> Value {
     json!({"type":"object","required":["company_id","claim_type_id","effective_from","currency"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "claim_type_id":{"type":"integer","minimum":1},
+        "claim_type_id":{"type":"integer","minimum":1,"description":"From people.claims.setup.get."},
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"},
         "currency":{"type":"string","maxLength":3},
@@ -529,7 +529,7 @@ fn policy_schema() -> Value {
 fn end_schema() -> Value {
     json!({"type":"object","required":["company_id","id","effective_to"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "id":{"type":"integer","minimum":1},
+        "id":{"type":"integer","minimum":1,"description":"From people.claims.setup.get."},
         "effective_to":{"type":"string","format":"date"}
     }})
 }
@@ -554,6 +554,7 @@ macro_rules! setup_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/claims.setup_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::SETUP,
             setup_op!("people.claims.currencies.replace", "Replace claim currencies", "currencies", currencies_schema),
             setup_op!("people.claims.category.create", "Add a claim category", "category", category_schema),
             setup_op!("people.claims.category.active", "Set a claim category active", "category_active", active_schema),

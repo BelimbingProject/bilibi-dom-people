@@ -33,6 +33,7 @@ pub use evaluation_types::*;
 
 mod agent_catalog;
 mod agent_governance;
+mod agent_reads;
 mod catalog;
 mod clock;
 mod contributions;

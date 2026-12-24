@@ -61,6 +61,18 @@ pub struct Request {
     pub cancelled_at: Option<String>,
     pub inserted_at: String,
 }
+impl Request {
+    /// Whether its employee can still cancel it, as My leave offers.
+    pub(crate) fn cancellable(&self, today: Date) -> bool {
+        self.status == "pending" || self.status == "approved" && self.starts_on > today
+    }
+    /// Whether this account decides it: never the requester, never the employee.
+    pub(crate) fn decidable_by(&self, user: i64, own_employee: Option<i64>) -> bool {
+        self.status == "pending"
+            && self.requested_by_user_id != user
+            && own_employee != Some(self.employee_id)
+    }
+}
 /// An approver's bounded queue row, including the Workforce display name.
 #[derive(Clone, Debug, Serialize)]
 pub struct PendingRequest {

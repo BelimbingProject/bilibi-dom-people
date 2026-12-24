@@ -48,6 +48,7 @@ mod workspace_directory;
 pub use workspace_directory::{DirectoryEmployee, EmploymentType};
 
 pub mod authorization;
+pub mod page_read;
 
 pub use authorization::SelfEmployee;
 pub use contributions::{

@@ -30,14 +30,14 @@ pub(super) fn bind(facade: Arc<Performance>) -> bilibi_module_registry::Result<(
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static Performance> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static Performance> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: PerformanceError) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: PerformanceError) -> bilibi_agent_api::Error {
     match error {
         PerformanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         PerformanceError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -390,6 +390,12 @@ impl WriteHandler for PerformanceWrite {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/performance.operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::MY,
+            crate::agent_reads::REVIEWS,
+            crate::agent_reads::REVIEW,
+            crate::agent_reads::TARGETS,
+            crate::agent_reads::DESCRIPTIONS,
+            crate::agent_reads::PLANNING,
             Operation { key: "people.performance.description.draft", title: "Draft a position description", summary: "Record an immutable position description draft.", keywords: &["performance", "description"], capability: DESCRIPTIONS_MANAGE, input: description_schema, output: || json!({"type": "object"}), handler: Handler::SafeWrite(&PerformanceWrite(Action::DraftDescription)), channels: Channels::Every, step_up: &[] },
             Operation { key: "people.performance.description.publish", title: "Publish a position description", summary: "Publish a draft position description.", keywords: &["performance", "description"], capability: DESCRIPTIONS_MANAGE, input: id_schema, output: || json!({"type": "object"}), handler: Handler::SafeWrite(&PerformanceWrite(Action::PublishDescription)), channels: Channels::Every, step_up: &[] },
             Operation { key: "people.performance.kpi.define", title: "Define a performance measure", summary: "Record a KPI definition.", keywords: &["performance", "kpi"], capability: KPIS_SUBMIT, input: definition_schema, output: || json!({"type": "object"}), handler: Handler::SafeWrite(&PerformanceWrite(Action::DefineKpi)), channels: Channels::Every, step_up: &[] },

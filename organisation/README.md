@@ -39,7 +39,7 @@ records; the schema is private.
 
 ## Agent operations
 
-AI Connect offers reviewed operations for position creation, title versions and parent changes. It also shares the browser's assignment and end operations, `people.organisation.assignment.create` and `people.organisation.assignment.end`. Organisation rechecks the grants listed above under the company lock.
+`people.organisation.position.list` reads the positions, their titles and parents, and who holds them. AI Connect offers reviewed operations for position creation, title versions and parent changes. It also shares the browser's assignment and end operations, `people.organisation.assignment.create` and `people.organisation.assignment.end`. Organisation rechecks the grants listed above under the company lock.
 
 | Key | Required input | Optional input | Result |
 | --- | --- | --- | --- |

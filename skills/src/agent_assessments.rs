@@ -322,8 +322,8 @@ impl WriteHandler for AssessmentWrite {
 fn submit_schema() -> Value {
     json!({"type":"object","required":["company_id","employee_id","skill_id","assessed_level","evidence","request_key"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "employee_id":{"type":"integer","minimum":1},
-        "skill_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment_planning.get."},
+        "skill_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment_planning.get."},
         "assessed_level":{"type":"integer","minimum":0,"maximum":20},
         "evidence":{"type":"string","maxLength":4000},
         "assessed_on":{"type":"string","format":"date","nullable":true},
@@ -337,34 +337,34 @@ fn submit_schema() -> Value {
 fn assessment_id_schema() -> Value {
     json!({"type":"object","required":["company_id","assessment_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "assessment_id":{"type":"integer","minimum":1}
+        "assessment_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment.list."}
     }})
 }
 fn return_schema() -> Value {
     json!({"type":"object","required":["company_id","assessment_id","note"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "assessment_id":{"type":"integer","minimum":1},
+        "assessment_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment.list."},
         "note":{"type":"string","maxLength":2000}
     }})
 }
 fn request_reassessment_schema() -> Value {
     json!({"type":"object","required":["company_id","employee_id","skill_id","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "employee_id":{"type":"integer","minimum":1},
-        "skill_id":{"type":"integer","minimum":1},
+        "employee_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment_planning.get."},
+        "skill_id":{"type":"integer","minimum":1,"description":"From people.skills.assessment_planning.get."},
         "reason":{"type":"string","maxLength":1000}
     }})
 }
 fn reassessment_id_schema() -> Value {
     json!({"type":"object","required":["company_id","request_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "request_id":{"type":"integer","minimum":1}
+        "request_id":{"type":"integer","minimum":1,"description":"A reassessment from people.skills.assessment_planning.get."}
     }})
 }
 fn perform_reassessment_schema() -> Value {
     json!({"type":"object","required":["company_id","request_id","assessed_level","evidence"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "request_id":{"type":"integer","minimum":1},
+        "request_id":{"type":"integer","minimum":1,"description":"A reassessment from people.skills.assessment_planning.get."},
         "assessed_level":{"type":"integer","minimum":0,"maximum":20},
         "evidence":{"type":"string","maxLength":4000},
         "assessed_on":{"type":"string","format":"date","nullable":true},
@@ -397,6 +397,10 @@ macro_rules! op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/skills.assessment_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::assessments::MY,
+            crate::agent_reads::assessments::ASSESSMENTS,
+            crate::agent_reads::assessments::GAPS,
+            crate::agent_reads::assessments::PLANNING,
             op!("people.skills.assessment.submit", "Submit a skill assessment", "submit_assessment", ASSESSMENTS_SUBMIT, submit_schema),
             op!("people.skills.assessment.verify", "Verify a pending skill assessment", "verify_assessment", ASSESSMENTS_REVIEW, assessment_id_schema),
             op!("people.skills.assessment.return", "Return a pending skill assessment", "return_assessment", ASSESSMENTS_REVIEW, return_schema),

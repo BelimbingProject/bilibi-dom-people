@@ -355,7 +355,7 @@ impl WriteHandler for Write {
 }
 fn schema(create: bool) -> Value {
     json!({"type":"object","required":if create {vec!["company_id","request"]}else{vec!["company_id","request_id","reason"]},"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1},"reason":{"type":"string","maxLength":4000},
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.training.my.get for your own, else people.training.request.list."},"reason":{"type":"string","maxLength":4000},
         "request":{"type":"object","required":["need","objective","expected_result","proposed_on","estimated_cost","currency"],"properties":{
             "course_id":{"type":"integer"},"need":{"type":"string"},"objective":{"type":"string"},"expected_result":{"type":"string"},"proposed_on":{"type":"string","format":"date"},"estimated_cost":{"type":"string"},"currency":{"type":"string"}
         }}
@@ -365,6 +365,8 @@ macro_rules! operation { ($key:literal,$title:literal,$action:literal,$cap:ident
     Operation {key:$key,title:$title,summary:$title,keywords:&["learning","request"],capability:$cap,input:||schema($action=="create"),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&Write{action:$action,capability:$cap}),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/training.request_operations",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions {operations:&[
+    crate::agent_reads::requests::MY,
+    crate::agent_reads::requests::REQUESTS,
     operation!("people.training.request.create","Create a learning request","create",REQUESTS_SUBMIT),
     operation!("people.training.request.submit","Submit a learning request","submit",REQUESTS_SUBMIT),
     operation!("people.training.request.cancel","Cancel a learning request","cancel",REQUESTS_SUBMIT),

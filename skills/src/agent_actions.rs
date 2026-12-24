@@ -476,7 +476,7 @@ fn create_action_type_schema() -> Value {
 fn set_action_type_active_schema() -> Value {
     json!({"type":"object","required":["company_id","action_type_id","active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "action_type_id":{"type":"integer","minimum":1},
+        "action_type_id":{"type":"integer","minimum":1,"description":"From people.skills.action_planning.get."},
         "active":{"type":"boolean"}
     }})
 }
@@ -492,7 +492,7 @@ fn propose_action_schema() -> Value {
         "criticality":{"type":"string","enum":["critical","essential","development"],"nullable":true},
         "mandatory":{"type":"boolean","nullable":true},
         "reason":{"type":"string","maxLength":1000,"nullable":true},
-        "action_type_id":{"type":"integer","minimum":1},
+        "action_type_id":{"type":"integer","minimum":1,"description":"From people.skills.action_planning.get."},
         "owner_employee_id":{"type":"integer","minimum":1},
         "coordinator_employee_id":{"type":"integer","minimum":1},
         "provider_employee_id":{"type":"integer","minimum":1,"nullable":true},
@@ -509,20 +509,20 @@ fn propose_action_schema() -> Value {
 fn action_id_schema() -> Value {
     json!({"type":"object","required":["company_id","action_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "action_id":{"type":"integer","minimum":1}
+        "action_id":{"type":"integer","minimum":1,"description":"From people.skills.action.list."}
     }})
 }
 fn action_reason_schema() -> Value {
     json!({"type":"object","required":["company_id","action_id","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "action_id":{"type":"integer","minimum":1},
+        "action_id":{"type":"integer","minimum":1,"description":"From people.skills.action.list."},
         "reason":{"type":"string","maxLength":2000}
     }})
 }
 fn complete_action_schema() -> Value {
     json!({"type":"object","required":["company_id","action_id","evidence","reassessment_due_on"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "action_id":{"type":"integer","minimum":1},
+        "action_id":{"type":"integer","minimum":1,"description":"From people.skills.action.list."},
         "evidence":{"type":"string","maxLength":2000},
         "reassessment_due_on":{"type":"string","format":"date"}
     }})
@@ -530,7 +530,7 @@ fn complete_action_schema() -> Value {
 fn link_action_schema() -> Value {
     json!({"type":"object","required":["company_id","action_id","assessment_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "action_id":{"type":"integer","minimum":1},
+        "action_id":{"type":"integer","minimum":1,"description":"From people.skills.action.list."},
         "assessment_id":{"type":"integer","minimum":1}
     }})
 }
@@ -584,6 +584,9 @@ macro_rules! op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/skills.action_policy_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::actions::ACTIONS,
+            crate::agent_reads::actions::PLANNING,
+            crate::agent_reads::actions::POLICY,
             op!("people.skills.action_type.create", "Create a development action type", "create_action_type", CATALOG_MANAGE, create_action_type_schema),
             op!("people.skills.action_type.set_active", "Activate or deactivate a development action type", "set_action_type_active", CATALOG_MANAGE, set_action_type_active_schema),
             op!("people.skills.action.propose", "Propose a development action", "propose_action", ACTIONS_MANAGE, propose_action_schema),

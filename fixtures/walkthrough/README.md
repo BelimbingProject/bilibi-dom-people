@@ -82,6 +82,7 @@ A proof run on the wrong database can fail like a product fault: a populated one
 | Empty, one each | `issue-89`, `skills-catalog-pages prepare` then `skills-catalog-pages` on the same one, `company-choices`, `composition-source <currency>`, `workforce-settings`, `performance`, `performance-pages`, `progression`, `progression-pages`, `leave-pages`, `payroll-runs`, `payroll_pages`, `training-effectiveness-pages` |
 | After the default walkthrough | `people-sweep-a`, `assessment-pages` |
 | After the default walkthrough, `payroll`, then `payroll_calculation` | `sweep-b` |
+| After any proof above that kept its records | `people-reads` |
 | After `bilibi-web migrate` and `bilibi-web seed` | `one-door` |
 
 Set `BILIBI_ENV=development` for all of them. `issue-89` also needs `BILIBI_ISSUE89_OUT`, `payroll-runs` needs `BILIBI_PAYROLL_RUN_PROOF_OUT`, and `time-clocks` needs `BILIBI_SETTINGS_KEY`. The folder for `BILIBI_TRAINING_PROOF_ROOT` must be private (mode 700). `one-door` reads the invitation from the development mailbox, `BILIBI_MAIL_DIR`, so the seed and the proof must use the same one.

@@ -336,7 +336,7 @@ fn schema(required: &[&str]) -> Value {
     let mut fields = vec!["company_id"];
     fields.extend(required);
     json!({"type":"object","required":fields,"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1},"batch_id":{"type":"integer","minimum":1},"claim_type_id":{"type":"integer","minimum":1},
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get (your own) or people.claims.request.list (everyone else's)."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
         "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
     }})
 }
@@ -344,6 +344,9 @@ macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[
     Operation {key:$key,title:$title,summary:$title,keywords:&["claim"],capability:$cap,input:||schema(&[$($required),*]),output:||json!({"type":["object","array"]}),handler:Handler::SafeWrite(&Write(Action::$action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/claims.agent",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions { operations:&[
+    crate::agent_reads::MY,
+    crate::agent_reads::TEAM,
+    crate::agent_reads::HANDOFF,
     operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency"]),
     operation!("people.claims.request.withdraw","Withdraw a claim",Withdraw,SUBMIT,["request_id"]),
     operation!("people.claims.request.approve","Approve a claim",Approve,APPROVE,["request_id"]),

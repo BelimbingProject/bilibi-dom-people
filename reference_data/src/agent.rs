@@ -30,14 +30,14 @@ pub(super) fn bind(facade: Arc<ReferenceData>) -> bilibi_module_registry::Result
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static ReferenceData> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static ReferenceData> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: WorkforceError) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: WorkforceError) -> bilibi_agent_api::Error {
     match error {
         WorkforceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         WorkforceError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -95,6 +95,7 @@ struct ListedEntry {
     label: String,
     active: bool,
     starter: bool,
+    aliases: Vec<String>,
 }
 
 struct ListEntries;
@@ -139,6 +140,13 @@ impl ReadHandler for ListEntries {
             let rows = ReferenceData::list_entries_on(connection, scope, input.company_id, kind)
                 .await
                 .map_err(refusal)?;
+            let mut aliases: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+            for alias in store::aliases(connection, scope.tenant(), input.company_id)
+                .await
+                .map_err(refusal)?
+            {
+                aliases.entry(alias.entry_id).or_default().push(alias.label);
+            }
             let mut items: Vec<ListedEntry> = Vec::with_capacity(rows.len() + STARTERS.len());
             if kind.is_none() || kind == Some(EMPLOYMENT_TYPE_KIND) {
                 for (code, label) in STARTERS {
@@ -153,6 +161,7 @@ impl ReadHandler for ListEntries {
                             label: label.to_owned(),
                             active: true,
                             starter: true,
+                            aliases: vec![],
                         });
                     }
                 }
@@ -166,6 +175,7 @@ impl ReadHandler for ListEntries {
                         label: row.label,
                         active: row.active,
                         starter: false,
+                        aliases: aliases.remove(&row.id).unwrap_or_default(),
                     });
                 }
             }
@@ -192,6 +202,7 @@ impl ReadHandler for ListEntries {
                         "label": item.label,
                         "active": item.active,
                         "starter": item.starter,
+                        "aliases": item.aliases,
                     }))
                 })
                 .collect();
@@ -460,7 +471,7 @@ fn entry_list_schema() -> Value {
 fn entry_list_output() -> Value {
     json!({
         "type": "array",
-        "description": "Bounded reference entries for the company: {id, kind, code, label, active, starter}. Built-in starter employment types not overridden by the company have id=null and starter=true."
+        "description": "Bounded reference entries for the company: {id, kind, code, label, active, starter, aliases}. id is the entry_id of people.reference_data.alias.add. Built-in starter employment types not overridden by the company have id=null and starter=true."
     })
 }
 fn entry_schema() -> Value {
@@ -491,6 +502,7 @@ macro_rules! operation {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/reference_data.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::EXCEPTIONS,
             Operation {
                 key: "people.reference_data.entry.list",
                 title: "List reference entries",

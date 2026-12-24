@@ -361,3 +361,19 @@ The submission form requires an employee within reach, an active skill, an asses
 The page services mirror Bilimbi `Skills.Web.AssessmentsLive` and `Skills.Web.MySkillsLive` in `src/pk5/`. They read through the Skills facade and submit writes through shared `people.skills.*` operation contracts (`PageWrites` with `Pending::None`, matching PK4 and PK6). They add no schema or production records.
 
 For a disposable browser proof, run the default People walkthrough, then `cargo run -p bilibi-people-walkthrough --bin assessment-pages`. It creates independent review work and proves the page events, including a revoked grant between opening and confirming, long evidence, correction, and account unlinking while My skills stays mounted. Its `browser-records` command adds an approved action and a pending reassessment for My skills. Its `revoke-review`, `restore-review`, `unlink-staff` and `relink-staff` commands support the same two-session checks in Chrome.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| My skills | `people.skills.my.get` | `people.skills.self.view` |
+| Assessments: queue and register | `people.skills.assessment.list` | `people.skills.assessments.view` |
+| Assessments: gaps | `people.skills.gap.list` | `people.skills.assessments.view` |
+| Assessments: who and what to assess | `people.skills.assessment_planning.get` | `people.skills.assessments.view` |
+| Skills catalog | `people.skills.catalog.get` | `people.skills.catalog.view` |
+| One requirement profile | `people.skills.profile.get` | `people.skills.catalog.view` |
+| Development actions | `people.skills.action.list` | `people.skills.actions.view` |
+| Choices for a new action | `people.skills.action_planning.get` | `people.skills.actions.manage` |
+| Skills policy and reminders | `people.skills.policy.get` | `people.skills.policy.manage` |

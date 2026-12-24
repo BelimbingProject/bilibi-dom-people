@@ -27,14 +27,14 @@ pub(super) fn bind(facade: Arc<Progression>) -> bilibi_module_registry::Result<(
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static Progression> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static Progression> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(bilibi_agent_api::Error::Backend(Error::Internal))
 }
 
-fn refusal(error: ProgressionError) -> bilibi_agent_api::Error {
+pub(super) fn refusal(error: ProgressionError) -> bilibi_agent_api::Error {
     match error {
         ProgressionError::Unauthorized => bilibi_agent_api::Error::Forbidden,
         ProgressionError::NotFound => bilibi_agent_api::Error::NotFound,
@@ -264,7 +264,7 @@ fn publish_schema() -> Value {
         "required": ["company_id", "policy_id"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
-            "policy_id": {"type": "integer", "minimum": 1}
+            "policy_id": {"type": "integer", "minimum": 1, "description": "From people.progression.policy.list."}
         }
     })
 }
@@ -272,6 +272,8 @@ fn publish_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/progression.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::MY,
+            crate::agent_reads::POLICIES,
             Operation {
                 key: "people.progression.policy.draft",
                 title: "Record a progression policy draft",

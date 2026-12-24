@@ -10,7 +10,7 @@ Payroll turns a period's pay definitions and attested contributions into a froze
 4. `people.payroll.period.create` for each pay window. Periods cannot overlap, and the pay date is on or after the window end.
 5. Map Leave, Claims and Attendance sources to pay items with `people.payroll.mapping.create` and `people.payroll.attendance_mapping.create`.
 
-Definitions are append-only. Add a new version with new effective dates instead of editing an old one.
+`people.payroll.setup.get` shows all of this in one call, with the ids the next steps need. Definitions are append-only. Add a new version with new effective dates instead of editing an old one.
 
 ## 2. Create the run
 

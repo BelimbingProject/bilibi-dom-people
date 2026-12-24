@@ -21,6 +21,7 @@
 //! The page's `can_manage` only decides which controls render; see
 //! `README.md`.
 mod agent;
+mod agent_reads;
 mod contributions;
 mod port;
 mod store;
