@@ -1,10 +1,7 @@
-//! Bilimbi Skills.Web.PolicyLive: settings, action types and reminder runs.
-//! The brief also exposes the pending reassessments and delivery ledger here.
+//! Bilimbi Skills.Web.PolicyLive: settings, action types, reminder runs and
+//! delivery ledger.
 use super::*;
-use crate::{
-    AssessmentInput, DueReminder, PolicyChanges, ReassessmentView, Reminder, ASSESSMENTS_SUBMIT,
-    CATALOG_MANAGE, POLICY_MANAGE, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT, REMINDERS_SEND,
-};
+use crate::{DueReminder, PolicyChanges, Reminder, CATALOG_MANAGE, POLICY_MANAGE, REMINDERS_SEND};
 use askama::Template;
 use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest};
 use serde_json::json;
@@ -15,23 +12,12 @@ struct Pending {
     detail: String,
 }
 enum Command {
-    Cancel(i64),
-    Perform(i64, AssessmentInput),
     Run,
     Retry,
 }
 impl Command {
-    fn cap(&self) -> &'static str {
-        match self {
-            Self::Cancel(_) => REASSESSMENTS_SUBMIT,
-            Self::Perform(..) => REASSESSMENTS_EXECUTE,
-            _ => REMINDERS_SEND,
-        }
-    }
     fn verb(&self) -> &'static str {
         match self {
-            Self::Cancel(_) => "Cancel request",
-            Self::Perform(..) => "Perform reassessment",
             Self::Run => "Send due reminders",
             Self::Retry => "Retry failed reminders",
         }
@@ -43,19 +29,14 @@ pub(super) struct PolicyPage {
     available: bool,
     policy: Option<crate::Policy>,
     types: Vec<crate::ActionType>,
-    requests: Vec<ReassessmentView>,
     due: Vec<DueReminder>,
     ledger: Vec<Reminder>,
     types_table: Table,
-    requests_table: Table,
     due_table: Table,
     ledger_table: Table,
     can_types: bool,
     can_remind: bool,
-    can_requests: bool,
-    can_perform: bool,
     pending: Option<Pending>,
-    selected_reassessment: Option<i64>,
     flash: Flash,
     policy_draft: HashMap<String, String>,
     type_draft: HashMap<String, String>,
@@ -68,7 +49,6 @@ impl PolicyPage {
             available: false,
             policy: None,
             types: vec![],
-            requests: vec![],
             due: vec![],
             ledger: vec![],
             types_table: Table::new(
@@ -79,17 +59,6 @@ impl PolicyPage {
                     ("code", "Code"),
                     ("provider", "Provider"),
                     ("state", "Status"),
-                    ("controls", "Actions"),
-                ],
-            )?,
-            requests_table: Table::new(
-                "reassessment-requests",
-                "requests_grid",
-                &[
-                    ("employee", "Employee"),
-                    ("skill", "Skill"),
-                    ("reason", "Reason"),
-                    ("due", "Due"),
                     ("controls", "Actions"),
                 ],
             )?,
@@ -122,10 +91,7 @@ impl PolicyPage {
             )?,
             can_types: false,
             can_remind: false,
-            can_requests: false,
-            can_perform: false,
             pending: None,
-            selected_reassessment: None,
             flash: Flash::default(),
             policy_draft: HashMap::new(),
             type_draft: HashMap::new(),
@@ -141,13 +107,10 @@ impl PolicyPage {
         self.available = false;
         self.policy = None;
         self.types.clear();
-        self.requests.clear();
         self.due.clear();
         self.ledger.clear();
         self.can_types = false;
         self.can_remind = false;
-        self.can_requests = false;
-        self.can_perform = false;
         if let Some(c) = self.company.selected.as_ref() {
             match self.core.skills.policy(db, scope, c.id).await {
                 Ok(p) => {
@@ -165,36 +128,12 @@ impl PolicyPage {
                     .company
                     .allowed(db, &self.core, scope, REMINDERS_SEND)
                     .await;
-                self.can_requests = self
-                    .company
-                    .allowed(db, &self.core, scope, REASSESSMENTS_SUBMIT)
-                    .await
-                    || self
-                        .company
-                        .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
-                        .await;
-                self.can_perform = self
-                    .company
-                    .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
-                    .await
-                    && self
-                        .company
-                        .allowed(db, &self.core, scope, ASSESSMENTS_SUBMIT)
-                        .await;
                 self.types = self
                     .core
                     .skills
                     .list_action_types(db, scope, c.id)
                     .await
                     .unwrap_or_default();
-                if self.can_requests {
-                    self.requests = self
-                        .core
-                        .skills
-                        .pending_reassessments(db, scope, c.id)
-                        .await
-                        .unwrap_or_default();
-                }
                 if self.can_remind {
                     self.due = self
                         .core
@@ -216,8 +155,6 @@ impl PolicyPage {
         }
         if changed {
             self.types_table.load(&self.types, |t| t.id.to_string());
-            self.requests_table
-                .load(&self.requests, |r| r.request.id.to_string());
             self.due_table.load(&self.due, |r| {
                 format!("{}-{}-{:?}", r.rule, r.skill_id, r.employee_id)
             });
@@ -230,12 +167,7 @@ impl PolicyPage {
             .company
             .allowed(db, &self.core, scope, POLICY_MANAGE)
             .await
-            && (self.company.allowed(db, &self.core, scope, cap).await
-                || (cap == REASSESSMENTS_SUBMIT
-                    && self
-                        .company
-                        .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
-                        .await));
+            && (cap == POLICY_MANAGE || self.company.allowed(db, &self.core, scope, cap).await);
         if !ok {
             self.pending = None;
             self.flash
@@ -254,22 +186,12 @@ impl PolicyPage {
         match text(payload, "type") {
             "clear-flash" => self.flash.clear(payload),
             "types_grid" => self.types_table.event(payload)?,
-            "requests_grid" => self.requests_table.event(payload)?,
             "due_grid" => self.due_table.event(payload)?,
             "ledger_grid" => self.ledger_table.event(payload)?,
             "dismiss_confirm" => self.pending = None,
-            "hide_reassessment" => self.selected_reassessment = None,
-            "show_reassessment" => {
-                self.load(db, scope, false).await?;
-                self.selected_reassessment = id(payload, "id").filter(|id| {
-                    self.can_perform && self.requests.iter().any(|r| r.request.id == *id)
-                });
-                return Ok(false);
-            }
             "select_company" => {
                 self.company.id = id(payload, "company_id");
                 self.pending = None;
-                self.selected_reassessment = None;
                 self.policy_draft.clear();
                 self.type_draft.clear();
                 return Ok(true);
@@ -373,71 +295,6 @@ impl PolicyPage {
                 );
                 return Ok(true);
             }
-            "cancel_reassessment" | "perform_reassessment" => {
-                let perform = text(payload, "type") == "perform_reassessment";
-                if !self
-                    .authorize(
-                        db,
-                        scope,
-                        if perform {
-                            REASSESSMENTS_EXECUTE
-                        } else {
-                            REASSESSMENTS_SUBMIT
-                        },
-                    )
-                    .await
-                {
-                    return Ok(true);
-                }
-                if perform && !self.authorize(db, scope, ASSESSMENTS_SUBMIT).await {
-                    return Ok(true);
-                }
-                self.load(db, scope, false).await?;
-                let Some(r) = self
-                    .requests
-                    .iter()
-                    .find(|r| Some(r.request.id) == id(payload, "id"))
-                else {
-                    self.flash.error("That item is no longer pending.");
-                    return Ok(false);
-                };
-                let command = if perform {
-                    let Ok(level) = text(payload, "assessed_level").parse::<i32>() else {
-                        self.flash.error("Check the entered values.");
-                        return Ok(false);
-                    };
-                    let evidence = text(payload, "evidence");
-                    if evidence.trim().is_empty() {
-                        self.flash.error("Evidence is required.");
-                        return Ok(false);
-                    }
-                    let Ok(assessed_on) = date(text(payload, "assessed_on")) else {
-                        self.flash.error("Check the entered values.");
-                        return Ok(false);
-                    };
-                    Command::Perform(
-                        r.request.id,
-                        AssessmentInput {
-                            assessed_level: level,
-                            evidence: evidence.chars().take(2001).collect(),
-                            assessed_on,
-                            ..AssessmentInput::default()
-                        },
-                    )
-                } else {
-                    Command::Cancel(r.request.id)
-                };
-                self.pending = Some(Pending {
-                    company: self.company.id.unwrap_or_default(),
-                    command,
-                    detail: format!(
-                        "{} · {} · {}",
-                        r.employee_name,
-                        r.skill_name.as_deref().unwrap_or_default(),
-                        r.request.reason
-                    ),
-                });
-            }
             "run_reminders" | "retry_reminders" => {
                 if !self.authorize(db, scope, REMINDERS_SEND).await {
                     return Ok(true);
@@ -448,62 +305,11 @@ impl PolicyPage {
             "confirm" => {
                 if let Some(p) = self.pending.take() {
                     if Some(p.company) != self.company.id
-                        || !self.authorize(db, scope, p.command.cap()).await
+                        || !self.authorize(db, scope, REMINDERS_SEND).await
                     {
                         return Ok(true);
                     }
                     match p.command {
-                        Command::Cancel(id) => {
-                            let (ev, op) = if self
-                                .company
-                                .allowed(db, &self.core, scope, REASSESSMENTS_EXECUTE)
-                                .await
-                            {
-                                (
-                                    "cancel_reassessment_managed",
-                                    "people.skills.reassessment.cancel_managed",
-                                )
-                            } else {
-                                ("cancel_reassessment", "people.skills.reassessment.cancel")
-                            };
-                            policy_result(
-                                &mut self.flash,
-                                self.core
-                                    .submit(
-                                        db,
-                                        scope,
-                                        credential,
-                                        ev,
-                                        op,
-                                        json!({"company_id": p.company, "request_id": id}),
-                                    )
-                                    .await,
-                                "Reassessment request cancelled.",
-                            );
-                        }
-                        Command::Perform(id, input) => {
-                            if self.authorize(db, scope, ASSESSMENTS_SUBMIT).await {
-                                let body = json!({
-                                    "company_id": p.company, "request_id": id, "assessed_level": input.assessed_level,
-                                    "evidence": input.evidence, "assessed_on": input.assessed_on.map(|d| d.to_string()),
-                                    "valid_until": input.valid_until.map(|d| d.to_string()), "method": input.method, "notes": input.notes,
-                                });
-                                policy_result(
-                                    &mut self.flash,
-                                    self.core
-                                        .submit(
-                                            db,
-                                            scope,
-                                            credential,
-                                            "perform_reassessment",
-                                            "people.skills.reassessment.perform",
-                                            body,
-                                        )
-                                        .await,
-                                    "Reassessment submitted.",
-                                );
-                            }
-                        }
                         Command::Run => {
                             policy_result(
                                 &mut self.flash,
@@ -675,73 +481,6 @@ impl PolicyPage {
         }
         section("skills-action-types", "Development action types", body)
     }
-    fn requests(&self) -> Result<Html> {
-        if !self.can_requests {
-            return Ok(Html::EMPTY);
-        }
-        let rows = self
-            .requests
-            .iter()
-            .map(|r| {
-                let mut controls = button("cancel_reassessment", "Cancel", r.request.id)?;
-                if self.can_perform {
-                    if self.requests_table.compact() {
-                        controls.push(&button(
-                            "show_reassessment",
-                            "Perform reassessment",
-                            r.request.id,
-                        )?);
-                    } else {
-                        controls.push(&reassessment_form(r, self.company.today)?);
-                    }
-                }
-                Ok(row("reassessment-request", r.request.id)
-                    .slot("employee", Html::text(&r.employee_name))
-                    .slot(
-                        "skill",
-                        Html::text(r.skill_name.as_deref().unwrap_or_default()),
-                    )
-                    .slot("reason", Html::text(&r.request.reason))
-                    .slot(
-                        "due",
-                        Html::text(&r.request.due_on.map(|d| d.to_string()).unwrap_or_default()),
-                    )
-                    .slot("controls", controls))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut body = section(
-            "skills-reassessments",
-            "Reassessment requests",
-            self.requests_table.render(
-                "Reassessment requests",
-                rows,
-                "No reassessment requests are waiting.",
-            )?,
-        )?;
-        if self.requests_table.compact() && self.can_perform {
-            if let Some(r) = self
-                .selected_reassessment
-                .and_then(|id| self.requests.iter().find(|r| r.request.id == id))
-            {
-                let mut detail = record_facts(
-                    "reassessment-detail-facts",
-                    &[
-                        ("Employee", r.employee_name.clone()),
-                        ("Skill", r.skill_name.clone().unwrap_or_default()),
-                        ("Reason", r.request.reason.clone()),
-                    ],
-                )?;
-                detail.push(&reassessment_form(r, self.company.today)?);
-                detail.push(&button("hide_reassessment", "Close", r.request.id)?);
-                body.push(&section(
-                    &format!("reassessment-detail-{}", r.request.id),
-                    "Reassessment",
-                    detail,
-                )?);
-            }
-        }
-        Ok(body)
-    }
 
     fn reminders(&self) -> Result<Html> {
         if !self.can_remind {
@@ -837,7 +576,6 @@ impl PolicyPage {
             render(&PolicyLayout {
                 policy: self.policy_form()?,
                 types: self.types()?,
-                requests: self.requests()?,
                 reminders: self.reminders()?,
             })?
         };
@@ -926,7 +664,6 @@ impl LiveState<Scope, Error> for PolicyPage {
                 LiveInput::Params(q) => {
                     self.company.id = params::positive_id(q.get("company_id").map(String::as_str));
                     self.pending = None;
-                    self.selected_reassessment = None;
                     self.policy_draft.clear();
                     self.type_draft.clear();
                     true
@@ -937,7 +674,7 @@ impl LiveState<Scope, Error> for PolicyPage {
             Ok(LiveBody {
                 html: self.render()?,
                 query: self.company.query(),
-                rows: self.types.len() + self.requests.len() + self.ledger.len(),
+                rows: self.types.len() + self.ledger.len(),
                 ..LiveBody::default()
             })
         })
@@ -949,7 +686,6 @@ impl LiveState<Scope, Error> for PolicyPage {
 struct PolicyLayout {
     policy: Html,
     types: Html,
-    requests: Html,
     reminders: Html,
 }
 
@@ -990,29 +726,4 @@ fn type_toggle(kind: &crate::ActionType) -> Result<Html> {
         body,
         actions: Html::EMPTY,
     })
-}
-
-fn reassessment_form(r: &ReassessmentView, today: jiff::civil::Date) -> Result<Html> {
-    form(
-        &format!("reassessment-form-{}", r.request.id),
-        "perform_reassessment",
-        vec![
-            hidden("id", r.request.id),
-            field("assessed_level", "Assessed level")
-                .id(format!("reassessment-level-{}", r.request.id))
-                .kind(InputKind::Number)
-                .attr("min", "0")
-                .attr("max", "20")
-                .required(),
-            field("evidence", "Evidence")
-                .id(format!("reassessment-evidence-{}", r.request.id))
-                .attr("maxlength", "2000")
-                .required(),
-            field("assessed_on", "Assessed on")
-                .id(format!("reassessment-date-{}", r.request.id))
-                .kind(InputKind::Date)
-                .value(today.to_string()),
-        ],
-        "Perform reassessment",
-    )
 }

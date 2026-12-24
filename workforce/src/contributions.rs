@@ -6,17 +6,12 @@
 use crate::{Workforce, EMPLOYEE_STATUSES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
-use bilibi_module_registry::{
-    contributions::{Access, Method, PageWrites, Pending, Route, PAGE_WRITES, ROUTES},
-    Contribution, Layer, Module, Provenance, Service,
-};
+use bilibi_module_registry::{Contribution, Layer, Module, Provenance, Service};
 use bilibi_settings::{Definition, Editor, ScopeKind, Setting, Validator, ValueType, DEFINITIONS};
-use bilibi_tenancy::Scope;
-use bilibi_ui::page::PageService;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Edits a company's working statuses (`/people/workforce/settings`).
+/// Edits a company's working statuses.
 pub const SETTINGS_MANAGE: &str = "people.workforce.settings.manage";
 /// Reads an employee's private employment facts, at any status.
 pub const EMPLOYMENT_VIEW: &str = "people.workforce.employment.view";
@@ -78,12 +73,6 @@ inventory::submit! {
                 crate::agent::bind(facade.clone())?;
                 Ok(facade)
             },
-        }, Service {
-            id: PAGES,
-            factory: |services| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(
-                services.get(SERVICE)?,
-                services.get(bilibi_agent_api::page::SERVICE)?,
-            ))))),
         }],
     }
 }
@@ -125,21 +114,6 @@ inventory::submit! { Contribution::new(DEFINITIONS, WORKING_STATUSES_KEY, proven
     editor: Some(Editor { group: "People", label: "Working employee statuses", help: "Employee statuses People treats as working staff for this company.", capability: Some(SETTINGS_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
-// Bilimbi Workforce.Web.SettingsLive; this page has no menu leaf.
-pub(crate) const PAGES: &str = "people/workforce.pages";
-inventory::submit! {
-    Contribution::new(ROUTES, "people/workforce.settings", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
-        method: Method::Get, path: "/people/workforce/settings", service: PAGES, operation: "settings",
-        access: Access::Capability(SETTINGS_MANAGE), framed: true,
-    })
-}
-inventory::submit! {
-    Contribution::new(PAGE_WRITES, PAGES, provenance!(), &PageWrites {
-        service: PAGES,
-        contracts: &[("save_statuses", "people.workforce.working_statuses.replace")],
-        pending: Pending::None,
-    })
-}
 inventory::submit! {
     Contribution::new(bilibi_ports::PORTS, crate::DIRECTORY_PORT, provenance!(), &bilibi_ports::Port {
         provider: &crate::directory_port::DirectoryPort,

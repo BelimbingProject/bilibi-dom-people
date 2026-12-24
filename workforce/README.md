@@ -10,7 +10,7 @@ through this module's facade; none of them reads its table. This README is
 the owner contract; the Bilimbi source it ports is
 [`workforce/docs/README.md`](https://github.com/BelimbingProject/b-dom-people/blob/main/workforce/docs/README.md).
 
-The settings page is `/people/workforce/settings`. The People connector reads company identities and bounded employee and position pages through `people/workforce.directory`.
+The People connector reads company identities and bounded employee and position pages through `people/workforce.directory`.
 
 ## Public API
 
@@ -292,8 +292,7 @@ stores it in canonical order. Only employees in the company's working
 statuses are exposed by the working-staff reads, both as employees and as
 supervisor references, resolved as self-employees, and accepted as
 supervisors. Operators holding the settings capability edit it per company
-at `/people/workforce/settings` once PW2 lands the page; until then through
-the Settings editor.
+through System Settings (or AI Connect via `people.workforce.working_statuses.replace`).
 
 ## Database
 
@@ -361,14 +360,6 @@ Sibling People workflows can call `lock_working_employee(tx, scope, company, emp
 
 `prove_self_or_direct_report` is the object-safe subject check for an Artifacts owner callback. The owner first checks its own capability and supplies the live scope Artifacts re-proved. The caller holds the company lock across the file operation and the self employment lock for self-service. Workforce resolves the working statuses through Settings, then checks the linked employment and subject on the callback transaction. It avoids taking the caller's locks again on a second connection. The method proves identity and relationship only; it grants no application permission and exposes no employment facts.
 
-## Workforce settings page
-
-Open `/people/workforce/settings` with `people.workforce.settings.manage` to choose a company and the employee statuses it treats as working staff. The company chooser offers active companies you may manage through `authorization::company_choices`. An already-selected pending or suspended company stays named and keeps its existing read and write rules; an archived company is never offered. Its selection is kept in `company_id` in the address, so Back and reload restore it. The page has no menu leaf, matching Bilimbi.
-
-Save requires at least one of Pending, Probation, Active, Inactive and Terminated. The page and AI Connect both use `people.workforce.working_statuses.replace`. The write checks permission again inside its mutation transaction and holds the writable company lock before saving through Base Settings. Success says “Working statuses saved.”; an empty selection says “Choose at least one employee status.” A revoked grant or archived company refuses the next save. Settings and employment writes recheck their permission after obtaining the company lock, including a write that waited while its grant was revoked.
-
-Readers who also hold `people.workforce.employment.view` see employment totals, working staff totals and the five status counts in a FlexTable. The table supports column selection, reordering and compact rows; there is no sort, search or paging in Bilimbi's section. It shows zero counts too. Legacy claiming and exception lists do not apply to Bilibi's fresh schema.
-
 ## Connector directory port
 
 The provider is `people/workforce.directory`. Call it through Base Ports with the caller's sealed scope and connection or transaction. **The connector declares only `base/ports`; it never depends on this crate or reads People tables.** The same tenant and live-company proofs as the Workforce read facade apply on every call. These public directory reads need no additional Workforce capability, as in Bilimbi; private employment facts and settings writes keep their own grants. Core still masks contacts the reader may not see.
@@ -428,13 +419,11 @@ Unknown reads or fields, malformed values, out-of-range page sizes and invalid o
 
 ## PW2 proof
 
-Run `cargo run -p bilibi-people-walkthrough --bin workforce-settings -- setup` against an empty disposable database. The PW2 block exported at the end of `fixtures/walkthrough/src/lib.rs` exercises this port: both company axes, one-row employee pages, stable watermarks, bounded continuation, mismatched cursors, Core contact permissions, pending Core contact changes on the caller’s transaction, archived-company refusals and the Organisation pass-through. Open the settings page as the fixture administrator to exercise company selection, status saves, empty-selection refusal and the counts table.
-
-While the manager’s page stays open, run the same binary with `revoke` or `restore` to change its settings grant through Authz. The `archive` action archives Company 004 through Core for a mounted-page refusal check. These controls are fixture commands, never application routes.
+Run `cargo run -p bilibi-people-walkthrough --bin workforce-settings -- setup` against an empty disposable database. The PW2 block exercises the connector directory port: both company axes, one-row employee pages, stable watermarks, bounded continuation, mismatched cursors, Core contact permissions, pending Core contact changes on the caller’s transaction, archived-company refusals and the Organisation pass-through.
 
 ## People sweep A
 
-Run the default People walkthrough on a fresh disposable database, then run `cargo run -p bilibi-people-walkthrough --bin people-sweep-a` on that database. The sweep keeps pages mounted, revokes each write permission through Authz, sends the next event with the original signed-in scope, and restores permission. A refusal must leave the page usable. It covers the Employees directory and detail page, Workforce settings, People references, Organisation, the four Attendance settings pages, Rosters, Attendance approvals, Leave policies, Claims and Claim policies.
+Run the default People walkthrough on a fresh disposable database, then run `cargo run -p bilibi-people-walkthrough --bin people-sweep-a` on that database. The sweep keeps pages mounted, revokes each write permission through Authz, sends the next event with the original signed-in scope, and restores permission. A refusal must leave the page usable. It covers the Employees directory and detail page, People references, Organisation, the four Attendance settings pages, Rosters, Attendance approvals, Leave policies, Claims and Claim policies.
 
 The same command probes the append-only Leave ledger and Leave and Claim histories, immutable published Skills scales and published profile history, overlapping leave slots, and overlapping substantive assignments. Every probe requires a real record and its expected PostgreSQL error code. Each probe rolls back, so a missing guard fails the proof without changing the records used for browser checks.
 

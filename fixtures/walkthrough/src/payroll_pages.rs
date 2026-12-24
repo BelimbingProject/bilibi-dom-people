@@ -555,11 +555,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 .country
                 == "proof",
     )?;
-    let html = pages.0.render(request!("mappings", &manager)).await?.html;
-    prove(
-        "mapping variant focuses the shared section",
-        html.contains("id=\"payroll-mappings-section\" tabindex=\"-1\" autofocus"),
-    )?;
     attendance
         .create_allowance_rule(
             db,

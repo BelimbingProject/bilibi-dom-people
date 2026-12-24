@@ -1,8 +1,7 @@
 //! People settings (`people/settings`, Bilimbi `Bilimbi.People.Settings`):
 //! the People navigation outline. It contributes the `people` menu root and
-//! the seven groups every other People module hangs its leaves on, with
-//! Bilimbi's IDs, labels, icons and orders verbatim. It owns no table, no
-//! page and no service.
+//! the five groups every other People module hangs its leaves on. It owns no
+//! table, no page and no service.
 //!
 //! Base Menu hides a container without a visible child, so the People root
 //! and its groups stay out of the sidebar until a module contributes a leaf
@@ -15,14 +14,12 @@ pub const MODULE: &str = "people/settings";
 
 /// The People root (`people`), the parent of every group below.
 pub const ROOT: &str = "people";
-/// The seven groups under the root, in Bilimbi's order: `(id, label, order)`.
-pub const GROUPS: [(&str, &str, i32); 7] = [
+/// The five groups under the root: `(id, label, order)`.
+pub const GROUPS: [(&str, &str, i32); 5] = [
     ("people.my_work", "My work", 10),
     ("people.team", "Team", 20),
-    ("people.time_and_expenses", "Time and expenses", 30),
     ("people.development", "Development", 40),
     ("people.payroll", "Payroll", 50),
-    ("people.reports", "Reports", 80),
     ("people.settings", "Settings", 90),
 ];
 
@@ -61,12 +58,6 @@ bilibi_menu::contribute!(
 );
 bilibi_menu::contribute!(
     "people/settings",
-    MenuItem::container("people.time_and_expenses", "Time and expenses")
-        .under("people")
-        .order(30)
-);
-bilibi_menu::contribute!(
-    "people/settings",
     MenuItem::container("people.development", "Development")
         .under("people")
         .order(40)
@@ -76,12 +67,6 @@ bilibi_menu::contribute!(
     MenuItem::container("people.payroll", "Payroll")
         .under("people")
         .order(50)
-);
-bilibi_menu::contribute!(
-    "people/settings",
-    MenuItem::container("people.reports", "Reports")
-        .under("people")
-        .order(80)
 );
 bilibi_menu::contribute!(
     "people/settings",

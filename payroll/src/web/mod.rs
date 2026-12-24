@@ -79,7 +79,7 @@ impl Core {
 impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
-            "setup" | "mappings" => Some("Payroll setup"),
+            "setup" => Some("Payroll setup"),
             "attendance_mappings" => Some("Attendance pay-item mappings"),
             _ => None,
         }
@@ -249,9 +249,6 @@ struct State {
     drafts: HashMap<String, Draft>,
     tables: HashMap<&'static str, Table>,
     today: Date,
-    focus_pending: bool,
-    focus_sender: tokio::sync::broadcast::Sender<Change>,
-    focus_receiver: Option<tokio::sync::broadcast::Receiver<Change>>,
     display: bilibi_datetime::DisplayContext,
 }
 impl State {
@@ -260,10 +257,9 @@ impl State {
         operation: &'static str,
         query: &HashMap<String, String>,
     ) -> Result<Self> {
-        if !["setup", "mappings", "attendance_mappings"].contains(&operation) {
+        if !["setup", "attendance_mappings"].contains(&operation) {
             return Err(Error::NotFound);
         }
-        let (focus_sender, focus_receiver) = tokio::sync::broadcast::channel(1);
         let mut tables = HashMap::new();
         for (key, cols) in [
             (
@@ -365,9 +361,6 @@ impl State {
             flash: Flash::default(),
             drafts: HashMap::new(),
             tables,
-            focus_pending: operation == "mappings",
-            focus_sender,
-            focus_receiver: (operation == "mappings").then_some(focus_receiver),
             display: bilibi_datetime::DisplayContext::anonymous(),
             today: Date::ZERO,
         })
@@ -746,12 +739,6 @@ impl State {
     }
 }
 impl LiveState<Scope, Error> for State {
-    fn subscriptions(&mut self) -> Vec<Subscription> {
-        self.focus_receiver
-            .take()
-            .map(|receiver| vec![Subscription { receiver }])
-            .unwrap_or_default()
-    }
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             match request.input {
@@ -768,24 +755,7 @@ impl LiveState<Scope, Error> for State {
                 LiveInput::Refresh => {}
             }
             self.load(request.db, request.scope).await?;
-            // The first live patch restores scroll after native autofocus.
-            // A same-document fragment navigation runs after that patch and
-            // preserves company queries and framed-page state without JS here.
-            let redirect = if self.focus_pending && self.setup.is_some() {
-                self.focus_pending = false;
-                // A fragment redirect does not replace the document. Follow
-                // it with a normal read so the live host settles its initial
-                // progress indicator in frames as well as in the full shell.
-                let _ = self.focus_sender.send(Change {
-                    tenant: request.scope.tenant(),
-                    user: None,
-                });
-                Some("#payroll-mappings-section".into())
-            } else {
-                None
-            };
             Ok(LiveBody {
-                redirect,
                 html: self.render()?,
                 query: self
                     .company_id

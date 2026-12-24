@@ -154,28 +154,10 @@ page!(
     VIEW
 );
 page!(
-    "people/payroll.mappings",
-    "/people/payroll/setup/mappings",
-    "mappings",
-    VIEW
-);
-page!(
     "people/payroll.attendance_mappings",
     "/people/payroll/attendance-mappings",
     "attendance_mappings",
     ATTENDANCE_MAPPINGS_MANAGE
-);
-bilibi_menu::contribute!(
-    "people/payroll",
-    bilibi_menu::MenuItem::page(
-        "people.payroll.mappings",
-        "Pay-item mappings",
-        "/people/payroll/setup/mappings"
-    )
-    .icon("squares-2x2")
-    .under("people.payroll")
-    .requires(bilibi_menu::Requirement::Capability(VIEW))
-    .order(20)
 );
 bilibi_menu::contribute!(
     "people/payroll",

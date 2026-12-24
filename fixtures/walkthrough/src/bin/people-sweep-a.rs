@@ -90,12 +90,6 @@ async fn main() -> Result<()> {
             json!({"type":"request_change"}),
         ),
         (
-            "people/workforce.pages",
-            "settings",
-            "people.workforce.settings.manage",
-            json!({"type":"save_statuses","statuses[active]":"true"}),
-        ),
-        (
             "people/reference_data.pages",
             "references",
             "people.references.manage",

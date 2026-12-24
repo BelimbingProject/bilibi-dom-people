@@ -1,4 +1,4 @@
-//! What the Workforce settings page shows, as an AI Connect read.
+//! Working employee statuses and headcount, as an AI Connect read.
 use super::{facade, refusal};
 use crate::{
     page_read::{self as page, PageCompany, PageRead},

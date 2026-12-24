@@ -143,9 +143,6 @@ async fn main() -> Result<()> {
         CATALOG_MANAGE,
         POLICY_MANAGE,
         REMINDERS_SEND,
-        REASSESSMENTS_SUBMIT,
-        REASSESSMENTS_EXECUTE,
-        ASSESSMENTS_SUBMIT,
     ] {
         grants
             .set_direct(
@@ -186,22 +183,6 @@ async fn main() -> Result<()> {
         .into_iter()
         .find(|s| s.active)
         .ok_or(Error::Internal)?;
-    if mode == "request" {
-        saved(
-            skills
-                .request_reassessment(
-                    db,
-                    &manager,
-                    1,
-                    employee,
-                    skill.id,
-                    "PK6 browser reassessment",
-                )
-                .await,
-        )?;
-        println!("PK6 browser reassessment requested");
-        return Ok(());
-    }
     if mode == "archive-company-three" {
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?

@@ -21,14 +21,14 @@ inventory::submit! {Contribution::new(ROUTES,"people/training.insights",PROVENAN
 bilibi_menu::contribute!(
     "people/training",
     MenuItem::page(
-        "people.reports.learning_insights",
+        "people.learning_insights",
         "Learning insights",
         "/people/training/insights"
     )
     .icon("chart-bar")
-    .under("people.reports")
+    .under("people")
     .requires(Requirement::Capability(INSIGHTS_VIEW))
-    .order(20)
+    .order(80)
 );
 pub(crate) struct Pages(pub Arc<Training>);
 impl Page<Scope, Error> for Pages {

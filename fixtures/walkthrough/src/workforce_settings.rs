@@ -1,4 +1,4 @@
-//! PW2 running-system proofs through Workforce, Base Ports and live page events.
+//! PW2 running-system proofs through Workforce and Base Ports.
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_database_pool::pool;
@@ -8,36 +8,17 @@ use bilibi_people_workforce::{
 };
 use bilibi_ports::{PortError, Ports};
 use bilibi_tenancy::Scope;
-use bilibi_ui::page::{LiveBody, LiveInput, LiveRequest, LiveState, PageRequest, PageService};
-use serde_json::{json, Value};
-use std::{collections::HashMap, ops::Deref, sync::Arc};
+use serde_json::json;
+use std::sync::Arc;
 
-struct Session {
-    scope: Scope,
-    token: String,
-}
-impl Deref for Session {
-    type Target = Scope;
-    fn deref(&self) -> &Self::Target {
-        &self.scope
-    }
-}
-async fn sign_in(
-    db: &mut bilibi_database::Db,
-    services: &Services,
-    email: &str,
-) -> Result<Session> {
+async fn sign_in(db: &mut bilibi_database::Db, services: &Services, email: &str) -> Result<Scope> {
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
     let login = users
         .login(db, email, bilibi_walkthrough_fixture::PASSWORD)
         .await
         .map_err(|_| Error::Invalid)?;
     let conn = db.get().await?;
-    let scope = users.sessions.check(&**conn, &login.token).await?;
-    Ok(Session {
-        scope,
-        token: login.token,
-    })
+    users.sessions.check(&**conn, &login.token).await
 }
 
 fn prove(ok: bool, label: &str) -> Result<()> {
@@ -53,21 +34,6 @@ fn saved<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<T
         eprintln!("PW2 unexpected refusal: {e}");
         Error::Internal
     })
-}
-async fn event(
-    db: &mut bilibi_database::Db,
-    state: &mut dyn LiveState<Scope, Error>,
-    actor: &Session,
-    payload: Value,
-) -> Result<LiveBody> {
-    state
-        .update(LiveRequest {
-            db,
-            scope: &actor.scope,
-            credential: &actor.token,
-            input: LiveInput::Event(&payload),
-        })
-        .await
 }
 
 pub(super) async fn run(url: &str, action: &str) -> Result<()> {
@@ -262,7 +228,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         "one-row SQL page has a continuation and snapshot marker",
     )?;
     let cursor = page["next_cursor"].clone();
-    let third = saved(
+    saved(
         workforce
             .create_employment(
                 db,
@@ -459,156 +425,11 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
             && positions["watermark"] == continued["watermark"],
         "Organisation pages pass through with one observation watermark",
     )?;
-
-    let pages = services.get::<PageService<Scope, Error>>("people/workforce.pages")?;
-    let empty = HashMap::new();
-    let mut state = pages
-        .0
-        .mount(PageRequest {
-            db,
-            operation: "settings",
-            scope: Some(&manager),
-            path: &empty,
-            query: &empty,
-            body: &[],
-            framed: false,
-        })
-        .await?
-        .ok_or(Error::Internal)?;
-    let body = event(db, &mut *state, &manager, json!({"type":"save_statuses"})).await?;
-    prove(
-        body.html.contains("Choose at least one employee status."),
-        "empty selection is a recoverable refusal",
-    )?;
-    let body = event(
-        db,
-        &mut *state,
-        &manager,
-        json!({"type":"save_statuses","company_id":"2","statuses[active]":"true"}),
-    )
-    .await?;
-    prove(
-        body.html.contains("Working statuses saved.")
-            && body.html.contains("workforce-employment-counts")
-            && body.html.contains("Terminated")
-            && body.query.get("company_id").is_some_and(|id| id == "1"),
-        "status save and counts table retain server-owned company selection",
-    )?;
-    let body = event(
-        db,
-        &mut *state,
-        &manager,
-        json!({"type":"counts_grid","op":"zoom_preset","preset":"compact"}),
-    )
-    .await?;
-    prove(
-        body.html.contains("Working statuses saved."),
-        "table events retain success flash",
-    )?;
-    grants
-        .set_direct(
-            db,
-            &admin,
-            1,
-            SETTINGS_MANAGE,
-            Some(bilibi_authz::grants::Direct::Deny),
-        )
-        .await?;
-    let body = event(
-        db,
-        &mut *state,
-        &manager,
-        json!({"type":"save_statuses","statuses[terminated]":"true"}),
-    )
-    .await?;
-    prove(
-        body.html.contains("Working statuses could not be saved.")
-            && saved(workforce.working_statuses(&**c, &admin, 1).await)?.value
-                == Some(vec!["active".into()]),
-        "revoked settings grant refuses the next live event",
-    )?;
-    grants
-        .set_direct(
-            db,
-            &admin,
-            1,
-            SETTINGS_MANAGE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
-    saved(
-        workforce
-            .put_working_statuses(db, &admin, 1, &["probation".into(), "active".into()])
-            .await,
-    )?;
-    grants
-        .set_direct(
-            db,
-            &admin,
-            2,
-            SETTINGS_MANAGE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
-    grants
-        .set_direct(
-            db,
-            &admin,
-            2,
-            bilibi_company::TENANT_WIDE,
-            Some(bilibi_authz::grants::Direct::Allow(
-                bilibi_authz::Reach::All,
-            )),
-        )
-        .await?;
-    // The viewer can save settings but has no grant for private employment counts.
-    let body = pages
-        .0
-        .render(PageRequest {
-            db,
-            operation: "settings",
-            scope: Some(&viewer),
-            path: &empty,
-            query: &empty,
-            body: &[],
-            framed: false,
-        })
-        .await?;
-    prove(
-        !body.html.contains("workforce-employment-counts")
-            && body.html.contains("workforce-settings-form"),
-        "employment counts require their own read grant",
-    )?;
-    event(
-        db,
-        &mut *state,
-        &manager,
-        json!({"type":"select_company","company_id":"3"}),
-    )
-    .await?;
     saved(
         services
             .get::<bilibi_company::CompanyService>(bilibi_company::SERVICE)?
             .archive_company(db, &admin, 3, Some("PW2 archive refusal proof"))
             .await,
-    )?;
-    let archived = event(
-        db,
-        &mut *state,
-        &manager,
-        json!({"type":"save_statuses","statuses[active]":"true"}),
-    )
-    .await?;
-    prove(
-        archived
-            .html
-            .contains("Working statuses could not be saved.")
-            && !archived.html.contains("workforce-settings-form"),
-        "a company archived after selection refuses the next save",
     )?;
     prove(
         matches!(
@@ -624,49 +445,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         ),
         "directory refuses an archived company",
     )?;
-    // More concurrent renders than the pool can serve at once must finish:
-    // an access-check rental cannot be held while the facade rents another.
-    let mut loads = tokio::task::JoinSet::new();
-    for _ in 0..40 {
-        let pages = pages.clone();
-        let scope = manager.clone();
-        let mut work = pool.open();
-        loads.spawn(async move {
-            let empty = HashMap::new();
-            pages
-                .0
-                .render(PageRequest {
-                    db: &mut work,
-                    operation: "settings",
-                    scope: Some(&scope),
-                    path: &empty,
-                    query: &empty,
-                    body: &[],
-                    framed: false,
-                })
-                .await
-                .map(|body| body.html.contains("workforce-settings-form"))
-                .unwrap_or(false)
-        });
-    }
-    let concurrent = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let mut completed = 0;
-        while let Some(result) = loads.join_next().await {
-            if result.unwrap_or(false) {
-                completed += 1;
-            }
-        }
-        completed == 40
-    })
-    .await
-    .unwrap_or(false);
-    loads.abort_all();
-    prove(
-        concurrent,
-        "40 parallel settings renders complete within the pool limit",
-    )?;
-    let _ = third;
-    println!("PW2 browser fixture ready: admin@example.test, manager@example.test and viewer@example.test; password bilibi-dev.");
+    println!("PW2 directory proof complete.");
     Ok(())
 }
 
