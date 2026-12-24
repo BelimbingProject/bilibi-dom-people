@@ -24,7 +24,6 @@ bilibi-party-ids.workspace = true
 bilibi-people-settings = { path = "../settings" }
 bilibi-people-workforce = { path = "../workforce" }
 bilibi-settings.workspace = true
-bilibi-system.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
 inventory.workspace = true

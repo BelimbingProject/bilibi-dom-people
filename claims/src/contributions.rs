@@ -57,7 +57,7 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &["base/records","base/watchers","base/grid","core/activity",
             "base/agent_api", "base/authz", "base/menu", "base/database", "base/datetime", "base/events", "base/ui", "base/module_registry",
-            "base/party_ids", "base/settings", "base/system", "base/tenancy", "core/company", "core/currency",
+            "base/party_ids", "base/settings", "base/tenancy", "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
         ],
         migrations: &[
