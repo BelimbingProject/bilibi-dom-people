@@ -261,7 +261,7 @@ async fn command(url: &str, command: Option<&str>) -> Result<()> {
     let db = &mut unit;
     let client = db.get().await?;
     let fixture: bool = client.query_one(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE tenant_id=1 AND id=1 AND email='manager@example.test') AND EXISTS(SELECT 1 FROM users WHERE tenant_id=1 AND id=4 AND email='admin@example.test')",
+        "SELECT count(*) = 2 FROM users u JOIN user_identities i ON i.id = u.identity_id WHERE u.tenant_id = 1 AND (u.id, i.email) IN ((1, 'manager@example.test'), (4, 'admin@example.test'))",
         &[],
     ).await?.get(0);
     if !fixture {
