@@ -538,7 +538,6 @@ impl Setup {
                 Err(e) => Err(e),
             },
             "save_assignment_members" => {
-                // Read these exact event keys; form_values/string_values truncate after 64 fields.
                 // The multi-selects post arrays under filters[key][]. Empty arrays clear membership.
                 match (
                     currency::ids(payload, "filters[claim_type_ids][]"),

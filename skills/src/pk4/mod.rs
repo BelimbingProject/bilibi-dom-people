@@ -308,11 +308,7 @@ impl Drafts {
                 .as_object()
                 .map(|o| {
                     o.iter()
-                        .filter_map(|(k, v)| {
-                            v.as_str()
-                                .map(|v| (k.clone(), v.chars().take(4001).collect()))
-                        })
-                        .take(64)
+                        .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
                         .collect()
                 })
                 .unwrap_or_default(),

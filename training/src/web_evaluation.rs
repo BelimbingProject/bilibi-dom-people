@@ -96,7 +96,7 @@ pub(crate) fn posted(payload: &Value, name: &str) -> String {
         .unwrap_or("")
         .to_owned()
 }
-/// Read every posted key: a 50-criterion policy exceeds form_values' 64-field cap.
+/// Read every posted key under `prefix`, with the prefix kept.
 pub(crate) fn draft(payload: &Value, prefix: &str) -> HashMap<String, String> {
     payload
         .as_object()

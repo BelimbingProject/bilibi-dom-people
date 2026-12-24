@@ -186,7 +186,7 @@ Open **People → Settings → Claim policies** at `/people/claims/setup` to set
 
 The five lists use `FlexTable` with `ListState` and `ListColumns`, including the currency list. Each table has column selection, ordering and compact rows. Bilimbi's setup page has no sorting, search or pagination, so those controls are absent. Company selection stays in the address and works in a workspace tile.
 
-An assignment opens assigned-only claim types to selected employees. Its row has two shared multi-selects and **Save members**. Empty selections remove all members. The page reads the event's exact keys and bounds both arrays at 1,000 entries; selections after the first 64 fields are retained. Compact rows show member counts; return to normal row height to edit members or end dates.
+An assignment opens assigned-only claim types to selected employees. Its row has two shared multi-selects and **Save members**. Empty selections remove all members. The page reads the event's exact keys and bounds both arrays at 1,000 entries. Compact rows show member counts; return to normal row height to edit members or end dates.
 
 **End** on an open policy or assignment reviews its end date in `ConfirmDialog`. Cancel and Escape leave the record unchanged. The server keeps the selected company, record and date; confirmation cannot replace them. The facade refuses an end before the start or, for a policy, before an existing claim's expense date. End dates cannot be changed after saving.
 

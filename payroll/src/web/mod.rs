@@ -756,8 +756,6 @@ impl LiveState<Scope, Error> for State {
     }
 }
 impl Draft {
-    // Payroll setup has more than 64 controls. Read the submitting form's
-    // namespace directly instead of truncating with params::form_values.
     fn read(payload: &Value, namespace: &str) -> Self {
         Self {
             values: currency::read_draft(payload, namespace),
