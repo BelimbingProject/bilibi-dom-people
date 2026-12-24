@@ -300,6 +300,11 @@ fn requests<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
 /// Keeps what the person can act on, or the rest, when `waiting` is given.
 pub(super) fn waiting(rows: &mut Vec<Value>, input: &Value) {
     if let Some(waiting) = input["waiting"].as_bool() {
-        rows.retain(|row| row["next"].as_array().is_some_and(|next| next.is_empty()) != waiting);
+        rows.retain(|row| {
+            row["next"]
+                .as_array()
+                .is_some_and(|next| next.iter().all(|step| step == "people.training.plan.amend"))
+                != waiting
+        });
     }
 }
