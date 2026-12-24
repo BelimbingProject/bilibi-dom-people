@@ -68,18 +68,16 @@ impl ReadHandler for PageRead {
 // ── Companies ─────────────────────────────────────────────────────────────
 
 /// The companies whose records `capability` opens: every one the person may
-/// target, pending and suspended ones included, or only the named one.
+/// target, pending and suspended ones included, or only the named one. An
+/// archived company is left out, since the facade reads refuse it.
 pub async fn record_companies(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     capability: &str,
     named: Option<i64>,
 ) -> crate::Result<Vec<CompanySummary>> {
-    let Some(id) = named else {
-        return authorization::selectable_companies(client, scope, capability).await;
-    };
-    let mut found = authorization::company_choices(client, scope, capability, named).await?;
-    found.retain(|company| company.id == id);
+    let mut found = authorization::selectable_companies(client, scope, capability).await?;
+    found.retain(|company| !company.archived && named.is_none_or(|id| company.id == id));
     Ok(found)
 }
 
