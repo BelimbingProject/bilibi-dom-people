@@ -32,7 +32,7 @@ pub(crate) const PLANS: Operation = Operation {
         "from": page::date("Only plans still running on or after this day."),
         "to": page::date("Only plans starting on or before this day."),
     })),
-    output: || page::returns_rows("Plans: {id, company_id, company, version, manager_employee_id, period_start, period_end, objectives, status, reason, prior_plan_id, items [{request_id, need, expected_result, target_cohort, responsible_owner, intended_timing, evaluation_approach}], history [{action, from_status, to_status, reason, inserted_at}], next}. id is the plan_id to decide on."),
+    output: || page::returns_rows("Plans: {id, company_id, company, version, manager_employee_id, period_start, period_end, objectives, status, reason, prior_plan_id, items [{request_id, need, expected_result, target_cohort, responsible_owner, intended_timing, evaluation_approach}], history [{action, from_status, to_status, reason, inserted_at}], next}. id is the plan_id to decide on. Newest first across companies."),
     handler: Handler::Read(&PLANS_READ),
     channels: Channels::Every,
     step_up: &[],

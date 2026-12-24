@@ -52,7 +52,7 @@ pub(super) const WAITING: Operation = Operation {
         "to": page::date("Only leave starting on or before this day."),
         "query": page::query("Part of an employee's name or number."),
     })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, next}. id is the request_id to decide on. next is empty on the person's own request, which someone else decides."),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, next}. id is the request_id to decide on. next is empty on the person's own request, which someone else decides. Earliest starts_on first across companies. Covers only the 200 earliest-starting pending requests of each company."),
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
     step_up: &[],

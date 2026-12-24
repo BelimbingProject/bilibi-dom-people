@@ -49,7 +49,7 @@ pub(super) const TEAM: Operation = Operation {
         "to": page::date("Only claims incurred on or before this day."),
         "query": page::query("Part of an employee's name or number, a receipt number or a description."),
     })),
-    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decision_reason, handoff_batch_id, next}. id is the request_id to decide on. next is empty on the person's own claim, which someone else decides. Covers the latest 500 claims of a company, or the oldest 500 that are submitted."),
+    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decision_reason, handoff_batch_id, next}. id is the request_id to decide on. next is empty on the person's own claim, which someone else decides. With status submitted the oldest claim is first, otherwise the newest, across companies. Covers the latest 500 claims of a company, or the oldest 500 that are submitted."),
     handler: Handler::Read(&TEAM_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -173,6 +173,10 @@ fn team<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
                 "description",
             ],
         );
+        all.sort_by_key(|row| row["id"].as_i64());
+        if status != "submitted" {
+            all.reverse();
+        }
         Ok(page::paged(all, input))
     })
 }

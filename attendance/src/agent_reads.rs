@@ -45,7 +45,7 @@ pub(super) const WAITING: Operation = Operation {
         "to": page::date("Only punches on or before this day."),
         "query": page::query("Part of an employee's name or number, or of the reason."),
     })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, next}. next is empty on the person's own request, which someone else decides."),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, next}. next is empty on the person's own request, which someone else decides. Oldest proposed_at first across companies. Covers only the oldest 200 pending of each company."),
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -200,6 +200,12 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
         page::keep(&mut all, input, &["employee_id"]);
         page::during(&mut all, input, "on_date", "on_date");
         page::search(&mut all, input, &["employee_name", "reason"]);
+        all.sort_by_key(|row| {
+            (
+                row["proposed_at"].as_str().map(str::to_owned),
+                row["id"].as_i64(),
+            )
+        });
         Ok(page::paged(all, input))
     })
 }

@@ -57,7 +57,7 @@ pub(crate) const REQUESTS: Operation = Operation {
         "employee_id": page::id("Only this employee."),
         "query": page::query("Part of an employee's name or number, or of the need."),
     })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee, course_id, need, objective, expected_result, proposed_on, estimated_cost, currency, status, approved_cost, history [{action, from_status, to_status, reason, inserted_at}], next}. id is the request_id to decide on. next is empty on the person's own request, which someone else decides."),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee, course_id, need, objective, expected_result, proposed_on, estimated_cost, currency, status, approved_cost, history [{action, from_status, to_status, reason, inserted_at}], next}. id is the request_id to decide on. next is empty on the person's own request, which someone else decides. Newest first across companies."),
     handler: Handler::Read(&REQUESTS_READ),
     channels: Channels::Every,
     step_up: &[],
