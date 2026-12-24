@@ -74,13 +74,13 @@ pub(crate) const INSIGHTS: Operation = Operation {
     keywords: &["training", "insight", "report", "attendance", "course", "statistics", "absent"],
     capability: INSIGHTS_VIEW,
     input: || page::input(json!({
-        "from": page::date("First day. 1 January when left out."),
-        "to": page::date("Last day. Today when left out; at most a year after from."),
-        "period_start": page::date("Without permission to view records, only a period in periods can be read: its first day. The newest when left out."),
+        "from": page::date("With permission to view records only. First day. 1 January when left out."),
+        "to": page::date("With permission to view records only. Last day. Today when left out; at most a year after from."),
+        "period_start": page::date("Without permission to view records only: the first day of a period in periods. The newest when left out."),
         "course_id": page::id("The attendance rows of this course."),
         "page": {"type": "integer", "minimum": 1, "description": "100 rows a page."},
     })),
-    output: || page::returns("company_id, periods [{period_start, period_end}] when only those can be read, page, total, and courses [{course_id, course, employees, confirmed, absent, suppressed}] or, with course_id, attendance [{session_id, session, employee_id, ends_at, course, status}]. A null count is hidden because too few people are behind it."),
+    output: || page::returns("company_id, from and to (the first and last day counted), periods [{period_start, period_end}] when only those can be read, page, total, and courses [{course_id, course, employees, confirmed, absent, suppressed}] or, with course_id, attendance [{session_id, session, employee_id, ends_at, course, status}]. A null count is hidden because too few people are behind it."),
     handler: Handler::Read(&INSIGHTS_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -312,16 +312,24 @@ fn insights<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
         let training = facade()?;
         let company = PageCompany::of(db, scope, input, INSIGHTS_VIEW).await?;
         let id = company.id();
-        let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
-        let text = |field: &str, default: String| {
-            input[field].as_str().map(str::to_owned).unwrap_or(default)
-        };
-        let mut query = HashMap::from([
+        let records = training.allowed(db, scope, id, RECORDS_VIEW).await;
+        let (unused, instead): (&[&str], _) = if records {
+            (&["period_start"], "Use from and to to choose the dates.")
+        } else {
             (
-                "from".to_owned(),
-                text("from", format!("{}-01-01", today.year())),
-            ),
-            ("until".to_owned(), text("to", today.to_string())),
+                &["from", "to"],
+                "Use period_start to choose one of the periods.",
+            )
+        };
+        let refused: BTreeMap<_, _> = unused
+            .iter()
+            .filter(|field| !input[**field].is_null())
+            .map(|field| ((*field).to_owned(), vec![instead.to_owned()]))
+            .collect();
+        if !refused.is_empty() {
+            return Err(bilibi_agent_api::Error::InvalidInput(refused));
+        }
+        let mut query = HashMap::from([
             ("perPage".to_owned(), "100".to_owned()),
             (
                 "page".to_owned(),
@@ -329,19 +337,32 @@ fn insights<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
             ),
         ]);
         let mut periods = None;
-        if !training.allowed(db, scope, id, RECORDS_VIEW).await {
+        let (from, to) = if records {
+            let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+            let text = |field: &str, default: String| {
+                input[field].as_str().map(str::to_owned).unwrap_or(default)
+            };
+            let from = text("from", format!("{}-01-01", today.year()));
+            let to = text("to", today.to_string());
+            query.insert("from".to_owned(), from.clone());
+            query.insert("until".to_owned(), to.clone());
+            (Some(from), Some(to))
+        } else {
             let known = training
                 .learning_insight_periods(db, scope, id)
                 .await
                 .map_err(refusal)?;
-            let newest = known.first().map(|period| period.period_start.clone());
-            query.insert(
-                "period".to_owned(),
-                text("period_start", newest.unwrap_or_default()),
-            );
+            let asked = input["period_start"].as_str();
+            let used = known
+                .iter()
+                .find(|period| asked.is_none_or(|start| period.period_start == start));
+            let from = used.map(|period| period.period_start.clone());
+            let to = used.map(|period| period.period_end.clone());
+            query.insert("period".to_owned(), from.clone().unwrap_or_default());
             periods = Some(known);
-        }
-        let mut answer = json!({"periods": periods});
+            (from, to)
+        };
+        let mut answer = json!({"from": from, "to": to, "periods": periods});
         if let Some(course) = input["course_id"].as_i64() {
             let found = training
                 .learning_insight_drill(db, scope, id, course, &query)

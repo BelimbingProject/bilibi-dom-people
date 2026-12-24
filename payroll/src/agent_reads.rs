@@ -363,7 +363,7 @@ async fn next(
                 "people.payroll.run.intake_attendance",
                 "people.payroll.run.lock",
             ]);
-        } else if output.calculation.is_none() {
+        } else if output.calculation.is_none() && !output.contributions.is_empty() {
             next.push("people.payroll.run.calculate");
         } else if output
             .decision
