@@ -268,7 +268,7 @@ impl RunState {
                     "No employee totals.",
                     "payroll-no-totals",
                 )?;
-                if self.can_approve && view.undecided {
+                if self.can_approve && view.undecided && !self.prepared {
                     view.decision_form = self.form(
                         "decision-form",
                         "decide",

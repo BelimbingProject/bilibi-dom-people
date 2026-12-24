@@ -39,7 +39,13 @@ A Workforce company read must be current before sources can be read or setup fro
 | `people.payroll.approve` | Independently approve or reject a calculation with a reason |
 | `people.payroll.attendance-mappings.manage` | Read and add Attendance mappings |
 
-Tenant Owner and Staff hold all four keys (Bilimbi left Attendance mappings to an explicit grant). Every call checks current company reach through Workforce's authorization helpers. Impersonated sessions and archived companies are refused. Every write rechecks inside its `MutationBoundary`, holds the writable Company lock and a private company advisory transaction lock, and captures each affected row. PostgreSQL additionally refuses definition updates/deletes, deleting any run, changing a draft except its initial lock, and every change to a locked run. Composite foreign keys retain tenant/company ownership.
+Two built-in roles hold all four keys: **Payroll** and Tenant Owner. Staff holds none, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
+
+**To let someone run payroll, give them the Payroll role** on their page under Administration › Users. It works on its own or beside Staff; the person also needs a desk in the company. A run takes two people, because whoever prepared it cannot approve it.
+
+Standard upgrades apply both roles through `bilibi-web seed-production`. After updating, someone must be given the Payroll role on their page under Administration › Users. A Tenant Owner can give it, because giving a role takes role administration and every permission the role holds. Upgrades never change a custom role or a permission given directly to a person, so a custom role copied from an earlier Staff role keeps payroll until an administrator removes it. A tenant that already has its own role named "Payroll" or coded `payroll` keeps that role; the upgrade reports that it skipped the built-in one.
+
+Every call checks current company reach through Workforce's authorization helpers. Impersonated sessions and archived companies are refused. Every write rechecks inside its `MutationBoundary`, holds the writable Company lock and a private company advisory transaction lock, and captures each affected row. PostgreSQL additionally refuses definition updates/deletes, deleting any run, changing a draft except its initial lock, and every change to a locked run. Composite foreign keys retain tenant/company ownership.
 
 Permanent locking and approval require 2FA when the Platform's policy calls for it. Rejection uses the ordinary confirmation.
 
