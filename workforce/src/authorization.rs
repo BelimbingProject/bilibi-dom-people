@@ -16,8 +16,9 @@
 //! scope cannot reach these helpers at all, which is Bilimbi's "system scope
 //! refused". A named identity the host sealed as a `Scope` (an inbound
 //! webhook's) is decided by its own declared grants. The capability is evaluated now, by Base Authz, and the company
-//! axis by Core Company's `bilibi_company::authorize_work_target`: an explicit desk
-//! plus the existing operation capability.
+//! axis by Core Company's `bilibi_company::authorize_work_target`: an operating
+//! company where the role holds the capability, desk or not. The directory reads
+//! and company choosers still require the actor's desk.
 //!
 //! Self-service operations act on the employee the login account is linked
 //! to *now*. [`Workforce::self_employee`] re-proves the account through

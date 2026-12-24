@@ -94,7 +94,7 @@ host sealed as a `Scope` (an inbound webhook's) is decided by its own grants.
 
 | Function | Does |
 | --- | --- |
-| `authorize(client, scope, company_id, capability)` | The capability now (Base Authz) and the company axis (Core Company's `bilibi_company::authorize_work_target`: an explicit desk in that company). `Unauthorized` for a denied or unknown capability or a company outside the reach; `NotFound` for a company the scope cannot see |
+| `authorize(client, scope, company_id, capability)` | The capability now (Base Authz) and the company axis (Core Company's `bilibi_company::authorize_work_target`: an operating company where the role holds the capability; no desk is needed, though the directory reads and `selectable_companies` still require one). `Unauthorized` for a denied or unknown capability or a company outside the reach; `NotFound` for a company the scope cannot see |
 | `authorize_company(..)` | The same, returning the `CompanySummary` (id, name, code, status, archived) for a page that renders it |
 | `selectable_companies(client, scope, capability)` | The unarchived companies the actor may target with the capability, by name (Bilimbi `list_selectable_companies/2`): none without the capability, otherwise only the person’s explicit desks |
 | `company_choices(client, scope, capability, selected)` | Active companies for a People company chooser, plus the already-selected pending or suspended company if Core still authorizes it. Archived companies are never offered, even when selected or deep-linked. Keep the selection from server state or the addressed record, never a write form. Record discovery keeps using `selectable_companies` so existing records remain reachable |

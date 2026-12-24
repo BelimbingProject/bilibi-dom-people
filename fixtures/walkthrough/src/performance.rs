@@ -90,8 +90,18 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
-    let admin = auth
-        .authenticate(&**client, 1, 4, "walkthrough".into())
+    let admin = crate::seat_administrator(db, &services, &client).await?;
+    // A second desk, so the cross-company checks below reach Company 002 and
+    // test the record's company, not the administrator's reach.
+    services
+        .get::<UserService>("core/user.accounts")?
+        .set_desk(
+            db,
+            &admin,
+            2,
+            admin.actor().person().ok_or(Error::Invalid)?.get(),
+            true,
+        )
         .await?;
     let manager = auth
         .authenticate(&**client, 1, 1, "walkthrough".into())

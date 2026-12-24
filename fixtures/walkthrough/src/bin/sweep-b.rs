@@ -140,7 +140,13 @@ async fn main() -> Result<()> {
         {
             continue;
         }
-        let path = HashMap::from([("id".into(), profile.to_string())]);
+        // Only a route with an id in its path takes one: a list page reads an
+        // id as the record to open.
+        let path = if route.path.contains("{id}") {
+            HashMap::from([("id".into(), profile.to_string())])
+        } else {
+            HashMap::new()
+        };
         let pages = services.get::<PageService<Scope, Error>>(route.service)?;
         let mut page = pages
             .0

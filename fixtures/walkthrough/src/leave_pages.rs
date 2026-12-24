@@ -134,6 +134,28 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await
             .map_err(failed)?;
         if unit == "day" {
+            // Late in December the request falls in the next leave year,
+            // which needs its own balance.
+            if future.year() != today.year() {
+                leave
+                    .record_entry(
+                        db,
+                        &manager,
+                        1,
+                        employee.id,
+                        &NewEntry {
+                            leave_type_id: kind.id,
+                            entry_type: "opening".into(),
+                            quantity: Decimal::new(2000, 2),
+                            occurred_on: future,
+                            source: "walkthrough-pl3".into(),
+                            entry_key: format!("{code}-next-year"),
+                            note: Some("PL3 balance for the request's year".into()),
+                        },
+                    )
+                    .await
+                    .map_err(failed)?;
+            }
             let mut request = NewRequest::new(kind.id, future, "pl3-browser-pending");
             request.reason = Some("PL3 approval interaction".into());
             leave

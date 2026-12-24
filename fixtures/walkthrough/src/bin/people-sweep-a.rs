@@ -61,6 +61,18 @@ async fn main() -> Result<()> {
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
+    // The queued archive below needs the administrator at Company 062 too.
+    let seated = bilibi_people_walkthrough::seat_administrator(db, &services, &client).await?;
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(
+            db,
+            &seated,
+            62,
+            seated.actor().person().ok_or(Error::Invalid)?.get(),
+            true,
+        )
+        .await?;
     let (admin, _) = sign_in(db, &services, "admin@example.test").await?;
     let (manager, manager_token) = sign_in(db, &services, "manager@example.test").await?;
     let grants = services.get::<Grants>("base/authz.grants")?;
@@ -188,8 +200,10 @@ async fn main() -> Result<()> {
         return revoke_queued_settings(&pool, db, &services, &admin, &manager).await;
     }
     let query = HashMap::from([("company_id".into(), "1".into())]);
-    let mut path = query.clone();
-    path.insert("id".into(), "1".into());
+    // Only the employee record page takes an id: a list page reads one as the
+    // record to open.
+    let mut record_path = query.clone();
+    record_path.insert("id".into(), "1".into());
     for (service, operation, capability, payload) in cases {
         let pages = services.get::<PageService<Scope, Error>>(service)?;
         let mut state = pages
@@ -198,7 +212,11 @@ async fn main() -> Result<()> {
                 db,
                 operation,
                 scope: Some(&manager),
-                path: &path,
+                path: if *operation == "employee" {
+                    &record_path
+                } else {
+                    &query
+                },
                 query: &query,
                 body: &[],
                 framed: false,
@@ -278,7 +296,7 @@ async fn main() -> Result<()> {
             "requests" => {
                 "You do not have permission to decide leave requests for this company. Ask your administrator if you need access."
             }
-            "operations" => "This claim is no longer awaiting a decision.",
+            "list" => "This claim is no longer awaiting a decision.",
             _ => return Err(Error::Invalid),
         };
         prove(

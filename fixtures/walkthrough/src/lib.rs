@@ -55,6 +55,8 @@ const MANAGER: i64 = 1;
 const VIEWER: i64 = 2;
 const STAFF: i64 = 3;
 const ADMIN: i64 = 4;
+/// `ai@agent.my`, the fixture's platform administrator.
+const CORE_ADMIN: i64 = 6;
 const CONTRACTOR: i64 = 7;
 /// The fixture's Persons and affiliations (`fixtures/walkthrough/src/operator.sql`).
 const MANAGER_PERSON: i64 = 1;
@@ -271,6 +273,38 @@ pub async fn give_staff_desk(
             .await?;
     }
     Ok(links)
+}
+
+/// Disposable proof setup: People reads and most People writes also need the
+/// actor's own desk in the company, and the fixture's grant-all administrator
+/// has no Person. Seats it at Company 001 through the core administrator
+/// account and returns a fresh scope; a seated administrator is left as it is.
+pub async fn seat_administrator(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    client: &tokio_postgres::Client,
+) -> Result<Scope> {
+    let auth = services.get::<Authentication>("base/tenancy.authentication")?;
+    let admin = auth
+        .authenticate(client, TENANT, ADMIN, "walkthrough".into())
+        .await?;
+    if admin.actor().person().is_some() {
+        return Ok(admin);
+    }
+    let binder = auth
+        .authenticate(client, TENANT, CORE_ADMIN, "walkthrough".into())
+        .await?;
+    seat_account(
+        db,
+        services,
+        client,
+        &binder,
+        ADMIN,
+        "Walkthrough administrator",
+        COMPANY,
+        "walkthrough",
+    )
+    .await
 }
 
 /// Disposable proof setup: create a human Person, bind `user` to it with an

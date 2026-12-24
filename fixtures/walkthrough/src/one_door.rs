@@ -1,4 +1,4 @@
-//! One-door proof on the task's disposable launcher database, after seed-production.
+//! One-door proof on a disposable database, after `bilibi-web migrate` and `bilibi-web seed`.
 //! Creates its own people and records through the public owners; no fixture accounts.
 use bilibi_agent_api::plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans};
 use bilibi_authz::grants::Grants;
@@ -8,6 +8,7 @@ use bilibi_module_registry::Services;
 use bilibi_people_workforce::{NewEmployment, Workforce};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_user::{InvitationInput, UserService};
+use jiff::ToSpan;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,9 +59,14 @@ async fn invited_account(
     for _ in 0..50 {
         let entries = mailbox.entries().map_err(|_| Error::Internal)?;
         if entries.len() > before {
-            let message = mailbox
+            let wire = mailbox
                 .read(&entries.first().ok_or(Error::Internal)?.id)
                 .map_err(|_| Error::Internal)?;
+            // The stored mail is multipart, so its link wraps until decoded.
+            let message = bilibi_mail::parse(wire.as_bytes(), &bilibi_mail::ParseLimits::default())
+                .map_err(|_| Error::Internal)?
+                .text
+                .ok_or(Error::Internal)?;
             let token = message
                 .lines()
                 .find(|line| line.starts_with("http"))
@@ -515,6 +521,19 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
+    // A leave request may start only so far back, so ask for the first Monday
+    // and Tuesday a week or more away that share a leave year.
+    let today = leave.today(db, &staff, company).await.map_err(fail)?;
+    let mut monday = today.checked_add(7.days()).map_err(fail)?;
+    loop {
+        let next = monday.tomorrow().map_err(fail)?;
+        if monday.weekday().to_monday_one_offset() == 1 && next.year() == monday.year() {
+            break;
+        }
+        monday = next;
+    }
+    let tuesday = monday.tomorrow().map_err(fail)?;
+    let (agent_date, browser_date) = (monday.to_string(), tuesday.to_string());
     leave
         .record_entry(
             db,
@@ -525,7 +544,7 @@ async fn run(url: &str) -> Result<()> {
                 leave_type_id: leave_type.id,
                 entry_type: "opening".into(),
                 quantity: rust_decimal::Decimal::from(20),
-                occurred_on: "2026-10-31".parse().map_err(fail)?,
+                occurred_on: monday,
                 source: "onedoor-proof".into(),
                 entry_key: "staff-opening".into(),
                 note: Some("Proof balance".into()),
@@ -534,24 +553,24 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
     for (date, key) in [
-        ("2026-11-20", "agent-leave"),
-        ("2026-11-23", "browser-leave"),
+        (&agent_date, "agent-leave"),
+        (&browser_date, "browser-leave"),
     ] {
         operation(db, &services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":date,"ends_on":date,"request_key":key,"reason":"One-door leave proof"})).await?;
     }
-    operation(db, &services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":"2026-11-20","ends_on":"2026-11-20","request_key":"agent-leave","reason":"One-door leave proof"})).await?;
+    operation(db, &services,"onedoor-employee@example.test","people.leave.request.submit",json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":agent_date,"ends_on":agent_date,"request_key":"agent-leave","reason":"One-door leave proof"})).await?;
     let requests = leave
         .self_requests(db, &staff, company)
         .await
         .map_err(fail)?;
     let agent_leave = requests
         .iter()
-        .find(|r| r.starts_on.to_string() == "2026-11-20")
+        .find(|r| r.starts_on == monday)
         .ok_or(Error::NotFound)?
         .id;
     let browser_leave = requests
         .iter()
-        .find(|r| r.starts_on.to_string() == "2026-11-23")
+        .find(|r| r.starts_on == tuesday)
         .ok_or(Error::NotFound)?
         .id;
     let replayed = leave
@@ -561,8 +580,8 @@ async fn run(url: &str) -> Result<()> {
             company,
             &bilibi_people_leave::NewRequest {
                 leave_type_id: leave_type.id,
-                starts_on: "2026-11-20".parse().map_err(fail)?,
-                ends_on: "2026-11-20".parse().map_err(fail)?,
+                starts_on: monday,
+                ends_on: monday,
                 day_part: "full".into(),
                 hours: None,
                 reason: Some("One-door leave proof".into()),

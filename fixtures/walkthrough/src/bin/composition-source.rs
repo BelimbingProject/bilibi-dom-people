@@ -37,15 +37,17 @@ async fn main() -> Outcome<()> {
     bilibi_people_walkthrough::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
+    // Currencies are Platform reference data, which a seed installs.
+    bilibi_database::seeds::run(db, &modules, services.catalog()?, &services).await?;
     services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
-    let client = db.get().await?;
+    let client = bilibi_walkthrough_fixture::checking().await?;
+    let admin = bilibi_people_walkthrough::seat_administrator(db, &services, &client).await?;
     let manager = auth.authenticate(&**client, 1, 1, "PV3".into()).await?;
-    let admin = auth.authenticate(&**client, 1, 4, "PV3".into()).await?;
     for key in grants.vocabulary().capabilities.keys() {
         if key.starts_with("people.") {
             grants

@@ -1,13 +1,16 @@
 //! Bilimbi People company pickers: lifecycle options and existing record context.
 //! Standalone proof on an empty disposable database, with browser records.
+use bilibi_affiliation::OrganisationId;
 use bilibi_authz::grants::Grants;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
 use bilibi_database::{Error, Result};
 use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
-use bilibi_people_workforce::{authorization, SETTINGS_MANAGE};
+use bilibi_people_workforce::{authorization, WorkforceError, SETTINGS_MANAGE};
+use bilibi_person::PersonId;
 use bilibi_tenancy::Authentication;
+use bilibi_user::UserService;
 use std::sync::Arc;
 
 async fn run(url: &str) -> Result<()> {
@@ -50,6 +53,19 @@ async fn run(url: &str) -> Result<()> {
                 .await?;
         }
     }
+    // Choosers offer the companies the actor has a desk in, and the fixture's
+    // accounts have no Person until a proof links one.
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let person = PersonId::new(crate::MANAGER_PERSON).map_err(|_| Error::Invalid)?;
+    crate::give_staff_desk(
+        db,
+        &users,
+        &admin,
+        1,
+        person,
+        OrganisationId::new(1).map_err(|_| Error::Invalid)?,
+    )
+    .await?;
     let manager = auth
         .authenticate(&**client, 1, 1, "company choices proof".into())
         .await?;
@@ -80,6 +96,11 @@ async fn run(url: &str) -> Result<()> {
                 return Err(Error::Internal);
             }
         };
+        // Before the status changes: a desk keeps its company when it is
+        // suspended or archived.
+        users
+            .set_desk(db, &admin, company.id, person.get(), true)
+            .await?;
         references
             .create_entry(
                 db,
@@ -139,11 +160,10 @@ async fn run(url: &str) -> Result<()> {
         {
             return Err(Error::Internal);
         }
-        if !authorization::company_choices(&**client, &viewer, SETTINGS_MANAGE, Some(*id))
-            .await
-            .map_err(failed)?
-            .is_empty()
-        {
+        if !matches!(
+            authorization::company_choices(&**client, &viewer, SETTINGS_MANAGE, Some(*id)).await,
+            Err(WorkforceError::Unauthorized)
+        ) {
             return Err(Error::Internal);
         }
         println!("{status}: company {id}; existing record /people/companies/{id}/references");
@@ -171,7 +191,7 @@ async fn run(url: &str) -> Result<()> {
     println!("PASS: active-only choices, retained pending and suspended selections, hidden archived selection, denied capability and cross-tenant selection; manager@example.test ready for browser proof");
     Ok(())
 }
-fn failed(error: bilibi_people_workforce::WorkforceError) -> Error {
+fn failed(error: WorkforceError) -> Error {
     eprintln!("chooser: {error}");
     Error::Internal
 }

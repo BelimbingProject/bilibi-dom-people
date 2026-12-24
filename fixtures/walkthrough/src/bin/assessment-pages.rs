@@ -504,8 +504,9 @@ async fn main() -> Result<()> {
         json!({"type":"register_grid", "op":"remove", "spec":"status"}),
     )
     .await?;
+    // The column settings keep listing a hidden column, so read the header.
     check(
-        !html.contains("assessment-register-chip-status"),
+        !html.contains("assessment-register-head-status"),
         "register column settings remain usable",
     )?;
     let html = event(
@@ -516,7 +517,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     check(
-        html.contains("assessment-register-chip-status"),
+        html.contains("assessment-register-head-status"),
         "removed columns can be added back",
     )?;
     // Leave fresh independent work for the browser pass.
