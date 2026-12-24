@@ -56,7 +56,7 @@ pub(super) fn parse_codes(payload: &Value) -> Vec<String> {
     }
 }
 
-/// Walk exact keys without the generic 64-field truncation; bound array membership.
+/// The ids a multi-select posts under `key`, held to the member limit.
 pub(super) fn ids(payload: &Value, key: &str) -> std::result::Result<Vec<i64>, ()> {
     let Some(value) = payload.get(key) else {
         return Ok(vec![]);

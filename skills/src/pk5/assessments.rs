@@ -1228,8 +1228,7 @@ impl LiveState<Scope, Error> for Assessments {
     }
 }
 
-// Evidence permits 4,000 characters; params::form_values deliberately only
-// accepts 1 KiB per field. Keep these bounded long values for owner validation.
+// Every field as posted; the owner names a text over its limit.
 fn form_values(payload: &Value, namespace: &str) -> HashMap<String, String> {
     payload
         .as_object()
@@ -1240,10 +1239,8 @@ fn form_values(payload: &Value, namespace: &str) -> HashMap<String, String> {
                 .strip_prefix(namespace)?
                 .strip_prefix('[')?
                 .strip_suffix(']')?;
-            let value = v.as_str().filter(|v| v.len() <= 16_000)?;
-            Some((key.to_owned(), value.to_owned()))
+            Some((key.to_owned(), v.as_str()?.to_owned()))
         })
-        .take(32)
         .collect()
 }
 
