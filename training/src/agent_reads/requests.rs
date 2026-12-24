@@ -2,6 +2,7 @@
 //! they recommend, review or approve.
 use super::{catalog, STAMPS};
 use crate::{
+    governance::learning_employee_error,
     learning_agent::{decision_key, facade, refusal},
     web_learning::{Task, LEARNING_VIEW},
     LearningHistories, LearningKind, TrainingError, MODULE, REQUESTS_SUBMIT,
@@ -177,7 +178,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             .workforce
             .self_employee(&**client, scope, id)
             .await
-            .map_err(|error| refusal(error.into()))?
+            .map_err(|error| refusal(learning_employee_error(error)))?
             .employee_id;
         let submits = training.allowed(db, scope, id, REQUESTS_SUBMIT).await;
         let mut requests = None;

@@ -1062,7 +1062,7 @@ impl Training {
         Ok(())
     }
 }
-fn learning_employee_error(error: WorkforceError) -> TrainingError {
+pub(crate) fn learning_employee_error(error: WorkforceError) -> TrainingError {
     match error {
         WorkforceError::NotLinked | WorkforceError::NotFound => TrainingError::EmployeeUnavailable,
         other => other.into(),
