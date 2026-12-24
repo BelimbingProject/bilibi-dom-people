@@ -174,7 +174,7 @@ impl ProfilePage {
     ) -> Result<bool> {
         let event = text(p, "type");
         match event {
-            "dismiss_flash" => {
+            "clear-flash" => {
                 self.flash.dismiss(p);
                 return Ok(false);
             }
