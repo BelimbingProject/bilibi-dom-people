@@ -129,16 +129,19 @@ pub(crate) async fn independent(
     employee: i64,
     assessor: i64,
 ) -> Result<()> {
-    if scope.user() == assessor
-        || skills
-            .workforce
-            .linked_employee(client, scope, company)
-            .await?
-            == Some(employee)
-    {
+    let own = skills
+        .workforce
+        .linked_employee(client, scope, company)
+        .await?;
+    if concerns(scope, own, employee, assessor) {
         return Err(SkillsError::SelfApproval);
     }
     Ok(())
+}
+
+/// Whether the work is the person's own or about them, so someone else decides.
+pub(crate) fn concerns(scope: &Scope, own: Option<i64>, employee: i64, author: i64) -> bool {
+    scope.user() == author || own == Some(employee)
 }
 
 /// Names are Core summaries read only through Workforce. Former employees

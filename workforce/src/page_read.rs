@@ -67,8 +67,24 @@ impl ReadHandler for PageRead {
 
 // ── Companies ─────────────────────────────────────────────────────────────
 
-/// The companies the page's chooser offers for `capability`, or only the one
-/// `input` names. A company the chooser would not offer is not found.
+/// The companies whose records `capability` opens: every one the person may
+/// target, pending and suspended ones included, or only the named one.
+pub async fn record_companies(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    capability: &str,
+    named: Option<i64>,
+) -> crate::Result<Vec<CompanySummary>> {
+    let Some(id) = named else {
+        return authorization::selectable_companies(client, scope, capability).await;
+    };
+    let mut found = authorization::company_choices(client, scope, capability, named).await?;
+    found.retain(|company| company.id == id);
+    Ok(found)
+}
+
+/// [`record_companies`] for a read that lists or finds records. A named
+/// company the person cannot reach is not found.
 pub async fn companies(
     db: &Db,
     scope: &Scope,
@@ -76,23 +92,23 @@ pub async fn companies(
     capability: &str,
 ) -> Result<Vec<CompanySummary>> {
     let client = db.get().await.map_err(bilibi_database::Error::from)?;
-    let named = input["company_id"].as_i64();
-    let mut offered = authorization::company_choices(&**client, scope, capability, named)
+    let found = record_companies(&**client, scope, capability, input["company_id"].as_i64())
         .await
         .map_err(crate::agent::refusal)?;
-    if let Some(id) = named {
-        offered.retain(|company| company.id == id);
-        if offered.is_empty() {
-            return Err(bilibi_agent_api::Error::NotFound);
-        }
+    nonempty(input, found)
+}
+
+fn nonempty(input: &Value, found: Vec<CompanySummary>) -> Result<Vec<CompanySummary>> {
+    if !found.is_empty() {
+        return Ok(found);
     }
-    if offered.is_empty() {
-        return Err(bilibi_agent_api::invalid(
-            "company_id",
-            "None of your companies is open for this. Ask your administrator for access to one.",
-        ));
+    if input["company_id"].is_i64() {
+        return Err(bilibi_agent_api::Error::NotFound);
     }
-    Ok(offered)
+    Err(bilibi_agent_api::invalid(
+        "company_id",
+        "None of your companies is open for this. Ask your administrator for access to one.",
+    ))
 }
 
 /// The one company a page works in: the named one, else the current working
@@ -104,8 +120,15 @@ pub struct PageCompany {
 }
 impl PageCompany {
     pub async fn of(db: &Db, scope: &Scope, input: &Value, capability: &str) -> Result<Self> {
-        let mut offered = companies(db, scope, input, capability).await?;
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let named = input["company_id"].as_i64();
         let desk = scope.current_company().map(|id| id.get());
+        let mut offered =
+            authorization::company_choices(&**client, scope, capability, named.or(desk))
+                .await
+                .map_err(crate::agent::refusal)?;
+        offered.retain(|company| named.is_none_or(|id| company.id == id));
+        let mut offered = nonempty(input, offered)?;
         let index = offered
             .iter()
             .position(|company| Some(company.id) == desk)

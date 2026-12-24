@@ -1,5 +1,6 @@
 //! The Development actions and Skills policy pages.
 use crate::{
+    access,
     agent::{facade, refusal},
     Action, ActionGroup, SkillsError, ACTIONS_APPROVE, ACTIONS_MANAGE, ACTIONS_UPDATE,
     ACTIONS_VIEW, MODULE, POLICY_MANAGE, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
@@ -142,8 +143,11 @@ fn list<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
             .map_err(|error| refusal(error.into()))?;
         let mut rows = page::rows(&found);
         for (row, view) in rows.iter_mut().zip(&found) {
-            let owns = updates && own == Some(view.action.owner_employee_id);
-            row["next"] = json!(next(&view.action, approves, manages, owns));
+            let action = &view.action;
+            let decides = approves
+                && !access::concerns(scope, own, action.employee_id, action.created_by_user_id);
+            let owns = updates && own == Some(action.owner_employee_id);
+            row["next"] = json!(next(action, decides, manages, owns));
         }
         page::without(&mut rows, &["approved_by_user_id", "created_by_user_id"]);
         page::of_company(&mut rows, &company.company);

@@ -189,11 +189,10 @@ pub(super) async fn reviews(
     scope: &Scope,
     company: i64,
     kind: EvaluationKind,
-) -> bilibi_agent_api::Result<Vec<Value>> {
+) -> Result<Vec<Value>, TrainingError> {
     let tasks = training
         .evaluation_reviews(db, scope, company, kind)
-        .await
-        .map_err(refusal)?;
+        .await?;
     let answers = match kind {
         EvaluationKind::Evaluation => "people.training.evaluation.answer",
         EvaluationKind::Effectiveness => "people.training.effectiveness.answer",
@@ -217,6 +216,16 @@ pub(super) async fn reviews(
     Ok(rows)
 }
 
+/// A part closed to the person, by permission or for want of an employee
+/// record, is `None`; any other failure is the read's own.
+fn permitted<T>(part: Result<T, TrainingError>) -> bilibi_agent_api::Result<Option<T>> {
+    match part {
+        Ok(found) => Ok(Some(found)),
+        Err(TrainingError::Unauthorized | TrainingError::AttendanceEmployeeUnavailable) => Ok(None),
+        Err(error) => Err(refusal(error)),
+    }
+}
+
 fn effectiveness<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
     Box::pin(async move {
         let training = facade()?;
@@ -230,12 +239,11 @@ fn effectiveness<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Oper
             let kind = EvaluationKind::Effectiveness;
             // Without an employee record there is no team to review, and the
             // rest of the page still opens.
-            if let Ok(mut rows) = reviews(training, db, scope, id, kind).await {
+            if let Some(mut rows) = permitted(reviews(training, db, scope, id, kind).await)? {
                 let team = training
                     .passport_employees(db, scope, id, PassportAudience::Team)
-                    .await
-                    .map(|directory| directory.employees)
-                    .unwrap_or_default();
+                    .await;
+                let team = permitted(team)?.map_or_else(Vec::new, |found| found.employees);
                 let names = team
                     .into_iter()
                     .filter_map(|e| Some((e.reference.stable_id.parse().ok()?, e.display_name)))
@@ -288,11 +296,12 @@ fn effectiveness<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Oper
             page::without(&mut rows, &["inserted_at"]);
             answer["settings"] = json!(settings);
             answer["policies"] = json!(rows);
-            answer["next_period_start"] = json!(training
-                .effectiveness_period_start(db, scope, id)
-                .await
-                .ok()
-                .flatten());
+            answer["next_period_start"] =
+                match training.effectiveness_period_start(db, scope, id).await {
+                    Ok(start) => json!(start),
+                    Err(TrainingError::EffectivenessReportNotConfigured) => Value::Null,
+                    Err(error) => return Err(refusal(error)),
+                };
         }
         Ok(company.head(answer))
     })

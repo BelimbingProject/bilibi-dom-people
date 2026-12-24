@@ -10,9 +10,8 @@ use crate::{EvaluationKind, PassportAudience, Training, EVALUATION_SUBMIT, PASSP
 use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture, SIGNED_IN};
 use bilibi_database::Db;
 use bilibi_people_workforce::{
-    authorization,
     page_read::{self as page, PageRead},
-    CompanySummary,
+    CompanySummary, WorkforceError,
 };
 use bilibi_tenancy::Scope;
 use serde::Serialize;
@@ -107,15 +106,11 @@ pub(super) async fn registers(
     let named = input["company_id"].as_i64();
     let mut open = Vec::new();
     for task in tasks {
-        let companies = authorization::company_choices(&**client, scope, task.cap(), named)
-            .await
-            .map_err(|error| refusal(error.into()))?;
-        open.extend(
-            companies
-                .into_iter()
-                .filter(|company| named.is_none_or(|id| company.id == id))
-                .map(|company| (company, task)),
-        );
+        match page::record_companies(&**client, scope, task.cap(), named).await {
+            Ok(companies) => open.extend(companies.into_iter().map(|company| (company, task))),
+            Err(WorkforceError::Unauthorized) => {}
+            Err(error) => return Err(refusal(error.into())),
+        }
     }
     if open.is_empty() {
         return Err(bilibi_agent_api::Error::Forbidden);
@@ -221,7 +216,8 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
         if submits && training.allowed(db, scope, id, EVALUATION_SUBMIT).await {
             evaluations = Some(
                 super::governance::reviews(training, db, scope, id, EvaluationKind::Evaluation)
-                    .await?,
+                    .await
+                    .map_err(refusal)?,
             );
         }
         let mut passport = None;

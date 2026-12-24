@@ -1,4 +1,5 @@
 //! The Skills catalog and requirement profile pages.
+use super::permitted;
 use crate::{
     agent::{facade, refusal},
     SkillsError, CATALOG_MANAGE, CATALOG_VIEW, MODULE, PROFILES_PUBLISH,
@@ -45,7 +46,7 @@ pub(crate) const PROFILE: Operation = Operation {
         schema["required"] = json!(["profile_id"]);
         schema
     },
-    output: || page::returns("company_id, id, code, name, version, status, scale_id, scale, effective_from, effective_to, items [{id, skill_id, skill, sequence, required_level, criticality, weight_percent, mandatory, evidence_standard}], selectors [{id, selector_type, position_id, position}], positions [{id, code, title}] that can be chosen, and next."),
+    output: || page::returns("company_id, id, code, name, version, status, scale_id, scale, effective_from, effective_to, items [{id, skill_id, skill, sequence, required_level, criticality, weight_percent, mandatory, evidence_standard}], selectors [{id, selector_type, position_id, position}], positions [{id, code, title}] that can be chosen, null when they cannot be read, and next."),
     handler: Handler::Read(&PROFILE_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -110,10 +111,7 @@ fn profile<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
             };
             let (known, scales) = read.await.map_err(refusal)?;
             // The page shows the profile without targets when they cannot be read.
-            let positions = skills
-                .position_options(db, scope, company.id)
-                .await
-                .unwrap_or_default();
+            let positions = permitted(skills.position_options(db, scope, company.id).await)?;
             let mut rows = vec![json!(found)];
             let scale_names: BTreeMap<_, _> =
                 scales.iter().map(|s| (s.id, s.name.clone())).collect();
@@ -125,7 +123,8 @@ fn profile<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
                 page::name(items, "skill_id", "skill", &names);
             }
             if let Some(selectors) = answer["selectors"].as_array_mut() {
-                let names = positions.iter().map(|p| (p.id, p.title.clone())).collect();
+                let found = positions.iter().flatten();
+                let names = found.map(|p| (p.id, p.title.clone())).collect();
                 page::name(selectors, "position_id", "position", &names);
             }
             let client = db.get().await.map_err(bilibi_database::Error::from)?;

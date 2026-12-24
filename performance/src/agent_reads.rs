@@ -3,8 +3,9 @@
 //! and other authors' records without the approving permission.
 use crate::{
     agent::{facade, refusal},
-    PageOptions, Performance, PerformanceError, DESCRIPTIONS_MANAGE, KPIS_APPROVE, KPIS_REVIEW,
-    KPIS_SUBMIT, MODULE, REVIEWS_APPROVE, REVIEWS_SUBMIT, SELF_VIEW, VIEW,
+    PageOptions, Performance, PerformanceError, PlanningChoices, Review, DESCRIPTIONS_MANAGE,
+    KPIS_APPROVE, KPIS_REVIEW, KPIS_SUBMIT, MODULE, REVIEWS_APPROVE, REVIEWS_SUBMIT, SELF_VIEW,
+    VIEW,
 };
 use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture};
 use bilibi_database::Db;
@@ -210,12 +211,41 @@ impl Held<'_> {
     }
 }
 
-fn review_next(status: &str, mine: bool, submits: bool, approves: bool) -> Vec<&'static str> {
+/// `correctable`: the author may still correct it, as no correction exists and
+/// the employee reports to them.
+fn review_next(status: &str, mine: bool, correctable: bool, approves: bool) -> Vec<&'static str> {
     match status {
         "draft" if approves && !mine => vec!["people.performance.review.release"],
-        "released" if submits && mine => vec!["people.performance.review.correct"],
+        "released" if correctable => vec!["people.performance.review.correct"],
         _ => vec![],
     }
+}
+
+/// Every review the person wrote, corrections included.
+async fn authored(
+    performance: &Performance,
+    db: &Db,
+    scope: &Scope,
+    company: i64,
+) -> Result<Vec<Review>, PerformanceError> {
+    let mut found = Vec::new();
+    for number in 1.. {
+        let options = PageOptions {
+            page: number,
+            page_size: 100,
+        };
+        let page = performance.reviews(db, scope, company, options).await?;
+        let last = number * page.page_size >= page.total;
+        found.extend(page.rows);
+        if last {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+fn reports(choices: &PlanningChoices, employee: i64) -> bool {
+    choices.employees.iter().any(|report| report.id == employee)
 }
 
 fn reviews<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
@@ -225,35 +255,28 @@ fn reviews<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
         let id = company.id();
         let read = async {
             let planning = performance.planning_records(db, scope, id).await?;
-            let names = performance.planning_choices(db, scope, id).await?.names;
+            let choices = performance.planning_choices(db, scope, id).await?;
             let mut found = planning.drafts;
-            for number in 1.. {
-                let options = PageOptions {
-                    page: number,
-                    page_size: 100,
-                };
-                let page = performance.reviews(db, scope, id, options).await?;
-                let last = number * page.page_size >= page.total;
-                found.extend(page.rows);
-                if last {
-                    break;
-                }
-            }
+            found.extend(authored(performance, db, scope, id).await?);
             // A draft its own author could release is in both lists.
             found.sort_by_key(|review| std::cmp::Reverse(review.id));
             found.dedup_by_key(|review| review.id);
-            Ok::<_, PerformanceError>((found, names))
+            Ok::<_, PerformanceError>((found, choices))
         };
-        let (found, names) = read.await.map_err(refusal)?;
+        let (found, choices) = read.await.map_err(refusal)?;
         let held = Held(performance, db, scope, id);
         let submits = held.allows(REVIEWS_SUBMIT).await;
         let approves = held.allows(REVIEWS_APPROVE).await;
         let mut rows = page::rows(&found);
         for (row, review) in rows.iter_mut().zip(&found) {
             let mine = review.actor_user_id == scope.user();
-            row["next"] = json!(review_next(&review.status, mine, submits, approves));
+            let correctable = submits
+                && mine
+                && reports(&choices, review.employee_id)
+                && !found.iter().any(|r| r.supersedes_id == Some(review.id));
+            row["next"] = json!(review_next(&review.status, mine, correctable, approves));
         }
-        page::name(&mut rows, "employee_id", "employee", &names);
+        page::name(&mut rows, "employee_id", "employee", &choices.names);
         page::without(&mut rows, &STAMPS);
         page::of_company(&mut rows, &company.company);
         page::keep(&mut rows, input, &["status", "employee_id"]);
@@ -275,23 +298,33 @@ fn review<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFu
                 Err(PerformanceError::NotFound) => continue,
                 Err(error) => return Err(refusal(error)),
             };
-            let names = performance
+            let choices = performance
                 .planning_choices(db, scope, company.id)
                 .await
-                .map_err(refusal)?
-                .names;
+                .map_err(refusal)?;
             let held = Held(performance, db, scope, company.id);
             let mine = found.review.actor_user_id == scope.user();
+            let mut correctable = mine
+                && found.review.status == "released"
+                && reports(&choices, found.review.employee_id)
+                && held.allows(REVIEWS_SUBMIT).await;
+            if correctable {
+                correctable = !authored(performance, db, scope, company.id)
+                    .await
+                    .map_err(refusal)?
+                    .iter()
+                    .any(|review| review.supersedes_id == Some(id));
+            }
             let mut row = json!(found);
             row["next"] = json!(review_next(
                 &found.review.status,
                 mine,
-                held.allows(REVIEWS_SUBMIT).await,
+                correctable,
                 held.allows(REVIEWS_APPROVE).await,
             ));
             trim_detail(&mut row);
             let mut rows = vec![row];
-            page::name(&mut rows, "employee_id", "employee", &names);
+            page::name(&mut rows, "employee_id", "employee", &choices.names);
             page::without(&mut rows, &STAMPS);
             page::of_company(&mut rows, &company);
             return Ok(rows.remove(0).into());
@@ -423,7 +456,10 @@ fn planning<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
             .collect();
         let mut observations = page::rows(&planning.observations);
         for (row, observation) in observations.iter_mut().zip(&planning.observations) {
-            row["next"] = if submits && !superseded.contains(&observation.id) {
+            row["next"] = if submits
+                && reports(&choices, observation.employee_id)
+                && !superseded.contains(&observation.id)
+            {
                 json!(["people.performance.observation.correct"])
             } else {
                 json!([])

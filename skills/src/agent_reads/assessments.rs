@@ -1,9 +1,10 @@
 //! The My skills and Assessments pages. The facade limits every row to the
 //! employees within the signed-in person's reach.
+use super::permitted;
 use crate::{
     agent::{facade, refusal},
-    AssessmentFilters, SkillsError, ASSESSMENTS_VIEW, MODULE, REASSESSMENTS_EXECUTE,
-    REASSESSMENTS_SUBMIT, SELF_VIEW,
+    AssessmentFilters, SkillsError, ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW, MODULE,
+    REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT, SELF_VIEW,
 };
 use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture};
 use bilibi_database::Db;
@@ -35,7 +36,7 @@ pub(crate) const MY: Operation = Operation {
     keywords: &["skills", "my", "level", "gap", "development", "reassessment", "reminder", "certificate"],
     capability: SELF_VIEW,
     input: || page::input(json!({})),
-    output: || page::returns("company_id, employee_id, scores [{skill_id, skill_code, skill_name, current_level, required_level, gap, criticality, mandatory, assessed_on, valid_until, next_due_on, state}], actions [{id, skill_id, skill_name, status, objective, starting_level, target_level, start_on, due_on, ...}], reassessments [{id, skill_id, skill_name, due_on}] and reminders [{id, rule, skill_id, due_on, sent_at}]."),
+    output: || page::returns("company_id, employee_id, scores [{skill_id, skill_code, skill_name, current_level, required_level, gap, criticality, mandatory, assessed_on, valid_until, next_due_on, state}], actions [{id, skill_id, skill_name, status, objective, starting_level, target_level, start_on, due_on, ...}], reassessments [{id, skill_id, skill_name, due_on}] and reminders [{id, rule, skill_id, due_on, sent_at}], null without a company account."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -55,7 +56,7 @@ pub(crate) const ASSESSMENTS: Operation = Operation {
         "to": page::date("Only assessments made on or before this day."),
         "query": page::query("Part of an employee's or a skill's name."),
     })),
-    output: || page::returns_rows("Assessments: {id, company_id, company, employee_id, employee_name, skill_id, skill_code, skill_name, assessed_level, required_level, gap, criticality, evidence, notes, assessed_on, valid_until, status, review_note, supersedes_assessment_id, next}. id is the assessment_id to decide on. next names people.skills.assessment.submit on a returned one: correct it by sending its id as supersedes_assessment_id. Covers the newest 200 that match."),
+    output: || page::returns_rows("Assessments: {id, company_id, company, employee_id, employee_name, skill_id, skill_code, skill_name, assessed_level, required_level, gap, criticality, evidence, notes, assessed_on, valid_until, status, review_note, supersedes_assessment_id, next}. id is the assessment_id to decide on. next names people.skills.assessment.submit on a returned one the person can correct: send its id as supersedes_assessment_id. Covers the newest 200 that match status, employee_id and skill_id, and those waiting; from, to and query search only within them."),
     handler: Handler::Read(&ASSESSMENTS_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -89,7 +90,7 @@ pub(crate) const PLANNING: Operation = Operation {
         "employee_id": page::id("Only reassessments of this employee."),
         "skill_id": page::id("Only reassessments of this skill."),
     })),
-    output: || page::returns("company_id, employees [{id, name}], skills [{id, code, name}], reassessments [{id, employee_id, employee_name, skill_id, skill_name, reason, due_on, next}] whose id is the request_id to perform or cancel, and coverage [{skill_id, code, name, holders, minimum, covered}], null without permission to manage assessments."),
+    output: || page::returns("company_id, employees [{id, name}], skills [{id, code, name}], reassessments [{id, employee_id, employee_name, skill_id, skill_name, reason, due_on, next}] whose id is the request_id to perform or cancel, and coverage [{skill_id, code, name, holders, minimum, covered}]. employees, reassessments and coverage are each null without their permission."),
     handler: Handler::Read(&PLANNING_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -104,15 +105,15 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             .await?;
         let id = company.id();
         let standing = skills.standing(db, scope, id).await.map_err(refusal)?;
-        let inbox = skills
-            .reminder_inbox(db, scope, id, 100)
-            .await
-            .unwrap_or_default();
-        let mut reminders = page::rows(&inbox);
-        page::without(
-            &mut reminders,
-            &["recipient_user_id", "period_key", "state", "failure"],
-        );
+        let inbox = permitted(skills.reminder_inbox(db, scope, id, 100).await)?;
+        let reminders = inbox.map(|inbox| {
+            let mut rows = page::rows(&inbox);
+            page::without(
+                &mut rows,
+                &["recipient_user_id", "period_key", "state", "failure"],
+            );
+            rows
+        });
         let mut answer = json!(standing);
         answer["reminders"] = json!(reminders);
         Ok(company.head(answer))
@@ -136,6 +137,13 @@ fn list<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
             ))
         };
         let (queue, register) = read.await.map_err(refusal)?;
+        // Who the person can submit for, as the submit itself requires.
+        let client = db.get().await.map_err(bilibi_database::Error::from)?;
+        let mut submits_for = Vec::new();
+        if authorization::allowed(&**client, scope, id, ASSESSMENTS_SUBMIT).await {
+            let found = skills.assessable(db, scope, id).await.map_err(refusal)?;
+            submits_for.extend(found.iter().map(|employee| employee.id));
+        }
         let mut open: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
         let mut waiting = Vec::new();
         for (part, next) in [
@@ -147,10 +155,15 @@ fn list<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
                 ],
             ),
             (&queue.finalize, vec!["people.skills.assessment.finalize"]),
-            (&queue.returned, vec!["people.skills.assessment.submit"]),
         ] {
             for view in part {
                 open.insert(view.assessment.id, next.clone());
+                waiting.push(view.clone());
+            }
+        }
+        for view in &queue.returned {
+            if submits_for.contains(&view.assessment.employee_id) {
+                open.insert(view.assessment.id, vec!["people.skills.assessment.submit"]);
                 waiting.push(view.clone());
             }
         }
@@ -222,33 +235,56 @@ fn planning<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
             .map(|skill| json!({"id": skill.id, "code": skill.code, "name": skill.name}))
             .collect();
         // Each needs its own permission; the page leaves out what is refused.
-        let employees = skills.assessable(db, scope, id).await.unwrap_or_default();
-        let requests = skills
-            .pending_reassessments(db, scope, id)
-            .await
-            .unwrap_or_default();
+        let employees = permitted(skills.assessable(db, scope, id).await)?;
+        let requests = permitted(skills.pending_reassessments(db, scope, id).await)?;
         let today = jiff::Timestamp::now()
             .to_zoned(jiff::tz::TimeZone::UTC)
             .date();
-        let coverage = skills.coverage(db, scope, id, today).await.ok();
+        let coverage = permitted(skills.coverage(db, scope, id, today).await)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let performs = authorization::allowed(&**client, scope, id, REASSESSMENTS_EXECUTE).await;
         let requested = authorization::allowed(&**client, scope, id, REASSESSMENTS_SUBMIT).await;
-        let mut rows = page::rows(&requests);
-        for (row, view) in rows.iter_mut().zip(&requests) {
-            row["next"] = if performs {
-                json!([
-                    "people.skills.reassessment.perform",
-                    "people.skills.reassessment.cancel_managed"
-                ])
-            } else if requested && view.request.requested_by_user_id == scope.user() {
-                json!(["people.skills.reassessment.cancel"])
-            } else {
-                json!([])
-            };
+        // Performing also submits an assessment, of a working employee other
+        // than the person.
+        let mut performs_for = Vec::new();
+        if performs && authorization::allowed(&**client, scope, id, ASSESSMENTS_SUBMIT).await {
+            let own = skills
+                .workforce
+                .linked_employee(&**client, scope, id)
+                .await
+                .map_err(|error| refusal(error.into()))?;
+            let working = skills
+                .workforce
+                .employees(&**client, scope, id)
+                .await
+                .map_err(SkillsError::from)
+                .and_then(|read| Ok(read.require_current()?))
+                .map_err(refusal)?;
+            performs_for.extend(
+                working
+                    .iter()
+                    .filter_map(|employee| employee.reference.stable_id.parse::<i64>().ok())
+                    .filter(|employee| own != Some(*employee)),
+            );
         }
-        page::without(&mut rows, &STAMPS);
-        page::keep(&mut rows, input, &["employee_id", "skill_id"]);
+        let rows = requests.map(|requests| {
+            let mut rows = page::rows(&requests);
+            for (row, view) in rows.iter_mut().zip(&requests) {
+                let mut next = vec![];
+                if performs_for.contains(&view.request.employee_id) {
+                    next.push("people.skills.reassessment.perform");
+                }
+                if performs {
+                    next.push("people.skills.reassessment.cancel_managed");
+                } else if requested && view.request.requested_by_user_id == scope.user() {
+                    next.push("people.skills.reassessment.cancel");
+                }
+                row["next"] = json!(next);
+            }
+            page::without(&mut rows, &STAMPS);
+            page::keep(&mut rows, input, &["employee_id", "skill_id"]);
+            rows
+        });
         Ok(company.head(json!({
             "employees": employees,
             "skills": known,

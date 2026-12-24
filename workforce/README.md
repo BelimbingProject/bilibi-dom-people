@@ -436,7 +436,7 @@ An AI does a job for a person through the same screens the person has. Each Peop
 `page_read` holds what the modules' reads share. A module's `agent_reads` chooses the facade reads, the names and the filters.
 
 - **Call the facade reads the page calls**, with the scope the read was handed. The facade then refuses the read exactly where it refuses the page. If the page hides a part without a permission, answer `null` for that part.
-- **Leave the company optional.** `PageCompany::of` uses the named company, else the current one. `Workforce::own_company` finds the company where the person works. A list of what waits for someone covers every company they decide for, through `page_read::companies`.
+- **Leave the company optional.** `PageCompany::of` uses the named company, else the current one. `Workforce::own_company` finds the company where the person works. A list of what waits for someone covers every company they decide for, pending and suspended ones included, through `page_read::companies`.
 - **Say what can be done next.** `next` lists the operations open on a row now. It is empty on a person's own request when someone else must decide it.
 - **Drop what the page does not show**, such as who stored a row.
 - **Point each write's id at the read that gives it**, in the input description.

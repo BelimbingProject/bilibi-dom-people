@@ -162,9 +162,12 @@ fn get<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
                 .employment(&**client, scope, company.id, id)
                 .await
             {
-                Ok(read) => read.require_current().ok(),
-                Err(WorkforceError::Failed(error)) => return Err(error.into()),
-                Err(_) => None,
+                Ok(read) => Some(
+                    read.require_current()
+                        .map_err(|_| refusal(WorkforceError::Unavailable.into()))?,
+                ),
+                Err(WorkforceError::Unauthorized) => None,
+                Err(error) => return Err(refusal(error.into())),
             }
         } else {
             None
