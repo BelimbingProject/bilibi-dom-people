@@ -201,3 +201,14 @@ The PC4 walkthrough runs the registered live page against those records: `cargo 
 The new `rule_revision` column advances on every source-row update. `watchers` holds the two Claims follow-up keys, `watchers.run.execute` and `core.activity.system.create` as installed, and event delivery (`domain-events`) is on unless withdrawn. The human approving or re-enabling the watcher must also hold `core.activity.manage` with All reach; this does not grant the principal that permission. Draft and approve a watcher through Base Watchers; select the company with a `company_id` condition when needed. The recipient must be active with a desk in the source company. The task contains only its approved title and a claim reference, with no claim facts or email. Only repeated execution of the same watcher action for one immutable logical event shares a task; different watchers, separate events and manual requests create independent tasks, including requests made after an earlier task is deleted (Platform `apps/core/activity/README.md`, Follow-up operations).
 
 Run the mounted proof on a fresh disposable database with `DATABASE_URL=… ./fixtures/walkthrough/watchers-followup.sh` from this Domain. The companion Platform example drives Base Watchers, Events and Queue, checks one private task per watcher and logical event (including multipart events), independent watchers and manual requests, and retry after the task commits, and refuses stale revisions and a foreign recipient.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| My claims | `people.claims.my.get` | `people.claims.submit` |
+| Claim approvals | `people.claims.request.list` | `people.claims.approve` |
+| Payment hand-off | `people.claims.handoff.list` | `people.claims.reimburse` |
+| Claim setup | `people.claims.setup.get` | `people.claims.manage` |

@@ -30,6 +30,10 @@ inventory::submit! {
                     s.get(bilibi_people_workforce::SERVICE)?,
                 ));
                 crate::agent::bind(facade.clone())?;
+                crate::agent_reads::bind(
+                    s.get(bilibi_person::SERVICE)?,
+                    s.get(bilibi_affiliation::SERVICE)?,
+                )?;
                 Ok(facade)
             } },
             Service { id: PAGES, factory: |s| Ok(Arc::new(PageService::<Scope, bilibi_database::Error>(Arc::new(crate::web::Pages::new(

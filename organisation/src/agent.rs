@@ -28,14 +28,14 @@ pub(super) fn bind(facade: Arc<Organisation>) -> bilibi_module_registry::Result<
     })
 }
 
-fn facade() -> bilibi_agent_api::Result<&'static Organisation> {
+pub(super) fn facade() -> bilibi_agent_api::Result<&'static Organisation> {
     FACADE
         .get()
         .map(Arc::as_ref)
         .ok_or(AgentError::Backend(Error::Internal))
 }
 
-fn refusal(error: OrganisationError) -> AgentError {
+pub(super) fn refusal(error: OrganisationError) -> AgentError {
     match error {
         OrganisationError::Unauthorized => AgentError::Forbidden,
         OrganisationError::NotFound => AgentError::NotFound,
@@ -535,7 +535,8 @@ static VERSION: Version = Version;
 static PARENT: Parent = Parent;
 static ASSIGN: Assign = Assign;
 static END_ASSIGNMENT: EndAssignment = EndAssignment;
-static OPERATIONS: [Operation; 5] = [
+static OPERATIONS: [Operation; 6] = [
+    crate::agent_reads::POSITIONS,
     Operation {
         key: "people.organisation.position.create",
         title: "Create a position",
@@ -612,14 +613,14 @@ fn create_schema() -> Value {
     json!({"type":"object","required":["company_id","code"],"properties":{"company_id":{"type":"integer","minimum":1},"code":{"type":"string","maxLength":255},"parent_id":{"type":"integer","minimum":1}}})
 }
 fn version_schema() -> Value {
-    json!({"type":"object","required":["company_id","position_id","version","title","effective_from"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},"title":{"type":"string","maxLength":255},"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}})
+    json!({"type":"object","required":["company_id","position_id","version","title","effective_from"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1,"description":"From people.organisation.position.list."},"version":{"type":"integer","minimum":1},"title":{"type":"string","maxLength":255},"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}})
 }
 fn parent_schema() -> Value {
-    json!({"type":"object","required":["company_id","position_id"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1},"parent_id":{"type":"integer","minimum":1}}})
+    json!({"type":"object","required":["company_id","position_id"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1,"description":"From people.organisation.position.list."},"parent_id":{"type":"integer","minimum":1}}})
 }
 fn assignment_schema() -> Value {
-    json!({"type":"object","required":["company_id","position_id","employee_id","kind","effective_from"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1},"employee_id":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["substantive","acting","concurrent"]},"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}})
+    json!({"type":"object","required":["company_id","position_id","employee_id","kind","effective_from"],"properties":{"company_id":{"type":"integer","minimum":1},"position_id":{"type":"integer","minimum":1,"description":"From people.organisation.position.list."},"employee_id":{"type":"integer","minimum":1,"description":"From people.employee_workspace.employee.list."},"kind":{"type":"string","enum":["substantive","acting","concurrent"]},"effective_from":{"type":"string","format":"date"},"effective_to":{"type":"string","format":"date"}}})
 }
 fn end_schema() -> Value {
-    json!({"type":"object","required":["company_id","assignment_id","effective_to"],"properties":{"company_id":{"type":"integer","minimum":1},"assignment_id":{"type":"integer","minimum":1},"effective_to":{"type":"string","format":"date"}}})
+    json!({"type":"object","required":["company_id","assignment_id","effective_to"],"properties":{"company_id":{"type":"integer","minimum":1},"assignment_id":{"type":"integer","minimum":1,"description":"A holder's assignment_id in people.organisation.position.list."},"effective_to":{"type":"string","format":"date"}}})
 }

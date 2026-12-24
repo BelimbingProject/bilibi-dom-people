@@ -428,3 +428,18 @@ The same command probes the append-only Leave ledger and Leave and Claim histori
 The sweep also queues Workforce settings, Reference data, Employee Workspace and Leave catalog writes behind a grant revocation. Use `people-sweep-a queued-grant` to run the isolated Workforce settings regression. It also queues a People settings write behind Core’s company archival and requires `CompanyArchived` after the lock clears. It archives the disposable fixture’s Company 062, so run the command once per fresh walkthrough database.
 
 The command leaves the ordinary manager account ready for Chrome. Compare the My work, Team and Settings routes with Bilimbi in light and dark themes. Repeat with a restricted account, then use the individual module walkthrough controls for self-approval, account unlinking and company archival while a page stays open. Screenshot and interaction evidence belongs outside the repository.
+
+## AI Connect reads of the People pages
+
+An AI does a job for a person through the same screens the person has. Each People page therefore has a read that answers in one call what the page shows: names beside ids, the filters the page offers, and the ids the next write takes. `people.workforce.settings.get` is this module's own.
+
+`page_read` holds what the modules' reads share. A module's `agent_reads` chooses the facade reads, the names and the filters.
+
+- **Call the facade reads the page calls**, with the scope the read was handed. The facade then refuses the read exactly where it refuses the page. If the page hides a part without a permission, answer `null` for that part.
+- **Leave the company optional.** `PageCompany::of` uses the named company, else the current one. `Workforce::own_company` finds the company where the person works. A list of what waits for someone covers every company they decide for, pending and suspended ones included, through `page_read::companies`.
+- **Say what can be done next.** `next` lists the operations open on a row now. It is empty on a person's own request when someone else must decide it.
+- **Drop what the page does not show**, such as who stored a row.
+- **Point each write's id at the read that gives it**, in the input description.
+- A page that opens with a permission to approve or manage uses `PageRead::opened_by` and names an operation of the same contribution holding that permission.
+
+`fixtures/walkthrough/src/people_reads.rs` opens every read with and without permission, and carries a leave request and a claim from submission to approval using only what the reads answer. Add a new read to its list.

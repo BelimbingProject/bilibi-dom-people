@@ -132,7 +132,21 @@ Document provenance and audit evidence remain after the bytes expire or are purg
 
 ## Agent operations
 
-AI Connect runs the same reviewed writes as the pages: `people.payroll.run.list` and `people.payroll.run.get` discover and read runs, `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses every field the commit reads and shows the row it would save; run operations also check that the run (or the period being frozen) exists in the company and show its period, currency and lock state, so an unknown `run_id` is refused at plan time instead of at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses every field the commit reads and shows the row it would save; run operations also check that the run (or the period being frozen) exists in the company and show its period, currency and lock state, so an unknown `run_id` is refused at plan time instead of at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| Payroll setup | `people.payroll.setup.get` | `people.payroll.view` |
+| Payroll setup, employee rates | `people.payroll.employee_rate.list` | `people.payroll.view` |
+| Payroll runs | `people.payroll.run.list` | `people.payroll.view` |
+| One run: people, amounts, totals, decision, documents | `people.payroll.run.get` | `people.payroll.view` |
+| Attendance allowances to pay items | `people.payroll.attendance_mapping.list` | `people.payroll.attendance-mappings.manage` |
+
+Nobody reads payroll without one of these two permissions.
 
 ## Verification and next slices
 

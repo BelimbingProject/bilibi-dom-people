@@ -75,19 +75,17 @@ impl Record {
             .is_some_and(|me| me.employee_id == row.request.employee_id);
         self.own = mine;
         self.can_review = review_allowed
-            && row.request.status == "pending"
-            && row.request.requested_by_user_id != scope.user()
-            && !mine;
+            && row
+                .request
+                .decidable_by(scope.user(), mine.then_some(row.request.employee_id));
         self.can_cancel = mine
-            && (row.request.status == "pending"
-                || row.request.status == "approved"
-                    && row.request.starts_on
-                        > self
-                            .core
-                            .leave
-                            .today(db, scope, self.company)
-                            .await
-                            .map_err(|_| Error::Invalid)?);
+            && row.request.cancellable(
+                self.core
+                    .leave
+                    .today(db, scope, self.company)
+                    .await
+                    .map_err(|_| Error::Invalid)?,
+            );
         if self.pending.as_ref().is_some_and(|(key, _)| {
             if key.ends_with("cancel") {
                 !self.can_cancel

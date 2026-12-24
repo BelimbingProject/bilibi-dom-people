@@ -23,6 +23,7 @@ mod access;
 mod adjustments;
 mod agent_errors;
 mod agent_operations;
+mod agent_reads;
 mod allowances;
 mod clock;
 mod clock_door;

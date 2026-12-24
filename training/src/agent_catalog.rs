@@ -436,23 +436,23 @@ fn create_course_schema() -> Value {
 fn update_course_schema() -> Value {
     json!({"type":"object","required":["company_id","course_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "course_id":{"type":"integer","minimum":1},
+        "course_id":{"type":"integer","minimum":1,"description":"From people.training.course.list."},
         "name":{"type":"string","maxLength":200,"nullable":true},
         "description":{"type":"string","maxLength":4000,"nullable":true},
-        "expected_version":{"type":"string","maxLength":16384,"nullable":true}
+        "expected_version":{"type":"string","maxLength":16384,"nullable":true,"description":"From people.training.course.list, to refuse the change if someone else edited the course since."}
     }})
 }
 fn set_active_schema() -> Value {
     json!({"type":"object","required":["company_id","course_id","active"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "course_id":{"type":"integer","minimum":1},
+        "course_id":{"type":"integer","minimum":1,"description":"From people.training.course.list."},
         "active":{"type":"boolean"}
     }})
 }
 fn create_event_schema() -> Value {
     json!({"type":"object","required":["company_id","course_id","name","capacity"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "course_id":{"type":"integer","minimum":1},
+        "course_id":{"type":"integer","minimum":1,"description":"From people.training.course.list."},
         "name":{"type":"string","maxLength":200},
         "capacity":{"type":"integer","minimum":1}
     }})
@@ -460,7 +460,7 @@ fn create_event_schema() -> Value {
 fn create_session_schema() -> Value {
     json!({"type":"object","required":["company_id","event_id","name","capacity","time_zone","starts_local","ends_local"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "event_id":{"type":"integer","minimum":1},
+        "event_id":{"type":"integer","minimum":1,"description":"From people.training.session.list."},
         "name":{"type":"string","maxLength":200},
         "capacity":{"type":"integer","minimum":1},
         "time_zone":{"type":"string","maxLength":120},
@@ -471,8 +471,8 @@ fn create_session_schema() -> Value {
 fn record_schema() -> Value {
     json!({"type":"object","required":["company_id","session_id","employee_id","status","reason","import_key"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "session_id":{"type":"integer","minimum":1},
-        "employee_id":{"type":"integer","minimum":1},
+        "session_id":{"type":"integer","minimum":1,"description":"From people.training.attendance.list."},
+        "employee_id":{"type":"integer","minimum":1,"description":"From people.training.attendance.list with session_id."},
         "status":{"type":"string","enum":["confirmed","absent"]},
         "reason":{"type":"string","maxLength":2000},
         "import_key":{"type":"string","maxLength":160}
@@ -482,7 +482,7 @@ fn passport_schema() -> Value {
     json!({"type":"object","required":["company_id","audience","employee_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "audience":{"type":"string","enum":["self","team"]},
-        "employee_id":{"type":"integer","minimum":1}
+        "employee_id":{"type":"integer","minimum":1,"description":"From people.training.my.get, or people.training.team_passport.list."}
     }})
 }
 
@@ -509,6 +509,10 @@ macro_rules! catalog_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/training.catalog_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::catalog::COURSES,
+            crate::agent_reads::catalog::SESSIONS,
+            crate::agent_reads::catalog::ATTENDANCE,
+            crate::agent_reads::catalog::TEAM,
             catalog_op!("people.training.course.create", "Create a training course", "create_course", COURSES_MANAGE, create_course_schema),
             catalog_op!("people.training.course.update", "Update a training course", "update_course", COURSES_MANAGE, update_course_schema),
             catalog_op!("people.training.course.set_active", "Activate or deactivate a training course", "set_course_active", COURSES_MANAGE, set_active_schema),

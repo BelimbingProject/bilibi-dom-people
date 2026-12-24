@@ -1,0 +1,345 @@
+//! What the Attendance pages show, as AI Connect reads.
+use crate::{
+    agent_operations::attendance, settings_agent::refusal, AttendanceError, ShiftTemplate,
+    ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE, MODULE, ROSTER_MANAGE, RULES_MANAGE, SELF_ROSTER_DAYS,
+    SELF_VIEW, STATUSES,
+};
+use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture};
+use bilibi_database::Db;
+use bilibi_people_workforce::page_read::{self as page, PageCompany, PageRead};
+use bilibi_tenancy::Scope;
+use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+static MY_READ: PageRead = PageRead::new(MODULE, my);
+static WAITING_READ: PageRead =
+    PageRead::opened_by(MODULE, "people.attendance.adjustment.decide", waiting);
+static ROSTER_READ: PageRead = PageRead::opened_by(MODULE, "people.attendance.roster.plan", roster);
+static SETTINGS_READ: PageRead =
+    PageRead::opened_by(MODULE, "people.attendance.rules.replace", settings);
+static ALLOWANCES_READ: PageRead =
+    PageRead::opened_by(MODULE, "people.attendance.allowance.create", allowances);
+
+pub(super) const MY: Operation = Operation {
+    key: "people.attendance.my.get",
+    title: "My attendance: days, coming shifts and requests",
+    summary: "The signed-in person's attendance days, published shifts for the next 14 days, missed-punch requests and the company's clocking rules.",
+    keywords: &["attendance", "my", "clock", "shift", "roster", "hours", "worked", "missed punch", "schedule"],
+    capability: SELF_VIEW,
+    input: || page::input(json!({})),
+    output: || page::returns("company_id, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}] and requests [{id, event_type, proposed_at, on_date, reason, status, decision_note, next}]. next lists the operations open on a request now."),
+    handler: Handler::Read(&MY_READ),
+    channels: Channels::Every,
+    step_up: &[],
+};
+pub(super) const WAITING: Operation = Operation {
+    key: "people.attendance.adjustment.list",
+    title: "Missed-punch requests waiting for approval",
+    summary: "Attendance requests the signed-in person can approve or reject, in every company they approve for, oldest first.",
+    keywords: &["attendance", "adjustment", "missed punch", "pending", "waiting", "approval", "approve", "team"],
+    capability: ADJUSTMENTS_APPROVE,
+    input: || page::paged_input(json!({
+        "employee_id": page::id("Only this employee."),
+        "from": page::date("Only punches on or after this day."),
+        "to": page::date("Only punches on or before this day."),
+        "query": page::query("Part of an employee's name or number, or of the reason."),
+    })),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, next}. next is empty on the person's own request, which someone else decides. Oldest proposed_at first across companies. Covers only the oldest 200 pending of each company."),
+    handler: Handler::Read(&WAITING_READ),
+    channels: Channels::Every,
+    step_up: &[],
+};
+pub(super) const ROSTER: Operation = Operation {
+    key: "people.attendance.roster.get",
+    title: "Shift roster",
+    summary: "Who works which shift on which day, what is planned but not published, and the shift templates to plan with.",
+    keywords: &["attendance", "roster", "shift", "schedule", "who is working", "publish", "plan", "week"],
+    capability: ROSTER_MANAGE,
+    input: || page::input(json!({
+        "from": page::date("First day; today when left out."),
+        "days": {"type": "integer", "minimum": 1, "maximum": crate::MAX_ROSTER_DAYS, "description": "7 when left out."},
+        "query": page::query("Part of an employee's name or number."),
+    })),
+    output: || page::returns("company_id, from, to, pending (unpublished changes of the whole company in these days, for people.attendance.roster.publish), truncated (true when more than 200 employees match: narrow with query), shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and employees [{employee_id, name, number, days: [{on_date, kind, shift_template_id, shift, published_kind, published_shift, pending}]}]. A day missing from days has no plan."),
+    handler: Handler::Read(&ROSTER_READ),
+    channels: Channels::Every,
+    step_up: &[],
+};
+pub(super) const SETTINGS: Operation = Operation {
+    key: "people.attendance.settings.get",
+    title: "Attendance rules, shift templates and clocking locations",
+    summary: "A company's attendance rules, shift templates and approved clocking locations. Read it before changing any of them.",
+    keywords: &["attendance", "settings", "rules", "shift", "template", "location", "geofence", "timezone"],
+    capability: RULES_MANAGE,
+    input: || page::input(json!({"status": page::one_of(&STATUSES)})),
+    output: || page::returns("company_id, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and clocking_locations [{id, code, name, latitude, longitude, radius_meters, status}]."),
+    handler: Handler::Read(&SETTINGS_READ),
+    channels: Channels::Every,
+    step_up: &[],
+};
+pub(super) const ALLOWANCES: Operation = Operation {
+    key: "people.attendance.allowance.list",
+    title: "Attendance allowance rules",
+    summary: "Every version of a company's attendance allowance rules, with value, currency and effective dates.",
+    keywords: &["attendance", "allowance", "rule", "rate", "shift allowance"],
+    capability: ALLOWANCES_MANAGE,
+    input: || page::paged_input(json!({
+        "status": page::one_of(&STATUSES),
+        "currency": page::query("Only this three-letter currency."),
+        "from": page::date("Only rules in force on or after this day."),
+        "to": page::date("Only rules in force on or before this day."),
+        "query": page::query("Part of a rule's code or name."),
+    })),
+    output: || page::returns_rows("Rules: {id, company_id, company, code, name, unit, value, currency, effective_from, effective_until, status}. An active rule can be ended or retired by its id."),
+    handler: Handler::Read(&ALLOWANCES_READ),
+    channels: Channels::Every,
+    step_up: &[],
+};
+
+fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
+    Box::pin(async move {
+        let attendance = attendance()?;
+        let company = attendance
+            .workforce
+            .own_company(db, scope, input, SELF_VIEW)
+            .await?;
+        let id = company.id();
+        let read = async {
+            // First, so an account without the page is refused before its rules.
+            let days = attendance.self_days(db, scope, id).await?;
+            let rules = attendance.rules(db, scope, id).await?;
+            let zone = TimeZone::get(&rules.timezone).map_err(|_| AttendanceError::InvalidTime)?;
+            let today = Timestamp::now().to_zoned(zone).date();
+            let shifts = attendance
+                .self_roster(db, scope, id, today, SELF_ROSTER_DAYS)
+                .await?;
+            let requests = attendance.self_adjustments(db, scope, id).await?;
+            Ok::<_, AttendanceError>((rules, today, days, shifts, requests))
+        };
+        let (rules, today, days, shifts, requests) = read.await.map_err(refusal)?;
+        let shifts: Vec<_> = shifts
+            .iter()
+            .map(|shift| {
+                json!({
+                    "on_date": shift.on_date,
+                    "kind": shift.kind,
+                    "shift_code": shift.shift_code,
+                    "shift_name": shift.shift_name,
+                    "starts_at": shift.start_minute.map(crate::shifts::clock),
+                    "ends_at": shift.end_minute.map(crate::shifts::clock),
+                    "break_minutes": shift.break_minutes,
+                })
+            })
+            .collect();
+        let mut rows = page::rows(&requests);
+        for row in &mut rows {
+            row["next"] = if row["status"] == "pending" {
+                json!(["people.attendance.adjustment.cancel"])
+            } else {
+                json!([])
+            };
+        }
+        page::without(&mut rows, &REQUEST_STAMPS);
+        Ok(company.head(json!({
+            "rules": rules,
+            "today": today.to_string(),
+            "days": days,
+            "shifts": shifts,
+            "requests": rows,
+        })))
+    })
+}
+/// Stored with a request, shown on no page.
+const REQUEST_STAMPS: [&str; 4] = [
+    "request_key",
+    "requested_by_user_id",
+    "decided_by_user_id",
+    "applied_clock_event_id",
+];
+
+fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
+    Box::pin(async move {
+        let attendance = attendance()?;
+        let mut all = Vec::new();
+        for company in page::companies(db, scope, input, ADJUSTMENTS_APPROVE).await? {
+            let requests = attendance
+                .pending_adjustments(db, scope, company.id)
+                .await
+                .map_err(refusal)?;
+            if requests.is_empty() {
+                continue;
+            }
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let own = attendance
+                .workforce
+                .linked_employee(&**client, scope, company.id)
+                .await
+                .map_err(|error| refusal(error.into()))?;
+            let mut rows: Vec<_> = requests
+                .iter()
+                .map(|pending| {
+                    let request = &pending.request;
+                    let mine = request.requested_by_user_id == scope.user()
+                        || own == Some(request.employee_id);
+                    let mut row = json!(request);
+                    row["employee_name"] = json!(pending.employee_name);
+                    row["next"] = if mine {
+                        json!([])
+                    } else {
+                        json!(["people.attendance.adjustment.decide"])
+                    };
+                    row
+                })
+                .collect();
+            page::of_company(&mut rows, &company);
+            all.extend(rows);
+        }
+        page::without(&mut all, &REQUEST_STAMPS);
+        page::without(&mut all, &["decided_at", "decision_note"]);
+        page::keep(&mut all, input, &["employee_id"]);
+        page::during(&mut all, input, "on_date", "on_date");
+        page::search(&mut all, input, &["employee_name", "reason"]);
+        all.sort_by_key(|row| {
+            (
+                row["proposed_at"].as_str().map(str::to_owned),
+                row["id"].as_i64(),
+            )
+        });
+        Ok(page::paged(all, input))
+    })
+}
+
+fn templates(templates: &[ShiftTemplate]) -> Vec<Value> {
+    templates
+        .iter()
+        .map(|shift| {
+            json!({
+                "id": shift.id,
+                "code": shift.code,
+                "name": shift.name,
+                "starts_at": shift.starts_at(),
+                "ends_at": shift.ends_at(),
+                "break_minutes": shift.break_minutes,
+                "break_window": shift.break_window(),
+                "status": shift.status,
+            })
+        })
+        .collect()
+}
+
+fn roster<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
+    Box::pin(async move {
+        let attendance = attendance()?;
+        let company = PageCompany::of(db, scope, input, ROSTER_MANAGE).await?;
+        let id = company.id();
+        let asked: Option<Date> = match input["from"].as_str() {
+            Some(day) => Some(
+                day.parse()
+                    .map_err(|_| bilibi_agent_api::invalid("from", "Enter a valid date."))?,
+            ),
+            None => None,
+        };
+        let days = input["days"]
+            .as_i64()
+            .and_then(|days| i32::try_from(days).ok())
+            .unwrap_or(7);
+        let read = async {
+            let from = match asked {
+                Some(from) => from,
+                None => {
+                    let rules = attendance.rules(db, scope, id).await?;
+                    let zone = TimeZone::get(&rules.timezone).unwrap_or(TimeZone::UTC);
+                    Timestamp::now().to_zoned(zone).date()
+                }
+            };
+            attendance
+                .roster(db, scope, id, from, days, input["query"].as_str())
+                .await
+        };
+        let roster = read.await.map_err(refusal)?;
+        let codes: BTreeMap<_, _> = roster
+            .templates
+            .iter()
+            .map(|shift| (shift.id, shift.code.as_str()))
+            .collect();
+        let code = |id: Option<i64>| id.and_then(|id| codes.get(&id).copied());
+        let employees: Vec<_> = roster
+            .employees
+            .iter()
+            .map(|employee| {
+                let days: Vec<_> = roster
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.employee_id == employee.id)
+                    .map(|entry| {
+                        json!({
+                            "on_date": entry.on_date,
+                            "kind": entry.kind,
+                            "shift_template_id": entry.shift_template_id,
+                            "shift": code(entry.shift_template_id),
+                            "published_kind": entry.published_kind,
+                            "published_shift": code(entry.published_shift_template_id),
+                            "pending": entry.pending(),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "employee_id": employee.id,
+                    "name": employee.name,
+                    "number": employee.number,
+                    "days": days,
+                })
+            })
+            .collect();
+        Ok(company.head(json!({
+            "from": roster.dates.first(),
+            "to": roster.dates.last(),
+            "pending": roster.pending,
+            "truncated": roster.truncated,
+            "shift_templates": templates(&roster.templates),
+            "employees": employees,
+        })))
+    })
+}
+
+fn settings<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
+    Box::pin(async move {
+        let attendance = attendance()?;
+        let company = PageCompany::of(db, scope, input, RULES_MANAGE).await?;
+        let id = company.id();
+        let read = async {
+            Ok::<_, AttendanceError>((
+                attendance.rules(db, scope, id).await?,
+                attendance.list_shift_templates(db, scope, id).await?,
+                attendance.list_clocking_locations(db, scope, id).await?,
+            ))
+        };
+        let (rules, shifts, locations) = read.await.map_err(refusal)?;
+        let mut shifts = templates(&shifts);
+        let mut locations = page::rows(&locations);
+        page::keep(&mut shifts, input, &["status"]);
+        page::keep(&mut locations, input, &["status"]);
+        Ok(company.head(json!({
+            "rules": rules,
+            "shift_templates": shifts,
+            "clocking_locations": locations,
+        })))
+    })
+}
+
+fn allowances<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
+    Box::pin(async move {
+        let company = PageCompany::of(db, scope, input, ALLOWANCES_MANAGE).await?;
+        let rules = attendance()?
+            .list_allowance_rules(db, scope, company.id())
+            .await
+            .map_err(refusal)?;
+        let mut rows = page::rows(&rules);
+        page::of_company(&mut rows, &company.company);
+        page::keep(&mut rows, input, &["status", "currency"]);
+        page::during(&mut rows, input, "effective_from", "effective_until");
+        page::search(&mut rows, input, &["code", "name"]);
+        Ok(page::paged(rows, input))
+    })
+}

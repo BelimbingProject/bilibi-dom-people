@@ -107,8 +107,10 @@ bilibi_menu::contribute!(
     .order(60)
 );
 
+/// A record action: its label, its command and the capability it needs.
+type Step = (&'static str, &'static str, &'static str);
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Task {
+pub(crate) enum Task {
     My,
     Team,
     Plans,
@@ -151,7 +153,7 @@ impl Task {
             Self::Budgets => "Learning policy and budgets",
         }
     }
-    fn cap(self) -> &'static str {
+    pub(crate) fn cap(self) -> &'static str {
         match self {
             Self::My => LEARNING_VIEW,
             Self::Team => REQUESTS_RECOMMEND,
@@ -168,11 +170,44 @@ impl Task {
             Self::Budgets => "budget",
         }
     }
-    fn audience(self) -> LearningAudience {
+    pub(crate) fn audience(self) -> LearningAudience {
         match self {
             Self::My => LearningAudience::SelfService,
             Self::Team | Self::Plans => LearningAudience::Team,
             _ => LearningAudience::Hr,
+        }
+    }
+    /// What this page offers on a record in `status`, before permissions.
+    pub(crate) fn steps(self, status: &str) -> Vec<Step> {
+        match (self, status) {
+            (Self::My, "draft") => vec![
+                ("Submit", "submit", REQUESTS_SUBMIT),
+                ("Cancel", "cancel", REQUESTS_SUBMIT),
+            ],
+            (Self::My, "pending_hod" | "pending_hr" | "pending_approval") => {
+                vec![("Cancel", "cancel", REQUESTS_SUBMIT)]
+            }
+            (Self::Team, "pending_hod") => vec![
+                ("Recommend", "recommend", REQUESTS_RECOMMEND),
+                ("Reject", "reject", REQUESTS_RECOMMEND),
+            ],
+            (Self::Requests, "pending_hr") => vec![
+                ("Review", "review", REQUESTS_REVIEW),
+                ("Reject", "reject", REQUESTS_REVIEW),
+            ],
+            (Self::Requests, "pending_approval") => vec![
+                ("Approve", "approve", REQUESTS_APPROVE),
+                ("Reject", "reject", REQUESTS_APPROVE),
+            ],
+            (Self::Plans, "draft") => vec![
+                ("Submit", "submit", PLANS_SUBMIT),
+                ("Cancel", "cancel", PLANS_SUBMIT),
+            ],
+            (Self::PlanReviews, "submitted") => vec![
+                ("Approve", "approve", PLANS_APPROVE),
+                ("Reject", "reject", PLANS_APPROVE),
+            ],
+            _ => vec![],
         }
     }
     fn create_cap(self) -> Option<&'static str> {
@@ -629,33 +664,11 @@ impl Learning {
                 }
             }
         }
-        self.employees.clear();
-        for record in &self.records {
-            if let Record::Request(r) = record {
-                self.employees
-                    .insert(r.employee_id, format!("Employee {}", r.employee_id));
-            }
-        }
-        let employee_ids: Vec<_> = self.employees.keys().copied().collect();
-        for ids in employee_ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
-            if let Ok(read) = self
-                .training
-                .workforce
-                .employees_at_any_status(&**db.get().await?, scope, company, Some(ids))
-                .await
-            {
-                if let Ok(employees) = read.require_current() {
-                    for employee in employees {
-                        if let Ok(id) = employee.reference.stable_id.parse::<i64>() {
-                            self.employees.insert(
-                                id,
-                                format!("{} ({})", employee.display_name, employee.employee_number),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let ids = self.records.iter().filter_map(|record| match record {
+            Record::Request(r) => Some(r.employee_id),
+            _ => None,
+        });
+        self.employees = self.training.learner_names(db, scope, company, ids).await?;
         if self.task.kind() == "request" {
             let employee =
                 params::positive_id(self.list.filters.get("employee_id").map(String::as_str));
@@ -815,38 +828,9 @@ impl Learning {
         }
         Err(TrainingError::NotFound)
     }
-    fn actions(&self, r: &Record) -> Vec<(&'static str, &'static str, &'static str)> {
-        let candidates = match (self.task, r.status()) {
-            (Task::My, "draft") => vec![
-                ("Submit", "submit", REQUESTS_SUBMIT),
-                ("Cancel", "cancel", REQUESTS_SUBMIT),
-            ],
-            (Task::My, "pending_hod" | "pending_hr" | "pending_approval") => {
-                vec![("Cancel", "cancel", REQUESTS_SUBMIT)]
-            }
-            (Task::Team, "pending_hod") => vec![
-                ("Recommend", "recommend", REQUESTS_RECOMMEND),
-                ("Reject", "reject", REQUESTS_RECOMMEND),
-            ],
-            (Task::Requests, "pending_hr") => vec![
-                ("Review", "review", REQUESTS_REVIEW),
-                ("Reject", "reject", REQUESTS_REVIEW),
-            ],
-            (Task::Requests, "pending_approval") => vec![
-                ("Approve", "approve", REQUESTS_APPROVE),
-                ("Reject", "reject", REQUESTS_APPROVE),
-            ],
-            (Task::Plans, "draft") => vec![
-                ("Submit", "submit", PLANS_SUBMIT),
-                ("Cancel", "cancel", PLANS_SUBMIT),
-            ],
-            (Task::PlanReviews, "submitted") => vec![
-                ("Approve", "approve", PLANS_APPROVE),
-                ("Reject", "reject", PLANS_APPROVE),
-            ],
-            _ => vec![],
-        };
-        candidates
+    fn actions(&self, r: &Record) -> Vec<Step> {
+        self.task
+            .steps(r.status())
             .into_iter()
             .filter(|(_, _, cap)| self.can(cap))
             .collect()

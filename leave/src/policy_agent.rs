@@ -384,7 +384,7 @@ fn type_schema() -> Value {
 fn version_schema() -> Value {
     json!({"type":"object","required":["company_id","leave_type_id","effective_from","entitlement"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "leave_type_id":{"type":"integer","minimum":1},
+        "leave_type_id":{"type":"integer","minimum":1,"description":"From types in people.leave.policy.get."},
         "effective_from":{"type":"string","format":"date"},
         "entitlement":{"type":"string","maxLength":16},
         "carry_forward_cap":{"type":"string","maxLength":16}
@@ -405,7 +405,7 @@ fn carry_schema() -> Value {
 fn status_schema() -> Value {
     json!({"type":"object","required":["company_id","type_id","status"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "type_id":{"type":"integer","minimum":1},
+        "type_id":{"type":"integer","minimum":1,"description":"From types in people.leave.policy.get."},
         "status":{"type":"string","enum":["active","archived"]}
     }})
 }
@@ -430,6 +430,7 @@ macro_rules! policy_op {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/leave.policy_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::POLICY,
             policy_op!("people.leave.policy.year.replace", "Replace the leave year start month", "year", year_schema),
             policy_op!("people.leave.policy.request_rules.replace", "Replace leave request rules", "rules", rules_schema),
             policy_op!("people.leave.policy.type.create", "Add a leave type", "type", type_schema),

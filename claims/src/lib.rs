@@ -30,6 +30,7 @@
 //!
 //! See `README.md`.
 mod agent;
+mod agent_reads;
 mod assignments;
 mod catalog;
 mod contributions;

@@ -142,6 +142,16 @@ an edited or deleted entry, a negative entitlement, an unknown entry type, a
 second live request on the same morning slot and a cross-company employee.
 
 
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| My leave | `people.leave.my.get` | `people.leave.self.view` |
+| Leave approvals | `people.leave.request.list` | `people.leave.requests.approve` |
+| Leave policies | `people.leave.policy.get` | `people.leave.policies.manage` |
+
 ## Reviewed entry operation
 
 `people.leave.entry.record` records opening balances and adjustments through the same validation as `Leave::record_entry`. Discover its input schema and the `people.leave.entry` guide through Base Agent API. The full workflow and retry rules are in [the entry guide](entry-guide.md).

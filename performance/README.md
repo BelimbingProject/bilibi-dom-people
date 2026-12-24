@@ -61,3 +61,16 @@ Forms offer direct reports, current positions, published profiles and exact reco
 **My performance** shows only communicated targets and released review versions. Each review retains its pinned evidence, targets and responses. Employees review a confirmation before recording one response or dispute per released version. An unlinked account sees the existing unavailable message. This page is linked from My standing, as in Bilimbi.
 
 Run `DATABASE_URL=… BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin performance-pages` on an empty disposable database to exercise page mounts and live events. It proves all task tables, pagination, cancellation, forged and duplicate confirmations, revoked grants, long evidence, description publication refusals, target review and communication, corrections, independent release, employee responses and an account unlinked while its response form is open.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| My performance | `people.performance.my.get` | `people.performance.self.view` |
+| Performance reviews | `people.performance.review.list` | `people.performance.view` |
+| One review with its evidence | `people.performance.review.get` | `people.performance.view` |
+| Targets and KPIs | `people.performance.target.list` | `people.performance.view` |
+| Position descriptions | `people.performance.description.list` | `people.performance.view` |
+| Choices the forms offer | `people.performance.planning.get` | `people.performance.view` |

@@ -2,6 +2,7 @@
 //! share these operations; commits run through the Workforce facade on the
 //! plan's transaction.
 mod employment;
+mod reads;
 
 use crate::{
     Employment, FieldError, Workforce, WorkforceError, EMPLOYEE_STATUSES, EMPLOYMENT_MANAGE,
@@ -294,8 +295,8 @@ fn employment_update_schema() -> Value {
         "required": ["company_id", "employee_id", "version", "field", "value"],
         "properties": {
             "company_id": {"type": "integer", "minimum": 1},
-            "employee_id": {"type": "integer", "minimum": 1},
-            "version": {"type": "integer"},
+            "employee_id": {"type": "integer", "minimum": 1, "description": "From people.employee_workspace.employee.list."},
+            "version": {"type": "integer", "description": "employment.version in people.employee_workspace.employee.get."},
             "field": {"type": "string"},
             "value": {"type": "string"}
         }
@@ -305,6 +306,7 @@ fn employment_update_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/workforce.agent", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            reads::SETTINGS,
             Operation {
                 key: "people.workforce.working_statuses.replace",
                 title: "Replace working statuses",

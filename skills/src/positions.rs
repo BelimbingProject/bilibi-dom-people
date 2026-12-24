@@ -31,7 +31,10 @@ pub(crate) async fn options(
         let page = workforce
             .positions(client, scope, company_id, &scan)
             .await
-            .map_err(|_| SkillsError::PositionUnavailable)?
+            .map_err(|error| match error {
+                WorkforceError::Failed(error) => SkillsError::Failed(error),
+                _ => SkillsError::PositionUnavailable,
+            })?
             .require_current()
             .map_err(|_| SkillsError::PositionUnavailable)?;
         for position in page.positions {

@@ -24,7 +24,7 @@ Omit `employee_number` to let Workforce generate the company's next free `E-NNNN
 
 ## Update an employment
 
-Call `people.workforce.employment.update` with `company_id`, `employee_id`, the `version` you read, `field` (`employee_number`, `employment_type`, `status`, `employment_start`, `employment_end`, `supervisor_employment_id`, or `department_id`), and `value` (empty string clears nullable dates and IDs).
+Read the employee with `people.employee_workspace.employee.get`. It gives the current values, the `version`, and the employment types and departments to choose from. Then call `people.workforce.employment.update` with `company_id`, `employee_id`, the `version` you read, `field` (`employee_number`, `employment_type`, `status`, `employment_start`, `employment_end`, `supervisor_employment_id`, or `department_id`), and `value` (empty string clears nullable dates and IDs).
 
 ## Refusals
 

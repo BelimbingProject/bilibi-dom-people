@@ -3,7 +3,6 @@
 use super::*;
 use crate::{Access, ChangeRequest, FactRecord, NewChangeRequest, WorkProfile, MANAGE, REVIEW};
 use bilibi_database::Db;
-use bilibi_party_ids::AffiliationId;
 use bilibi_people_workforce::{Employment, EMPLOYMENT_VIEW};
 use bilibi_ui::{
     page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, CreateButton, Fact, Facts, Form,
@@ -326,79 +325,26 @@ impl Detail {
         };
         self.identity
             .push(text_fact("Name", &employee.employee.display_name));
-        // Person and Affiliation owners apply their own read capabilities and
-        // contact masks. Missing permission is a restricted fact, not a blank.
-        let person = if let Some(employment) = &self.employment {
-            match self
-                .core
-                .persons
-                .read(
-                    db,
-                    scope,
-                    PersonId::new(employment.person_id).map_err(|_| Error::Internal)?,
-                )
-                .await
-            {
-                Ok(person) => Some(person),
-                Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => None,
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
-        for (key, label) in [("email", "Personal email"), ("phone", "Personal phone")] {
-            let value = match &person {
-                Some(p) if !p.restricted.iter().any(|r| r == key) => {
-                    Html::text(if key == "email" {
-                        p.email.as_deref().unwrap_or("—")
-                    } else {
-                        p.phone.as_deref().unwrap_or("—")
-                    })
-                }
-                _ => render(&Restricted::new(format!("employee-{key}-restricted")))?,
+        for contact in crate::contacts::read(
+            &self.core.persons,
+            &self.core.affiliations,
+            db,
+            scope,
+            employee,
+            self.employment.as_ref(),
+        )
+        .await?
+        {
+            let value = if contact.shown {
+                Html::text(contact.value.as_deref().unwrap_or("—"))
+            } else {
+                render(&Restricted::new(format!(
+                    "employee-{}-restricted",
+                    contact.key
+                )))?
             };
             self.identity.push(Fact {
-                title: label,
-                value,
-                ..Fact::default()
-            });
-        }
-        let affiliation = if let Some(employment) = &self.employment {
-            match self
-                .core
-                .affiliations
-                .read(
-                    db,
-                    scope,
-                    AffiliationId::new(employment.affiliation_id).map_err(|_| Error::Internal)?,
-                )
-                .await
-            {
-                Ok(affiliation) => Some(affiliation),
-                Err(Error::Forbidden | Error::Unauthorized | Error::NotFound) => None,
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
-        for (key, label) in [
-            ("title", "Designation"),
-            ("work_email", "Email"),
-            ("work_phone", "Work phone"),
-        ] {
-            let value = match &affiliation {
-                Some(a) if !a.restricted.iter().any(|r| r == key) => Html::text(match key {
-                    "title" => a.affiliation.title.as_deref().unwrap_or("—"),
-                    "work_email" => a.affiliation.work_email.as_deref().unwrap_or("—"),
-                    _ => a.affiliation.work_phone.as_deref().unwrap_or("—"),
-                }),
-                None if key == "work_email" && employee.employee.email.is_some() => {
-                    Html::text(employee.employee.email.as_deref().unwrap_or("—"))
-                }
-                _ => render(&Restricted::new(format!("employee-{key}-restricted")))?,
-            };
-            self.identity.push(Fact {
-                title: label,
+                title: contact.label,
                 value,
                 ..Fact::default()
             });

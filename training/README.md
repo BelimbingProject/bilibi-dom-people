@@ -405,3 +405,22 @@ With `insights.view` and `records.view`, choose inclusive UTC completion dates c
 Run the PT9 mounted-page proof on an empty disposable database with `BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin training-effectiveness-pages -- setup`. It installs the Platform fixture and creates its own People records, then proves policy forms beyond 64 fields, cancelled and confirmed maintenance, explicit unknown answers, revoked grants, own evaluations, frozen-period access and bounded drills. It leaves unanswered browser reviews. With a page still open, the same binary accepts `deny-answer`, `allow-answer`, `deny-policy`, `allow-policy`, `unlink-staff`, `relink-staff` and `archive-company-three` to change the condition through its owner. Archive Company 003 last; it is permanent. These commands belong only on that disposable database.
 
 Before starting this disposable fixture over plain HTTP, run `BILIBI_ENV=development bilibi-web seed-production` against the same database to initialize its stored Dev role. Then set `APP_ORIGIN` to the exact loopback URL you browse.
+
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| Learning requests, Mine, with evaluations and passport | `people.training.my.get` | `people.training.learning.view` |
+| Learning requests, Team and Company | `people.training.request.list` | `people.training.requests.recommend` or `people.training.requests.view` |
+| Team plans and Plan reviews | `people.training.plan.list` | `people.training.plans.submit` or `people.training.plans.view` |
+| Budgets | `people.training.budget.list` | `people.training.budgets.view` |
+| Courses | `people.training.course.list` | `people.training.courses.view` |
+| Sessions | `people.training.session.list` | `people.training.sessions.view` |
+| Attendance records | `people.training.attendance.list` | `people.training.records.view` |
+| Team passports | `people.training.team_passport.list` | `people.training.passport.team.view` |
+| Effectiveness | `people.training.effectiveness.get` | `people.training.effectiveness.view` |
+| Insights | `people.training.insight.get` | `people.training.insights.view` |
+
+Learning requests and plans open with any one of several permissions, so their reads are offered to every signed-in person and refuse whoever holds none of them.

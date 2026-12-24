@@ -533,10 +533,10 @@ fn plan_schema() -> Value {
         &["company_id", "employee_id", "on_date", "kind"],
         json!({
             "company_id": {"type": "integer", "minimum": 1},
-            "employee_id": {"type": "integer", "minimum": 1},
+            "employee_id": {"type": "integer", "minimum": 1, "description": "From people.attendance.roster.get."},
             "on_date": {"type": "string", "format": "date"},
             "kind": {"type": "string", "enum": ["none", "rest", "shift"]},
-            "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift. Omit for rest or none."}
+            "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift; from people.attendance.roster.get. Omit for rest or none."}
         }),
     )
 }
@@ -552,7 +552,7 @@ fn bulk_plan_schema() -> Value {
                     "type": "object",
                     "required": ["employee_id", "on_date", "kind"],
                     "properties": {
-                        "employee_id": {"type": "integer", "minimum": 1},
+                        "employee_id": {"type": "integer", "minimum": 1, "description": "From people.attendance.roster.get."},
                         "on_date": {"type": "string", "format": "date"},
                         "kind": {"type": "string", "enum": ["none", "rest", "shift"]},
                         "shift_template_id": {"type": "integer", "minimum": 1, "description": "Required for a shift. Omit for rest or none."}
@@ -607,7 +607,7 @@ fn cancel_schema() -> Value {
         &["company_id", "id"],
         json!({
             "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1}
+            "id": {"type": "integer", "minimum": 1, "description": "From people.attendance.my.get."}
         }),
     )
 }
@@ -616,7 +616,7 @@ fn decide_schema() -> Value {
         &["company_id", "id", "decision"],
         json!({
             "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1},
+            "id": {"type": "integer", "minimum": 1, "description": "From people.attendance.adjustment.list."},
             "decision": {"type": "string", "enum": ["approve", "reject"]},
             "note": {"type": "string", "maxLength": 500}
         }),
@@ -626,6 +626,9 @@ fn decide_schema() -> Value {
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/attendance.workflow_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
+            crate::agent_reads::MY,
+            crate::agent_reads::WAITING,
+            crate::agent_reads::ROSTER,
             workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
             workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
             workflow_op!("people.attendance.roster.plan_bulk", "Plan many roster entries", "plan_bulk", ROSTER_MANAGE, bulk_plan_schema, Channels::Every),

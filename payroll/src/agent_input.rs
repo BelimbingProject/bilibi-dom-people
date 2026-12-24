@@ -162,7 +162,7 @@ pub(crate) fn item_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "code":{"type":"string","maxLength":60},
         "name":{"type":"string","maxLength":120},
-        "classification_id":{"type":"integer","minimum":1},
+        "classification_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
         "currency":{"type":"string","maxLength":3},
         "amount":{"type":"string","maxLength":40},
         "effective_from":{"type":"string","format":"date"},
@@ -193,7 +193,7 @@ pub(crate) fn mapping_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "source_kind":{"type":"string","maxLength":20},
         "source_key":{"type":"string","maxLength":100},
-        "item_id":{"type":"integer","minimum":1},
+        "item_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"}
     }})
@@ -202,7 +202,7 @@ pub(crate) fn attendance_schema() -> Value {
     json!({"type":"object","required":["company_id","attendance_rule_code","item_id","effective_from"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "attendance_rule_code":{"type":"string","maxLength":40},
-        "item_id":{"type":"integer","minimum":1},
+        "item_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
         "effective_from":{"type":"string","format":"date"},
         "effective_to":{"type":"string","format":"date"}
     }})
@@ -210,34 +210,34 @@ pub(crate) fn attendance_schema() -> Value {
 pub(crate) fn freeze_schema() -> Value {
     json!({"type":"object","required":["company_id","period_id","currency"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "period_id":{"type":"integer","minimum":1},
+        "period_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
         "currency":{"type":"string","maxLength":3}
     }})
 }
 pub(crate) fn run_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1}
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."}
     }})
 }
 pub(crate) fn payslip_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","employee_id"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
         "employee_id":{"type":"integer","minimum":1}
     }})
 }
 pub(crate) fn decide_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","reason"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
         "reason":{"type":"string","maxLength":500}
     }})
 }
 pub(crate) fn intake_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","employee_id","item_id","source_key","evidence","on_date","units","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
         "employee_id":{"type":"integer","minimum":1},
         "item_id":{"type":"integer","minimum":0},
         "source_key":{"type":"string","maxLength":120},
@@ -250,7 +250,7 @@ pub(crate) fn intake_schema() -> Value {
 pub(crate) fn mapped_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","employee_id","source_kind","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
         "employee_id":{"type":"integer","minimum":1},
         "source_kind":{"type":"string","maxLength":20},
         "mapping_source":{"type":"string","maxLength":100},
@@ -264,7 +264,7 @@ pub(crate) fn mapped_schema() -> Value {
 pub(crate) fn allowance_intake_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","employee_id","mapping_source","source_key","evidence","on_date","units","direction"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
         "employee_id":{"type":"integer","minimum":1},
         "mapping_source":{"type":"string","maxLength":40},
         "source_key":{"type":"string","maxLength":120},

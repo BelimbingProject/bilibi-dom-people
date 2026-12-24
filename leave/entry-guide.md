@@ -1,6 +1,6 @@
 Record an opening balance when bringing an employee's existing leave balance into Bilibi. Record an adjustment to correct a balance later. Entries remain in the history; correct a mistake with another adjustment.
 
-Describe `people.leave.entry.record`, then prepare its input with the company, employee employment ID, active leave type ID, entry type, quantity, date, source and entry key. Employee IDs are People employment IDs, never account, Person or affiliation IDs. The employee must currently work at that company. The date determines the leave year using the company's year start month.
+Describe `people.leave.entry.record`, then prepare its input with the company, employee employment ID, active leave type ID, entry type, quantity, date, source and entry key. `people.leave.policy.get` lists the leave types and `people.employee_workspace.employee.list` the employees, each with its ID. Employee IDs are People employment IDs, never account, Person or affiliation IDs. The employee must currently work at that company. The date determines the leave year using the company's year start month.
 
 For example, an opening quantity of `"5.25"` adds 5.25 of the leave type's unit. An adjustment of `"-0.50"` subtracts half a unit. Quantities must be exact decimal strings, non-zero, within -9999.99 to 9999.99 and no finer than hundredths. Bilibi takes the unit from the type; do not supply one. An optional note has at most 500 characters; surrounding whitespace is removed and a blank note is omitted.
 

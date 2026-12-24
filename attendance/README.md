@@ -82,6 +82,18 @@ Attendance settings, time clock setup, roster planning and publication, adjustme
 
 Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time. No operation records a punch for another employee: that is a time clock's job.
 
+## What AI Connect reads
+
+Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).
+
+| Page | Read | Permission |
+| --- | --- | --- |
+| My attendance | `people.attendance.my.get` | `people.attendance.self.view` |
+| Attendance adjustments | `people.attendance.adjustment.list` | `people.attendance.adjustments.approve` |
+| Roster | `people.attendance.roster.get` | `people.attendance.roster.manage` |
+| Attendance settings: shifts, places, rules | `people.attendance.settings.get` | `people.attendance.rules.manage` |
+| Attendance allowances | `people.attendance.allowance.list` | `people.attendance.allowances.manage` |
+
 ## Time clocks
 
 A company has no time clocks until an administrator adds one on `/people/attendance/rules/clocks`, or asks their AI to. The page and AI Connect call the same operations: `people.attendance.time_clock.list`, `.create`, `.update`, `.switch` and `.replace_secret`. The secret is returned once, by the write that made it. The row keeps it sealed with `Settings::seal_owned`, so adding a clock needs `BILIBI_SETTINGS_KEY`; audit records only that it was replaced. A clock is switched off, never deleted.

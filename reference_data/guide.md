@@ -6,6 +6,8 @@ Call `people.reference_data.entry.list` with `company_id` to see a company's act
 
 For `employment_type`, a brand-new company starts with three built-in starter choices (`full_time`, `part_time`, `contract`) shown with `starter: true` and `id: null`. They are accepted by `people.workforce.employment.create` without creating rows first. Adding a company entry with the same code replaces the starter (and an inactive company entry suppresses it).
 
+Each entry carries its aliases. `people.reference_data.exception.list` lists the calendar exceptions, optionally between `from` and `to`.
+
 ## Create entries, aliases, and calendar exceptions
 
 - `people.reference_data.entry.create`: add a company reference entry (`company_id`, `kind`, `code`, `label`). To add a custom employment type and immediately employ someone with it, include `people.reference_data.entry.create` (`kind: "employment_type"`) and `people.workforce.employment.create` in the same plan.

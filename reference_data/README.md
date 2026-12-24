@@ -42,7 +42,8 @@ character(s)`, `has already been taken`).
 
 | Operation | Kind | Capability | Does |
 | --- | --- | --- | --- |
-| `people.reference_data.entry.list` | Read | `people.references.view` | Lists bounded reference entries for `company_id`, with optional `kind`, `include_inactive` (default `false`), `page` and `page_size` (1–100, default 50). Includes unsuppressed starter `employment_type` choices (`id: null, starter: true`) alongside company rows (`starter: false`). |
+| `people.reference_data.entry.list` | Read | `people.references.view` | Lists bounded reference entries for `company_id`, with optional `kind`, `include_inactive` (default `false`), `page` and `page_size` (1–100, default 50). Includes unsuppressed starter `employment_type` choices (`id: null, starter: true`) alongside company rows (`starter: false`) and each entry's aliases. |
+| `people.reference_data.exception.list` | Read | `people.references.view` | Lists a company's calendar exceptions, with an optional period. |
 | `people.reference_data.entry.create` | Safe write | `people.references.manage` | Adds an entry (declares created `reference_entry` at `/id`), validates fields, archived company and duplicate `(company_id, kind, code)` at plan preview, and can share a multi-step plan with `people.workforce.employment.create`. |
 | `people.reference_data.alias.add` | Safe write | `people.references.manage` | Adds an alias (declares created `reference_alias` at `/id`), accepts `entry_id` as a `$ref` to an earlier `entry.create` step, and validates label and duplicates at plan preview. |
 | `people.reference_data.exception.create` | Safe write | `people.references.manage` | Adds a calendar exception (declares created `calendar_exception` at `/id`) and validates date, label and duplicates at plan preview. |

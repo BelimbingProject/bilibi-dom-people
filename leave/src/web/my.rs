@@ -510,8 +510,7 @@ impl LiveState<Scope, Error> for My {
     }
 }
 fn cancellable(r: &Request, today: Option<Date>) -> bool {
-    r.status == "pending"
-        || (r.status == "approved" && today.is_some_and(|today| r.starts_on > today))
+    today.is_some_and(|today| r.cancellable(today))
 }
 fn self_refusal(error: &LeaveError) -> String {
     match error {
