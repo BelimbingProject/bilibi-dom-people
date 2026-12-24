@@ -26,7 +26,7 @@ pub const CAPABILITIES: [&str; 8] = [
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/authz", "base/database", "base/module_registry", "base/menu", "base/ui", "base/settings", "base/system", "base/datetime", "base/tenancy", "core/company", "people/organisation", "people/settings", "people/skills", "people/workforce"],
+    dependencies: &["base/agent_api", "base/authz", "base/database", "base/module_registry", "base/menu", "base/ui", "base/datetime", "base/tenancy", "core/company", "people/organisation", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-performance-001-performance", include_str!("../migrations/001-performance.sql"))],
     services: &[Service {id: SERVICE, factory: |services| {
         let facade = Arc::new(Performance {

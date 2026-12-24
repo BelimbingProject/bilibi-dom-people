@@ -627,7 +627,6 @@ impl Records {
                 self.selected_fact = id.filter(|id| self.history.iter().any(|f| f.id == *id));
                 return Ok(());
             }
-            "validate_upload" => return Ok(()),
             _ => {}
         }
         let Some(company) = self.company else {
