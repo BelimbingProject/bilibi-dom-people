@@ -104,16 +104,11 @@ pub enum PerformanceError {
 }
 impl From<Error> for PerformanceError {
     fn from(error: Error) -> Self {
-        use std::error::Error as _;
-        if let Error::Database(traced) = &error {
-            if traced
-                .source()
-                .and_then(|e| e.downcast_ref::<tokio_postgres::Error>())
-                .and_then(|e| e.as_db_error())
-                .is_some_and(|e| matches!(e.code().code(), "23514" | "23505" | "23503"))
-            {
-                return Self::InvariantRefused;
-            }
+        if error
+            .sqlstate()
+            .is_some_and(|state| matches!(state.code(), "23514" | "23505" | "23503"))
+        {
+            return Self::InvariantRefused;
         }
         match error {
             Error::Forbidden | Error::Unauthorized => Self::Unauthorized,
