@@ -14,6 +14,9 @@ struct View<'a> {
     unlocked: bool,
     calculated: bool,
     undecided: bool,
+    has_approver: bool,
+    may_give_role: bool,
+    give_role_url: &'static str,
     approved: bool,
     company: Field,
     chooser: Html,
@@ -44,6 +47,9 @@ impl RunState {
             unlocked: false,
             calculated: false,
             undecided: false,
+            has_approver: self.has_approver,
+            may_give_role: self.may_give_role,
+            give_role_url: crate::staffing::GIVE_ROLE_PATH,
             approved: false,
             company: Field::named("company_id")
                 .id("runs-company-id")
@@ -268,7 +274,7 @@ impl RunState {
                     "No employee totals.",
                     "payroll-no-totals",
                 )?;
-                if self.can_approve && view.undecided {
+                if self.can_approve && view.undecided && !self.prepared {
                     view.decision_form = self.form(
                         "decision-form",
                         "decide",

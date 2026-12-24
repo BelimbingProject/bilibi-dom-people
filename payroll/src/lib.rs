@@ -13,6 +13,7 @@ mod models;
 mod replay;
 mod setup;
 mod snapshot;
+mod staffing;
 mod store;
 mod web;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
@@ -51,6 +52,7 @@ pub struct Payroll {
     events: Arc<bilibi_events::Events>,
     artifacts: Arc<bilibi_artifacts::Artifacts>,
     currencies: Arc<bilibi_currency::Currencies>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
 }
 impl Payroll {
     /// The decimals pay in `code` is rounded to, from Core's currency list.

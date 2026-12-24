@@ -30,7 +30,7 @@ Find the runs you already have with `people.payroll.run.list`, and read one with
 
 1. `people.payroll.run.lock` closes the run's setup and contribution intake for calculation. Locking cannot be undone.
 2. `people.payroll.run.calculate` computes each line exactly. It needs at least one contribution, and a retry returns the same stored calculation.
-3. `people.payroll.run.approve` or `people.payroll.run.reject` records the final decision with a reason. The approver must hold the approval key and must not have created, locked, calculated or contributed to the run.
+3. `people.payroll.run.approve` or `people.payroll.run.reject` records the final decision with a reason. The approver must hold the approval permission (the Payroll role gives it) and must not have created, locked, calculated or contributed to the run.
 
 Each run plan checks that the run exists in the company and shows its period, currency and lock state before anything is written.
 

@@ -17,6 +17,7 @@ bilibi-database.workspace = true
 bilibi-events.workspace = true
 bilibi-locale.workspace = true
 bilibi-menu.workspace = true
+bilibi-notifications.workspace = true
 bilibi-ui.workspace = true
 bilibi-datetime.workspace = true
 askama.workspace = true

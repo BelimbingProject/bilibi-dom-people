@@ -20,6 +20,15 @@ pub const MANAGE: &str = "people.payroll.manage";
 pub const APPROVE: &str = "people.payroll.approve";
 pub const ATTENDANCE_MAPPINGS_MANAGE: &str = "people.payroll.attendance-mappings.manage";
 pub const CAPABILITIES: [&str; 4] = [VIEW, MANAGE, APPROVE, ATTENDANCE_MAPPINGS_MANAGE];
+/// The one role besides Tenant Owner that runs payroll. Pay is other people's
+/// private record, so no payroll key joins the Staff role.
+const PAYROLL_ROLE: RoleDefinition = RoleDefinition {
+    code: "payroll",
+    name: "Payroll",
+    description: "Prepares and approves payroll, and sees everyone's pay.",
+    grant_all: false,
+    capabilities: &CAPABILITIES,
+};
 pub const COUNTRY_KEY: &str = "people.payroll.country";
 pub const CURRENCIES_KEY: &str = "people.payroll.currencies";
 macro_rules! provenance {
@@ -33,7 +42,7 @@ macro_rules! provenance {
 }
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/locale", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
+    dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/locale", "base/module_registry", "base/notifications", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
     migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
@@ -47,7 +56,10 @@ inventory::submit! { Module {
             events: s.get(bilibi_events::SERVICE)?,
             artifacts: s.get("base/artifacts.store")?,
             currencies: s.get(bilibi_currency::SERVICE)?,
+            authentication: s.get("base/tenancy.authentication")?,
         });
+        s.get::<bilibi_notifications::NotificationBoundary>("base/notifications.sink")?
+            .register_todos(Arc::new(crate::staffing::Staffing(facade.authentication.clone())))?;
         crate::agent::bind(facade.clone())?;
         Ok(facade)
     } }, Service { id: crate::web::RUN_PAGES, factory: |s| Ok(Arc::new(bilibi_ui::page::PageService::<bilibi_tenancy::Scope, bilibi_database::Error>(Arc::new(crate::web::Runs::new(
@@ -63,7 +75,7 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, "people/payroll.vocabulary", provenance!(), &VocabularyContribution {
     domains: &["people"], verbs: &["approve"],
     capabilities: &[C::tenant(VIEW), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(ATTENDANCE_MAPPINGS_MANAGE)],
-    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, RoleDefinition::staff(&CAPABILITIES)], system_principals: &[],
+    roles: &[RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, PAYROLL_ROLE], system_principals: &[],
 }) }
 pub(crate) fn currencies_valid(value: &Value) -> bool {
     value.as_array().is_some_and(|codes| {
