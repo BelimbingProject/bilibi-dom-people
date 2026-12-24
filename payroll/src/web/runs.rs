@@ -6,6 +6,21 @@ use bilibi_database::Db;
 use bilibi_ui::{Choice, ErrorSummary};
 use rust_decimal::Decimal;
 
+/// Whether this person prepared any part of the run, so cannot approve it.
+/// Display only: `decide_run` excludes the same people inside its transaction.
+fn prepared_by(output: &RunOutput, person: i64) -> bool {
+    output.run.created_by_actor_id == person
+        || output.run.locked_by_actor_id == Some(person)
+        || output
+            .calculation
+            .as_ref()
+            .is_some_and(|calculation| calculation.created_by_actor_id == person)
+        || output
+            .contributions
+            .iter()
+            .any(|contribution| contribution.created_by_actor_id == person)
+}
+
 pub(crate) const PAGES: &str = "people/payroll.run_pages";
 const MANAGE_REFUSED_ACTION: &str = "change this company's payroll runs";
 const APPROVE_REFUSED_ACTION: &str = "approve this company's payroll runs";
@@ -71,9 +86,7 @@ struct RunState {
     output: Option<RunOutput>,
     can_manage: bool,
     can_approve: bool,
-    has_approver: bool,
     prepared: bool,
-    may_give_role: bool,
     flash: Flash,
     drafts: HashMap<String, Draft>,
     tables: HashMap<&'static str, Table>,
@@ -146,9 +159,7 @@ impl RunState {
             output: None,
             can_manage: false,
             can_approve: false,
-            has_approver: true,
             prepared: false,
-            may_give_role: false,
             flash: Flash::default(),
             drafts: HashMap::new(),
             tables,
@@ -170,9 +181,7 @@ impl RunState {
         self.output = None;
         self.can_manage = false;
         self.can_approve = false;
-        self.has_approver = true;
         self.prepared = false;
-        self.may_give_role = false;
         if let Some(company) = self
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
@@ -189,23 +198,10 @@ impl RunState {
                         .await
                         .ok();
                 }
-                if let Some(output) = self
+                self.prepared = self
                     .output
                     .as_ref()
-                    .filter(|output| output.calculation.is_some() && output.decision.is_none())
-                {
-                    self.prepared = crate::staffing::prepared_by(output, scope.actor().user());
-                    self.has_approver = self
-                        .core
-                        .payroll
-                        .has_approver(db, scope, output)
-                        .await
-                        .unwrap_or(true);
-                    if !self.has_approver {
-                        let client = &db.get().await?;
-                        self.may_give_role = crate::staffing::may_give_role(client, scope).await?;
-                    }
-                }
+                    .is_some_and(|output| prepared_by(output, scope.actor().user()));
             }
         }
         if self.output.is_none() {
