@@ -21,7 +21,7 @@ The first three capabilities are granted to `tenant_owner`, as in Bilimbi. **Eac
 
 ## Editing an employee
 
-Open an employee from the directory. Click a number, type, status, date, supervisor or department to change it. Dates use `YYYY-MM-DD`; clear an optional value to remove it. Employment edits need both Workforce employment view and manage permissions. The supervisor choices contain working employees of the same company. Workforce refuses reporting cycles and an end date before the start date.
+Open an employee from the directory. Click a number, type, status, date, supervisor or department to change it. Dates use `YYYY-MM-DD`; clear an optional value to remove it. Employment edits need both Workforce employment view and manage permissions. Click the supervisor to search the working employees of the same company by name or number; the list shows the first 20 matches. Workforce refuses reporting cycles and an end date before the start date.
 
 Location, arrangement, notes, portal eligibility and its reason also edit in place. Enter or leaving a text field saves it; Escape cancels. Changing a choice saves it. A refused edit keeps the draft so you can correct it. If someone else changes the record first, refresh before saving again.
 

@@ -327,9 +327,12 @@ an edge.
 
 ### Employee Workspace directory
 
-`directory_employees(scope, company_id)` returns all-status directory summaries as `DirectoryEmployee { id, employee, status, employment_type }`; it excludes private employment dates, Person ids and affiliation ids. Like the existing directory reads, it needs a visible live company and no separate employment-view grant. Employee Workspace authorizes `people.employees.view` before using it. `lock_employee(tx, scope, company_id, employee_id)` holds the company's writable lock and the named employment lock for a sibling's mutation; the sibling must authorize its own operation first.
+`directory_employees(scope, company_id)` returns all-status directory summaries as `DirectoryEmployee { id, employee, status, employment_type }`; it excludes private employment dates, Person ids and affiliation ids. Like the existing directory reads, it needs a visible live company and no separate employment-view grant. Employee Workspace authorizes `people.employees.view` before using it. `directory_employee(scope, company_id, employee_id)` returns the same facts of one employee, and `prove_employee` only checks that the employee is one of the company's; use these for one employee, never the whole list. `lock_employee(tx, scope, company_id, employee_id)` holds the company's writable lock and the named employment lock for a sibling's mutation; the sibling must authorize its own operation first.
 
 `employment_types(client, scope, company_id)` requires `people.workforce.employment.manage` and reads active choices through `people/reference_data.employment_types`. It returns `EmploymentType { code, label }` or `Unavailable` if Reference Data is absent, without a cyclic dependency from Workforce to Reference Data.
+
+`supervisor_choices(client, scope, company_id, employee_id, search)` requires the same capability and returns at most 20 working employees of the company, by name, whose name or number contains the search, without the employee themselves.
+
 ## Workflow subject locks
 
 Sibling People workflows can call `lock_working_employee(tx, scope, company, employee)` before accepting evidence about a working employee. Review and finalization can use `lock_employee_subject` to lock an employee at any status. Both hold the writable company lock first and then the employment row, return no private facts, and leave authorization to the caller's own capability check. Lock the subject before the sibling's own rows.

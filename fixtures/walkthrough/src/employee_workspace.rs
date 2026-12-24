@@ -75,6 +75,66 @@ async fn employee_workspace_proof(
         ),
         "foreign company refused",
     )?;
+    // One employee read alone is the employee the directory lists.
+    for row in &rows {
+        let one = success(workspace.employee(db, manager, COMPANY, row.id).await)?;
+        if serde_json::to_value(&one).ok() != serde_json::to_value(row).ok() {
+            eprintln!("PE1 failed: employee {} differs from the directory", row.id);
+            return Err(Error::Internal);
+        }
+    }
+    println!("PE1: one employee reads as the directory lists them");
+    prove(
+        matches!(
+            workspace
+                .employee(db, viewer, COMPANY, staff_employee)
+                .await,
+            Err(WorkspaceError::Workforce(WorkforceError::Unauthorized))
+        ),
+        "viewer cannot read one employee",
+    )?;
+    prove(
+        matches!(
+            workspace.employee(db, manager, COMPANY, i64::MAX).await,
+            Err(WorkspaceError::Workforce(WorkforceError::NotFound))
+        ),
+        "a missing employee is not found",
+    )?;
+    let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
+    let find = |search: String| {
+        let workforce = workforce.clone();
+        async move {
+            workforce
+                .supervisor_choices(client, manager, COMPANY, staff_employee, &search)
+                .await
+                .map_err(|error| {
+                    eprintln!("PE1 unexpected refusal: {error}");
+                    Error::Internal
+                })
+        }
+    };
+    let offered = find(String::new()).await?;
+    prove(
+        offered.iter().any(|choice| choice.id == manager_employee)
+            && offered.iter().all(|choice| choice.id != staff_employee),
+        "a supervisor is a colleague, never the employee",
+    )?;
+    let manager_row = rows
+        .iter()
+        .find(|row| row.id == manager_employee)
+        .ok_or(Error::Internal)?;
+    for search in [
+        manager_row.employee.display_name.to_uppercase(),
+        manager_row.employee.employee_number.clone(),
+    ] {
+        prove(
+            find(search)
+                .await?
+                .iter()
+                .any(|choice| choice.id == manager_employee),
+            "a supervisor is found by name and by number",
+        )?;
+    }
     let profile = WorkProfile {
         work_location: Some("Work location".into()),
         work_arrangement: Some("Work arrangement".into()),

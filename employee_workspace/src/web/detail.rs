@@ -1,5 +1,6 @@
 //! Bilimbi EmployeeWorkspace.Web.ShowLive, with employment edits moved from
 //! Core Employee to Workforce and shared Bilibi inline/confirmation components.
+mod supervisor;
 use super::*;
 use crate::{Access, ChangeRequest, FactRecord, NewChangeRequest, WorkProfile, MANAGE, REVIEW};
 use bilibi_database::Db;
@@ -8,6 +9,7 @@ use bilibi_ui::{
     page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, CreateButton, Fact, Facts, Form,
     InlineChoice, InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
 };
+use supervisor::SupervisorBox;
 
 const WRITE_REFUSAL_ACTION: &str = "change this employee's People facts";
 const UNAVAILABLE: &str = "This employee is unavailable in your company.";
@@ -48,7 +50,8 @@ pub(super) struct Detail {
     profile: Option<FactRecord<WorkProfile>>,
     access: Option<FactRecord<Access>>,
     requests: Vec<ChangeRequest>,
-    supervisors: Vec<Choice>,
+    supervisor: Option<DirectoryEmployee>,
+    supervisor_box: Option<SupervisorBox>,
     types: Vec<Choice>,
     departments: Vec<Choice>,
     list: ListState,
@@ -86,7 +89,8 @@ impl Detail {
             profile: None,
             access: None,
             requests: vec![],
-            supervisors: vec![],
+            supervisor: None,
+            supervisor_box: None,
             types: vec![],
             departments: vec![],
             list: ListState::parse(request.query, detail_spec()?).map_err(|_| Error::Internal)?,
@@ -121,7 +125,8 @@ impl Detail {
         self.profile = None;
         self.access = None;
         self.requests.clear();
-        self.supervisors.clear();
+        self.supervisor = None;
+        self.supervisor_box = None;
         self.types.clear();
         self.departments.clear();
         self.can_manage = false;
@@ -174,18 +179,21 @@ impl Detail {
             .iter()
             .filter(|c| bound.is_none_or(|id| id == c.id))
         {
-            match self.core.workspace.employees(db, scope, company.id).await {
-                Ok(rows) => {
-                    if let Some(employee) = rows.iter().find(|e| e.id == self.id).cloned() {
-                        found = Some((company.id, employee, rows));
-                        break;
-                    }
+            match self
+                .core
+                .workspace
+                .employee(db, scope, company.id, self.id)
+                .await
+            {
+                Ok(employee) => {
+                    found = Some((company.id, employee));
+                    break;
                 }
                 Err(WorkspaceError::Workforce(WorkforceError::Failed(e))) => return Err(e),
                 Err(_) => {}
             }
         }
-        let Some((company, employee, rows)) = found else {
+        let Some((company, employee)) = found else {
             self.clear();
             return Ok(());
         };
@@ -264,31 +272,7 @@ impl Detail {
         } else {
             vec![]
         };
-        self.supervisors.clear();
-        if self.can_employ {
-            if let Ok(statuses) = self
-                .core
-                .workforce
-                .working_statuses(&**client, scope, company)
-                .await
-            {
-                if let Ok(statuses) = statuses.require_current() {
-                    self.supervisors = rows
-                        .iter()
-                        .filter(|e| e.id != self.id && statuses.contains(&e.status))
-                        .map(|e| {
-                            Choice::new(
-                                format!(
-                                    "{} · {}",
-                                    e.employee.display_name, e.employee.employee_number
-                                ),
-                                e.id.to_string(),
-                            )
-                        })
-                        .collect();
-                }
-            }
-        }
+        self.load_supervisor(db, scope, company).await?;
         self.load_identity(db, scope).await?;
         let facts = async {
             Ok::<_, WorkspaceError>((
@@ -451,15 +435,6 @@ impl Detail {
         if !types.iter().any(|c| c.value == e.employment_type) {
             types.push(Choice::new(&e.employment_type, &e.employment_type));
         }
-        let mut supervisors = vec![Choice::new("None", "")];
-        supervisors.extend(self.supervisors.clone());
-        // A non-working supervisor still reads as the stored relation, while
-        // choosing a replacement is limited to the company's working employees.
-        if let Some(id) = e.supervisor_employment_id {
-            if !supervisors.iter().any(|c| c.value == id.to_string()) {
-                supervisors.push(Choice::new(format!("Employee {id}"), id.to_string()));
-            }
-        }
         let mut items = vec![
             Fact {
                 title: "Number",
@@ -528,16 +503,7 @@ impl Detail {
             },
             Fact {
                 title: "Supervisor",
-                value: self.choice(
-                    "supervisor_employment_id",
-                    "Supervisor",
-                    &e.supervisor_employment_id
-                        .map(|id| id.to_string())
-                        .unwrap_or_default(),
-                    e.version,
-                    edit,
-                    supervisors,
-                )?,
+                value: self.supervisor_fact(e, edit)?,
                 ..Fact::default()
             },
         ];
@@ -883,6 +849,7 @@ impl Detail {
         db: &mut bilibi_database::Db,
         scope: &Scope,
         credential: &str,
+        event: &'static str,
         payload: &Value,
     ) {
         let key = string(payload, "field");
@@ -946,7 +913,7 @@ impl Detail {
         };
         let result = self
             .core
-            .submit(db, scope, credential, "save_field", contract, input)
+            .submit(db, scope, credential, event, contract, input)
             .await
             .map(|_| ())
             .map_err(|error| {
@@ -1039,7 +1006,15 @@ impl Detail {
                 self.request.clear();
                 self.errors.clear();
             }
-            "save_field" => self.save_inline(db, scope, credential, payload).await,
+            "save_field" => {
+                self.save_inline(db, scope, credential, "save_field", payload)
+                    .await
+            }
+            "change_supervisor" | "supervisor_search" | "keep_supervisor" | "pick_supervisor"
+            | "clear_supervisor" => {
+                self.supervisor_event(db, scope, credential, kind, payload)
+                    .await?
+            }
             "request_change" if self.can_manage && self.employee.is_some() => {
                 self.request = params::form_values_checked(payload, "request", params::FIELD_LIMIT)
                     .map_err(bilibi_database::Error::refused)?;

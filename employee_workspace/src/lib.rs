@@ -155,11 +155,27 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<DirectoryEmployee> {
-        self.employees(db, scope, company_id)
+        let client = db.get().await.map_err(Error::from)?;
+        authorization::authorize(&**client, scope, company_id, VIEW).await?;
+        self.workforce
+            .directory_employee(&**client, scope, company_id, employee_id)
             .await?
-            .into_iter()
-            .find(|e| e.id == employee_id)
-            .ok_or_else(|| WorkforceError::NotFound.into())
+            .require_current()
+            .map_err(|_| WorkforceError::Unavailable.into())
+    }
+    /// The permission and employee proof every single-employee read makes.
+    async fn prove_employee(
+        &self,
+        client: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+    ) -> Result<()> {
+        authorization::authorize(client, scope, company_id, VIEW).await?;
+        self.workforce
+            .prove_employee(client, scope, company_id, employee_id)
+            .await?;
+        Ok(())
     }
     pub async fn work_profile(
         &self,
@@ -168,8 +184,9 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<Option<WorkProfile>> {
-        self.employee(db, scope, company_id, employee_id).await?;
         let client = db.get().await.map_err(Error::from)?;
+        self.prove_employee(&**client, scope, company_id, employee_id)
+            .await?;
         store::profile(&**client, scope, company_id, employee_id).await
     }
     pub async fn access(
@@ -179,8 +196,9 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<Option<Access>> {
-        self.employee(db, scope, company_id, employee_id).await?;
         let client = db.get().await.map_err(Error::from)?;
+        self.prove_employee(&**client, scope, company_id, employee_id)
+            .await?;
         store::access(&**client, scope, company_id, employee_id).await
     }
     pub async fn change_requests(
@@ -190,8 +208,9 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<Vec<ChangeRequest>> {
-        self.employee(db, scope, company_id, employee_id).await?;
         let client = db.get().await.map_err(Error::from)?;
+        self.prove_employee(&**client, scope, company_id, employee_id)
+            .await?;
         store::requests(&**client, scope, company_id, employee_id).await
     }
     pub async fn work_profile_record(
@@ -201,8 +220,9 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<FactRecord<WorkProfile>> {
-        self.employee(db, scope, company_id, employee_id).await?;
         let client = db.get().await.map_err(Error::from)?;
+        self.prove_employee(&**client, scope, company_id, employee_id)
+            .await?;
         store::profile_record(&**client, scope, company_id, employee_id).await
     }
     pub async fn access_record(
@@ -212,8 +232,9 @@ impl EmployeeWorkspace {
         company_id: i64,
         employee_id: i64,
     ) -> Result<FactRecord<Access>> {
-        self.employee(db, scope, company_id, employee_id).await?;
         let client = db.get().await.map_err(Error::from)?;
+        self.prove_employee(&**client, scope, company_id, employee_id)
+            .await?;
         store::access_record(&**client, scope, company_id, employee_id).await
     }
     /// Changes one inline fact under the employment lock. Checking the stored
