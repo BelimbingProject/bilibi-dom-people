@@ -1014,12 +1014,12 @@ const DOCUMENT_CHANNELS: Channels = Channels::Only {
 };
 
 macro_rules! payroll_op {
-    ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr) => {
+    ($key:literal, $title:literal, $action:literal, $cap:expr, $schema:ident, $step_up:expr $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $title,
-            keywords: &["payroll"],
+            keywords: &["payroll" $(, $($say),+)?],
             capability: $cap,
             input: $schema,
             output: || json!({"type": "object"}),
@@ -1048,7 +1048,7 @@ inventory::submit! {
             payroll_op!("people.payroll.attendance_mapping.create", "Add an attendance pay-item mapping", "attendance", ATTENDANCE_MAPPINGS_MANAGE, attendance_schema, &[]),
             crate::agent_reads::RUNS,
             crate::agent_reads::RUN,
-            payroll_op!("people.payroll.run.create", "Create a payroll run", "freeze", MANAGE, freeze_schema, &[]),
+            payroll_op!("people.payroll.run.create", "Create a payroll run", "freeze", MANAGE, freeze_schema, &[], say: ["run payroll", "pay salaries", "monthly wages"]),
             payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),
             payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
