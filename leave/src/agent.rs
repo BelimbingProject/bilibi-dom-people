@@ -305,15 +305,15 @@ fn request_schema(submit: bool) -> Value {
         "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"note":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160,"description":"Any new text for this request; repeat it only to retry the same one."}
     }})
 }
-macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$cap:ident) => {
-    Operation{key:$key,title:$title,summary:$title,keywords:&["leave","request"],capability:crate::$cap,input:||request_schema($action=="submit"),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&RequestWrite($action)),channels:Channels::Every,step_up:&[]}
+macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$cap:ident $(, say: [$($say:literal),+])?) => {
+    Operation{key:$key,title:$title,summary:$title,keywords:&["leave","request" $(, $($say),+)?],capability:crate::$cap,input:||request_schema($action=="submit"),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&RequestWrite($action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/leave.request_operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions {operations:&[
     crate::agent_reads::MY,
     crate::agent_reads::WAITING,
-    request_operation!("people.leave.request.submit","Submit a leave request","submit",SELF_VIEW),
+    request_operation!("people.leave.request.submit","Submit a leave request","submit",SELF_VIEW, say: ["apply for leave", "take a day off", "book a holiday or sick leave"]),
     request_operation!("people.leave.request.cancel","Cancel a leave request","cancel",SELF_VIEW),
-    request_operation!("people.leave.request.approve","Approve a leave request","approve",REQUESTS_APPROVE),
+    request_operation!("people.leave.request.approve","Approve a leave request","approve",REQUESTS_APPROVE, say: ["let someone take leave"]),
     request_operation!("people.leave.request.reject","Reject a leave request","reject",REQUESTS_APPROVE),
 ],guides:&[]}) }
 pub(super) fn page_error(error: bilibi_agent_api::Error) -> LeaveError {

@@ -340,16 +340,16 @@ fn schema(required: &[&str]) -> Value {
         "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
     }})
 }
-macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[$($required:literal),*]) => {
-    Operation {key:$key,title:$title,summary:$title,keywords:&["claim"],capability:$cap,input:||schema(&[$($required),*]),output:||json!({"type":["object","array"]}),handler:Handler::SafeWrite(&Write(Action::$action)),channels:Channels::Every,step_up:&[]}
+macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[$($required:literal),*] $(, say: [$($say:literal),+])?) => {
+    Operation {key:$key,title:$title,summary:$title,keywords:&["claim" $(, $($say),+)?],capability:$cap,input:||schema(&[$($required),*]),output:||json!({"type":["object","array"]}),handler:Handler::SafeWrite(&Write(Action::$action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/claims.agent",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions { operations:&[
     crate::agent_reads::MY,
     crate::agent_reads::TEAM,
     crate::agent_reads::HANDOFF,
-    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency"]),
+    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency"], say: ["claim back expenses", "get reimbursed for travel"]),
     operation!("people.claims.request.withdraw","Withdraw a claim",Withdraw,SUBMIT,["request_id"]),
-    operation!("people.claims.request.approve","Approve a claim",Approve,APPROVE,["request_id"]),
+    operation!("people.claims.request.approve","Approve a claim",Approve,APPROVE,["request_id"], say: ["approve an expense claim"]),
     operation!("people.claims.request.reject","Reject a claim",Reject,APPROVE,["request_id","decision_reason"]),
     operation!("people.claims.request.reimburse","Mark a claim reimbursed",Reimburse,REIMBURSE,["request_id"]),
     operation!("people.claims.handoff.create","Create a claim hand-off batch",Handoff,REIMBURSE,["currency"]),

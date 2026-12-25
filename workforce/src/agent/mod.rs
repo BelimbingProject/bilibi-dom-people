@@ -323,7 +323,7 @@ inventory::submit! {
                 key: "people.workforce.employment.create",
                 title: "Create employment",
                 summary: "Create an employment for a person affiliated with the company; resolves affiliation_id from person_id when omitted and generates employee_number when omitted.",
-                keywords: &["workforce", "employment", "employee", "create"],
+                keywords: &["workforce", "employment", "employee", "create", "hire a new employee", "onboard new staff", "someone joins the company"],
                 capability: EMPLOYMENT_MANAGE,
                 input: employment_create_schema,
                 output,

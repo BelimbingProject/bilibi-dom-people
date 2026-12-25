@@ -509,12 +509,12 @@ fn object(required: &[&str], properties: Value) -> Value {
 }
 
 macro_rules! workflow_op {
-    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident, $channels:expr) => {
+    ($key:literal, $title:literal, $action:literal, $capability:expr, $schema:ident, $channels:expr $(, say: [$($say:literal),+])?) => {
         Operation {
             key: $key,
             title: $title,
             summary: $title,
-            keywords: &["attendance"],
+            keywords: &["attendance" $(, $($say),+)?],
             capability: $capability,
             input: $schema,
             output: || json!({"type": "object"}),
@@ -631,12 +631,12 @@ inventory::submit! {
             crate::agent_reads::ROSTER,
             workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
             workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
-            workflow_op!("people.attendance.roster.plan_bulk", "Plan many roster entries", "plan_bulk", ROSTER_MANAGE, bulk_plan_schema, Channels::Every),
+            workflow_op!("people.attendance.roster.plan_bulk", "Plan many roster entries", "plan_bulk", ROSTER_MANAGE, bulk_plan_schema, Channels::Every, say: ["who works next week", "plan shifts"]),
             workflow_op!("people.attendance.self.clock", "Record a self clock event", "clock", SELF_VIEW, clock_schema, Channels::Only {
                 channels: &[Channel::Web, Channel::Api, Channel::Mcp],
                 reason: "Self clocking requires an interactive request.",
-            }),
-            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema, Channels::Every),
+            }, say: ["clock in or out", "start work"]),
+            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema, Channels::Every, say: ["forgot to clock in", "fix my time"]),
             workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema, Channels::Every),
             workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema, Channels::Every),
         ],
