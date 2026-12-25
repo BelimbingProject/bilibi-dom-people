@@ -27,8 +27,8 @@ Every write authorizes its own capability for the scope's signed-in actor at
 the moment it runs, through `bilibi_people_workforce::authorization`; a
 system principal cannot reach the facade. Catalog, currency, policy and
 assignment writes need `people.claims.manage`; self-service reads need
-`people.claims.submit`; `people.claims.approve` guards decisions and private queues; `people.claims.reimburse` guards payments, hand-off and export.
-Bilimbi grants all four to the Tenant Owner role. No function takes an
+`people.claims.submit`; `people.claims.approve` guards decisions and private queues; `people.claims.reimburse` guards payments, hand-off and export; `people.claims.followup.view` and `people.claims.followup.manage` guard follow-up reads and tasks.
+Built-in `Staff` holds only `people.claims.submit` and `people.claims.manage` (never `people.claims.approve`, `people.claims.reimburse`, `people.claims.followup.view` or `people.claims.followup.manage`); `People manager` (`people_manager`), `Tenant Admin`, `Tenant Owner` and `Administrator` hold all six capabilities, and reconciling existing installations removes the four team/approval/reimbursement/follow-up keys from `Staff` while preserving administrator, HR/manager, custom-role and direct grants. No function takes an
 actor, employee or company from input except the company id it authorizes
 first. Reads of a company's categories, claim types, policies and
 assignments are capability-free company configuration, as in Bilimbi, for
@@ -168,7 +168,7 @@ The appended PC2 block in `fixtures/walkthrough/src/claim_workflow.rs` runs on t
 
 ## Claims list and record
 
-Open **People → My work → Claims** at `/people/claims` to submit expenses and follow their decisions. Mine is the default for a working employee. Reviewers can choose Team; reviewers without a linked working employee start there. Employee and status filters stay in the address through `ListState`. Changing a filter clears unfinished decisions.
+Open **People → My work → Claims** at `/people/claims` to submit expenses and follow their decisions. Mine is the default for a working employee; employees without review permission see only their own claims (without the Audience filter) and see who can approve claims in their company on `/people/claims`, as a **Can approve** fact on submitted `/people/claims/{id}` records they cannot decide, and as `approvers` in `people.claims.my.get`. Reviewers can choose Team; reviewers without a linked working employee start there. Employee and status filters stay in the address through `ListState`. Changing a filter clears unfinished decisions.
 
 All claims use one `FlexTable` with employee, type, expense date, claimed and approved amounts, status, receipt, hand-off batch, decision reason and reimbursement. Every row opens the same `/people/claims/{id}` record page. The selected desk supplies the company; a staff account resolves through its Person to the working employment there. Switch desks in the top bar to change workplace. An employee without review permission cannot select another employee or read their record, including by a forged address.
 

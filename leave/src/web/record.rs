@@ -21,6 +21,7 @@ pub(super) struct Record {
     can_review: bool,
     can_cancel: bool,
     own: bool,
+    approvers: Vec<String>,
     pending: Option<(&'static str, Value)>,
     flash: Flash,
 }
@@ -39,6 +40,7 @@ impl Record {
             can_review: false,
             can_cancel: false,
             own: false,
+            approvers: vec![],
             pending: None,
             flash: Flash::default(),
         })
@@ -50,6 +52,7 @@ impl Record {
         self.row = None;
         self.can_review = false;
         self.can_cancel = false;
+        self.approvers.clear();
         let row = self
             .core
             .leave
@@ -78,6 +81,22 @@ impl Record {
             && row
                 .request
                 .decidable_by(scope.user(), mine.then_some(row.request.employee_id));
+        if row.request.status == "pending" && !self.can_review {
+            self.approvers = self
+                .core
+                .leave
+                .workforce
+                .approvers(
+                    &**client,
+                    scope,
+                    self.company,
+                    REQUESTS_APPROVE,
+                    Some(row.request.requested_by_user_id),
+                    Some(row.request.employee_id),
+                )
+                .await
+                .unwrap_or_default();
+        }
         self.can_cancel = mine
             && row.request.cancellable(
                 self.core
@@ -111,7 +130,7 @@ impl Record {
     pub(super) fn render(&self) -> Result<String> {
         let row = self.row.as_ref().ok_or(Error::NotFound)?;
         let r = &row.request;
-        let pairs = [
+        let mut pairs = vec![
             (
                 "Employee",
                 row.employee_name
@@ -125,9 +144,12 @@ impl Record {
                 format!("{} {}", quantity(r.quantity), unit(&r.unit)),
             ),
             ("Status", r.status.clone()),
-            ("Reason", r.reason.clone().unwrap_or_default()),
-            ("Decision note", r.decision_note.clone().unwrap_or_default()),
         ];
+        if r.status == "pending" && !self.can_review {
+            pairs.push(("Can approve", authorization::approver_list(&self.approvers)));
+        }
+        pairs.push(("Reason", r.reason.clone().unwrap_or_default()));
+        pairs.push(("Decision note", r.decision_note.clone().unwrap_or_default()));
         let facts = render(&Facts {
             id: "leave-request-facts",
             items: pairs

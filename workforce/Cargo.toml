@@ -23,6 +23,7 @@ bilibi-principal-directory.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
 bilibi-ui.workspace = true
+bilibi-user.workspace = true
 askama.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"

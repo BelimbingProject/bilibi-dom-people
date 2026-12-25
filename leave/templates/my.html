@@ -20,7 +20,7 @@
 {% endcall %}
 {% endif %}
 {% if has_types %}
-{% call ui::section_heading(title="My requests", class="mt-5") %}{% endcall %}
+{% call ui::section_heading(title="My requests", class="mt-5", description=approvers_note) %}{% endcall %}
 {{ requests }}
 {% call ui::section_heading(title="Balance history", class="mt-5") %}{% endcall %}
 {{ history }}

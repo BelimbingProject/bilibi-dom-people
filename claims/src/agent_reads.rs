@@ -30,7 +30,7 @@ pub(super) const MY: Operation = Operation {
         "from": page::date("Only claims incurred on or after this day."),
         "to": page::date("Only claims incurred on or before this day."),
     })),
-    output: || page::returns("company_id, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}] and claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decision_reason, reimbursed_at, next}]. people.claims.request.submit takes a claim type's id and its policy currency. next lists the operations open on a claim now."),
+    output: || page::returns("company_id, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decision_reason, reimbursed_at, next}] and approvers (names of people who can approve claims in this company). people.claims.request.submit takes a claim type's id and its policy currency. next lists the operations open on a claim now."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -98,6 +98,21 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             ))
         };
         let (employee, open, requests) = read.await.map_err(refusal)?;
+        let approvers = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            claims
+                .workforce
+                .approvers(
+                    &**client,
+                    scope,
+                    id,
+                    APPROVE,
+                    Some(scope.user()),
+                    Some(employee.id),
+                )
+                .await
+                .map_err(|error| refusal(error.into()))?
+        };
         let mut rows = claim_rows(&requests, |claim| {
             if claim.request.status == "submitted" {
                 vec!["people.claims.request.withdraw"]
@@ -111,6 +126,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             "employee": employee,
             "claim_types": open,
             "claims": rows,
+            "approvers": approvers,
         })))
     })
 }

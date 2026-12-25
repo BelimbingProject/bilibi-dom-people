@@ -24,6 +24,16 @@ pub const EMPLOYMENT_VIEW: &str = "people.workforce.employment.view";
 pub const EMPLOYMENT_MANAGE: &str = "people.workforce.employment.manage";
 /// Every Workforce capability.
 pub const CAPABILITIES: [&str; 3] = [SETTINGS_MANAGE, EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE];
+/// Built-in role for managers and HR staff who approve leave and claims and
+/// read team claims. Extended by `people/leave` and `people/claims`.
+pub const PEOPLE_MANAGER_ROLE: &str = "people_manager";
+const PEOPLE_MANAGER: RoleDefinition = RoleDefinition {
+    code: PEOPLE_MANAGER_ROLE,
+    name: "People manager",
+    description: "Approves leave and claims, and sees everyone's claims.",
+    grant_all: false,
+    capabilities: &[],
+};
 
 /// The company-scoped setting naming which employment statuses count as
 /// working staff; default `probation` and `active`.
@@ -46,7 +56,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids",
             "base/ports", "base/principal_directory", "base/settings", "base/tenancy", "base/ui",
-            "core/affiliation", "core/company", "core/person",
+            "core/affiliation", "core/company", "core/person", "core/user",
         ],
         migrations: &[(
             "people-workforce-001-employments",
@@ -85,13 +95,11 @@ inventory::submit! {
         domains: &["people"],
         verbs: &[],
         capabilities: &[C::tenant(SETTINGS_MANAGE), C::tenant(EMPLOYMENT_VIEW), C::tenant(EMPLOYMENT_MANAGE)],
-        roles: &[RoleDefinition {
-            code: "tenant_owner",
-            name: "Tenant Owner",
-            description: "Contributed system role; reconciled explicitly",
-            grant_all: false,
-            capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES)],
+        roles: &[
+            RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            PEOPLE_MANAGER,
+            RoleDefinition::staff(&CAPABILITIES),
+        ],
         system_principals: &[],
     })
 }

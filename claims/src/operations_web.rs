@@ -12,9 +12,9 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, BuiltinColumn, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, Field, Filter,
-    FilterToolbar, FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, ListSpec, ListState,
-    Modal, StatusKind, TableEmpty, ToolbarControl, NO_FLASH,
+    params, BuiltinColumn, Button, Choice, EmptyState, Filter, FilterToolbar, FlashMap, FlexRow,
+    FlexTable, Html, ListColumns, ListSpec, ListState, StatusKind, TableEmpty, ToolbarControl,
+    NO_FLASH,
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -25,6 +25,9 @@ use std::{
 
 pub(crate) const SERVICE: &str = "people/claims.pages";
 const PATH: &str = "/people/claims";
+#[path = "operations_web/decisions.rs"]
+mod decisions;
+use decisions::{selection_refusal, Action, Pending, Selection, Subject};
 
 const FORBIDDEN_ACTION: &str = "do that for this company";
 struct Core {
@@ -118,44 +121,6 @@ fn queue_columns(_: &str) -> Result<ListColumns> {
         ],
     )
 }
-#[derive(Clone, Copy)]
-enum Action {
-    Approve,
-    Reject,
-    Reimburse,
-    Batch,
-}
-impl Action {
-    fn capability(self) -> &'static str {
-        match self {
-            Self::Approve | Self::Reject => APPROVE,
-            _ => REIMBURSE,
-        }
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::Approve => "Approve",
-            Self::Reject => "Reject",
-            _ => "Mark reimbursed",
-        }
-    }
-}
-#[derive(Clone)]
-enum Subject {
-    Claim(Box<QueueClaim>),
-    Batch(HandoffBatch),
-    Currency(String),
-}
-#[derive(Clone)]
-struct Selection {
-    company: i64,
-    action: Action,
-    subject: Subject,
-}
-struct Pending {
-    selection: Selection,
-    values: HashMap<String, String>,
-}
 struct Operations {
     core: Arc<Core>,
     list: ListState,
@@ -166,6 +131,8 @@ struct Operations {
     company: Option<CompanySummary>,
     can_reimburse: bool,
     can_review: bool,
+    actor_id: i64,
+    approvers: Vec<String>,
     submission: crate::submission::Submission,
     record: Option<i64>,
     workspace: bool,
@@ -195,6 +162,8 @@ impl Operations {
             )?,
             core,
             can_review: false,
+            actor_id: 0,
+            approvers: vec![],
             record: params::positive_id(query.get("id").map(String::as_str)),
             workspace: false,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -262,6 +231,8 @@ impl Operations {
     }
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
         let client = db.get().await?;
+        self.actor_id = scope.user();
+        self.approvers.clear();
         let current = scope.current_company().map(|id| id.get());
         self.companies =
             match authorization::company_choices(&**client, scope, crate::SUBMIT, current).await {
@@ -372,6 +343,41 @@ impl Operations {
                     .core
                     .claims
                     .handoff_batches(db, scope, company)
+                    .await
+                    .unwrap_or_default();
+            }
+            if self.record.is_some() {
+                if let Some(row) = self.rows.first() {
+                    if row.request.status == "submitted" && !self.can_decide(row) {
+                        self.approvers = self
+                            .core
+                            .claims
+                            .workforce
+                            .approvers(
+                                &**client,
+                                scope,
+                                company,
+                                APPROVE,
+                                Some(row.request.submitted_by_actor_id),
+                                Some(row.request.employee_id),
+                            )
+                            .await
+                            .unwrap_or_default();
+                    }
+                }
+            } else if !self.can_review {
+                self.approvers = self
+                    .core
+                    .claims
+                    .workforce
+                    .approvers(
+                        &**client,
+                        scope,
+                        company,
+                        APPROVE,
+                        Some(scope.user()),
+                        self.submission.own_id(),
+                    )
                     .await
                     .unwrap_or_default();
             }
@@ -897,176 +903,26 @@ impl Operations {
         table.actions = true;
         render(&table)
     }
-    fn dialog(&self) -> Result<Html> {
-        if self.pending.is_some() {
-            return Ok(Html::EMPTY);
-        }
-        let Some(selection) = &self.selection else {
-            return Ok(Html::EMPTY);
-        };
-        let field = |key, label, kind| {
-            Field::in_form("decision", key)
-                .id(format!("claim-{key}"))
-                .label(label)
-                .kind(kind)
-                .value(self.value(key))
-        };
-        let fields = match selection.action {
-            Action::Approve => vec![
-                field("approved_amount", "Approved amount", InputKind::Text)
-                    .attr("inputmode", "decimal")
-                    .hint(match &selection.subject {
-                        Subject::Claim(row) => format!(
-                            "Leave blank to approve {} {}.",
-                            row.request.amount, row.request.currency
-                        ),
-                        _ => String::new(),
-                    }),
-                field("decision_reason", "Reason", InputKind::Textarea).attr("maxlength", "500"),
-            ],
-            Action::Reject => vec![field("decision_reason", "Reason", InputKind::Textarea)
-                .required()
-                .attr("maxlength", "500")],
-            _ => vec![
-                field("payment_reference", "Payment reference", InputKind::Text)
-                    .attr("maxlength", "100"),
-            ],
-        };
-        let title = match &selection.subject {
-            Subject::Claim(row) => format!("{} claim {}", selection.action.label(), row.request.id),
-            Subject::Batch(batch) => format!("Mark batch {} reimbursed", batch.id),
-            _ => String::new(),
-        };
-        let mut actions = render(&Button {
-            button_type: "submit",
-            variant: ButtonVariant::Primary,
-            body: Html::text("Review"),
-            ..Button::default()
-        })?;
-        actions.push(&action("cancel", "Cancel", "")?);
-        let mut body = Html::EMPTY;
-        body.push(&render(&DecisionForm { fields, actions })?);
-        render(&Modal {
-            id: "claim-operations-reason",
-            title: &title,
-            cancel_event: "cancel",
-            flash: Some(self.flash()),
-            body,
-            ..Modal::default()
-        })
-    }
-    fn confirmation(&self) -> Result<Html> {
-        let Some(p) = &self.pending else {
-            return Ok(Html::EMPTY);
-        };
-        let (consequence, detail, confirm, working) =
-            match (&p.selection.action, &p.selection.subject) {
-                (Action::Approve, Subject::Claim(row)) => (
-                    format!(
-                        "Claim {} of {} will be approved for {} {}.",
-                        row.request.id,
-                        row.employee_name.as_deref().unwrap_or("—"),
-                        p.values
-                            .get("approved_amount")
-                            .filter(|s| !s.trim().is_empty())
-                            .cloned()
-                            .unwrap_or_else(|| row.request.amount.to_string()),
-                        row.request.currency
-                    ),
-                    "The decision is recorded with your name and cannot be undone.",
-                    "Approve",
-                    "Approving…",
-                ),
-                (Action::Reject, Subject::Claim(row)) => (
-                    format!(
-                        "Claim {} of {} will be rejected.",
-                        row.request.id,
-                        row.employee_name.as_deref().unwrap_or("—")
-                    ),
-                    "The employee sees your reason. This cannot be undone.",
-                    "Reject",
-                    "Rejecting…",
-                ),
-                (Action::Reimburse, Subject::Claim(row)) => (
-                    format!(
-                        "Claim {} will be marked reimbursed for {} {}.",
-                        row.request.id,
-                        money(row.request.approved_amount),
-                        row.request.currency
-                    ),
-                    "Record this only after payment. This cannot be undone.",
-                    "Mark reimbursed",
-                    "Saving…",
-                ),
-                (_, Subject::Currency(currency)) => (
-                    format!(
-                        "All approved {currency} claims not yet handed off will join one batch."
-                    ),
-                    "The batch is a permanent record of who handed them off and when.",
-                    "Create batch",
-                    "Creating…",
-                ),
-                (_, Subject::Batch(batch)) => (
-                    format!(
-                        "Approved claims in batch {} will be marked reimbursed.",
-                        batch.id
-                    ),
-                    "Record this only after payment. This cannot be undone.",
-                    "Mark reimbursed",
-                    "Saving…",
-                ),
-                _ => return Ok(Html::EMPTY),
-            };
-        render(&ConfirmDialog {
-            id: "claim-operations-confirm",
-            consequence: &consequence,
-            detail,
-            confirm,
-            working,
-            confirm_event: "confirm",
-            cancel_event: "cancel",
-        })
-    }
-    fn claim_actions(&self, row: &QueueClaim) -> Result<Html> {
-        let r = &row.request;
-        let mut body = Html::EMPTY;
-        if self.can_review && Some(r.employee_id) != self.submission.own_id() {
-            if r.status == "submitted" {
-                body.push(&action("approve", "Approve", &r.id.to_string())?);
-                body.push(&action("reject", "Reject", &r.id.to_string())?);
-            }
-            if r.status == "approved" && self.can_reimburse {
-                body.push(&action("reimburse", "Mark reimbursed", &r.id.to_string())?);
-            }
-        }
-        if r.status == "submitted" && Some(r.employee_id) == self.submission.own_id() {
-            body.push(&action("withdraw_claim", "Withdraw", &r.id.to_string())?);
-        }
-        Ok(body)
-    }
     fn render(&self) -> Result<String> {
-        let mut controls = vec![
-            ToolbarControl::select(
+        let mut controls = Vec::new();
+        if self.can_review {
+            controls.push(ToolbarControl::select(
                 "claims-audience",
                 "audience",
                 "Audience",
                 &self.list.filters["audience"],
-                if self.can_review {
-                    vec![Choice::new("Mine", "mine"), Choice::new("Team", "team")]
-                } else {
-                    vec![Choice::new("Mine", "mine")]
-                },
-            ),
-            ToolbarControl::select(
-                "claims-status",
-                "status",
-                "Status",
-                self.tab(),
-                std::iter::once(Choice::new("All statuses", ""))
-                    .chain(crate::REQUEST_STATUSES.iter().map(|s| Choice::new(*s, *s)))
-                    .collect(),
-            ),
-        ];
+                vec![Choice::new("Mine", "mine"), Choice::new("Team", "team")],
+            ));
+        }
+        controls.push(ToolbarControl::select(
+            "claims-status",
+            "status",
+            "Status",
+            self.tab(),
+            std::iter::once(Choice::new("All statuses", ""))
+                .chain(crate::REQUEST_STATUSES.iter().map(|s| Choice::new(*s, *s)))
+                .collect(),
+        ));
         if self.can_review && self.list.filters["audience"] == "team" {
             controls.push(ToolbarControl::select(
                 "claims-employee",
@@ -1085,6 +941,11 @@ impl Operations {
         }
         View {
             flash: self.flash(),
+            subtitle: if self.company.is_some() && self.record.is_none() && !self.can_review {
+                authorization::approver_sentence(&self.approvers, "claims")
+            } else {
+                String::new()
+            },
             available: self.company.is_some(),
             filters: render(&FilterToolbar::new("claims-filters", controls))?,
             table: if self.record.is_some() {
@@ -1126,73 +987,6 @@ impl Operations {
         }
         .render()
         .map_err(|_| Error::Internal)
-    }
-    fn record_view(&self) -> Result<Html> {
-        let row = self.rows.first().ok_or(Error::NotFound)?;
-        let r = &row.request;
-        let facts = vec![
-            bilibi_ui::Fact {
-                title: "Employee",
-                value: Html::text(row.employee_name.as_deref().unwrap_or("—")),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Claim type",
-                value: Html::text(&row.claim_type_name),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Expense date",
-                value: Html::text(&r.incurred_on.to_string()),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Amount",
-                value: Html::text(&format!("{} {}", r.amount, r.currency)),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Approved amount",
-                value: Html::text(&money(r.approved_amount)),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Status",
-                value: Html::text(&r.status),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Receipt",
-                value: Html::text(r.receipt_number.as_deref().unwrap_or("—")),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Description",
-                value: Html::text(r.description.as_deref().unwrap_or("—")),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Decision",
-                value: Html::text(r.decision_reason.as_deref().unwrap_or("—")),
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Reimbursed",
-                value: self.moment(format!("claim-paid-{}", r.id), r.reimbursed_at.as_deref())?,
-                ..Default::default()
-            },
-            bilibi_ui::Fact {
-                title: "Payment reference",
-                value: Html::text(r.payment_reference.as_deref().unwrap_or("—")),
-                ..Default::default()
-            },
-        ];
-        let mut body = render(&bilibi_ui::Facts {
-            items: facts,
-            ..Default::default()
-        })?;
-        body.push(&self.claim_actions(row)?);
-        Ok(body)
     }
 }
 
@@ -1240,15 +1034,6 @@ impl LiveState<Scope, Error> for Operations {
         })
     }
 }
-fn selection_refusal(event: &str) -> String {
-    match event {
-        "approve" | "reject" => "This claim is no longer awaiting a decision.".into(),
-        "reimburse" => "This claim cannot be reimbursed.".into(),
-        "handoff" => bilibi_ui::forbidden("hand off claims"),
-        "reimburse_batch" => "This batch cannot be reimbursed.".into(),
-        _ => bilibi_ui::forbidden(FORBIDDEN_ACTION),
-    }
-}
 fn money(value: Option<Decimal>) -> String {
     crate::money::display(value)
 }
@@ -1269,6 +1054,7 @@ fn action(event: &str, label: &str, value: &str) -> Result<Html> {
 #[template(path = "operations.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
+    subtitle: String,
     available: bool,
     filters: Html,
     empty: Html,
@@ -1282,12 +1068,6 @@ struct View<'a> {
     dialog: Html,
     confirmation: Html,
     withdrawal: Html,
-}
-#[derive(Template)]
-#[template(path = "decision_form.html")]
-struct DecisionForm {
-    fields: Vec<Field>,
-    actions: Html,
 }
 #[derive(Template)]
 #[template(

@@ -170,6 +170,34 @@ pub async fn allowed(
         .is_ok()
 }
 
+/// One plain sentence naming who can approve `noun` ("leave requests",
+/// "claims"), or telling the employee to ask an administrator when none is set.
+pub fn approver_sentence(names: &[String], noun: &str) -> String {
+    match names {
+        [] => format!("Ask your administrator to assign an approver for {noun}."),
+        [a] => format!("{a} can approve {noun}."),
+        [a, b] => format!("{a} or {b} can approve {noun}."),
+        [a, b, c] => format!("{a}, {b} or {c} can approve {noun}."),
+        [a, b, c, rest @ ..] => {
+            let more = rest.len();
+            let word = if more == 1 { "other" } else { "others" };
+            format!("{a}, {b}, {c} or {more} {word} can approve {noun}.")
+        }
+    }
+}
+
+/// Compact value for a record page's "Can approve" fact.
+pub fn approver_list(names: &[String]) -> String {
+    match names {
+        [] => "Ask your administrator to assign an approver".into(),
+        [a] => a.clone(),
+        [a, b] => format!("{a}, {b}"),
+        [a, b, c] => format!("{a}, {b}, {c}"),
+        [a, b, c, d] => format!("{a}, {b}, {c}, {d}"),
+        [a, b, c, rest @ ..] => format!("{a}, {b}, {c} and {} more", rest.len()),
+    }
+}
+
 /// One company of the scope's tenant as Core Company names it, or `None`
 /// for a missing, deleted or other-tenant id.
 pub(crate) async fn summary(
@@ -499,5 +527,191 @@ impl Workforce {
         ).await?;
         row.ok_or(WorkforceError::NotLinked)?;
         Ok(())
+    }
+
+    /// Display names of live staff who can act with `capability` in
+    /// `company_id`, excluding `exclude_user` and `exclude_employee` (so a
+    /// requester never sees themselves listed as their own approver). Ranks
+    /// the employee's working supervisors in `company_id` nearest-first, then
+    /// working colleagues with a desk in `company_id`, then other accounts with
+    /// a desk in `company_id`, falling back to live tenant holders without a
+    /// desk there only when the company has no desked approver.
+    pub async fn approvers(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        capability: &str,
+        exclude_user: Option<i64>,
+        exclude_employee: Option<i64>,
+    ) -> Result<Vec<String>> {
+        let company = summary(client, scope, company_id)
+            .await?
+            .filter(|c| !c.archived)
+            .ok_or(WorkforceError::NotFound)?;
+        let statuses = self.working_statuses_of(client, scope, company.id).await?;
+        let (exclude_person, supervisors) = match exclude_employee.filter(|id| *id > 0) {
+            Some(employee_id) => {
+                let person =
+                    crate::employments::find(client, scope.tenant(), company.id, employee_id)
+                        .await?
+                        .map(|row| row.employment.person_id);
+                let chain = crate::employments::supervisor_chain(
+                    client,
+                    scope.tenant(),
+                    company.id,
+                    employee_id,
+                    &statuses,
+                )
+                .await?
+                .unwrap_or_default();
+                (person, chain)
+            }
+            None => (
+                (exclude_user == Some(scope.user()))
+                    .then(|| scope.actor().person().map(|id| id.get()))
+                    .flatten(),
+                Vec::new(),
+            ),
+        };
+        let mut holders = std::collections::BTreeSet::new();
+        let mut after = 0;
+        for _ in 0..4 {
+            let page = bilibi_authz::holder_page(client, scope, after, capability, 500).await?;
+            let Some(&last) = page.last() else {
+                break;
+            };
+            let full = page.len() == 500;
+            holders.extend(page);
+            if !full {
+                break;
+            }
+            after = last;
+        }
+        if let Some(excluded) = exclude_user {
+            holders.remove(&excluded);
+        }
+        if holders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let desked: Vec<_> =
+            bilibi_user::UserService::list_company_accounts_on(client, scope, company.id)
+                .await?
+                .into_iter()
+                .filter(|account| {
+                    holders.contains(&account.id) && Some(account.person.get()) != exclude_person
+                })
+                .collect();
+        if !desked.is_empty() {
+            let mut person_ids = Vec::new();
+            for account in &desked {
+                let pid = account.person.get();
+                if !person_ids.contains(&pid) && person_ids.len() < crate::LOOKUP_LIMIT {
+                    person_ids.push(pid);
+                }
+            }
+            let person_names =
+                crate::directory::names(client, scope, &self.directory, &person_ids).await?;
+            let rows = client
+                .query(
+                    "SELECT person_id, id FROM people_workforce_employments \
+                     WHERE tenant_id = $1 AND company_id = $2 AND person_id = ANY($3::bigint[]) \
+                       AND status = ANY($4::text[]) ORDER BY id",
+                    &[&scope.tenant(), &company.id, &person_ids, &statuses],
+                )
+                .await
+                .map_err(Error::from)?;
+            let mut employments_by_person: std::collections::HashMap<i64, Vec<i64>> =
+                std::collections::HashMap::new();
+            for row in rows {
+                employments_by_person
+                    .entry(row.get(0))
+                    .or_default()
+                    .push(row.get(1));
+            }
+            let mut ranked = Vec::new();
+            let mut seen_people = std::collections::BTreeSet::new();
+            for account in &desked {
+                let pid = account.person.get();
+                if !seen_people.insert(pid) {
+                    continue;
+                }
+                let emp_ids = employments_by_person
+                    .get(&pid)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let sup_rank = supervisors.iter().position(|sup| emp_ids.contains(sup));
+                let (tier, order) = match sup_rank {
+                    Some(index) => (0_u8, index),
+                    None if !emp_ids.is_empty() => (1, 0),
+                    None => (2, 0),
+                };
+                let label = person_names
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| account.name.clone());
+                let trimmed = label.trim().to_owned();
+                if !trimmed.is_empty() {
+                    ranked.push((tier, order, trimmed.to_lowercase(), pid, trimmed));
+                }
+            }
+            ranked.sort();
+            let mut out = Vec::with_capacity(ranked.len());
+            for (_, _, _, _, name) in ranked {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            return Ok(out);
+        }
+        let candidates: Vec<i64> = holders.into_iter().take(10).collect();
+        let live = self
+            .authentication
+            .live_staff(client, scope, &candidates)
+            .await?;
+        let mut fallback = Vec::new();
+        let mut fallback_people = Vec::new();
+        for uid in live {
+            let Ok(identity) = self
+                .authentication
+                .account_identity(client, scope, uid)
+                .await
+            else {
+                continue;
+            };
+            let pid = identity.person.map(|p| p.get());
+            if exclude_person.is_some() && pid == exclude_person {
+                continue;
+            }
+            if let Some(id) = pid {
+                if !fallback_people.contains(&id) {
+                    fallback_people.push(id);
+                }
+            }
+            fallback.push((uid, pid, identity.name));
+        }
+        let person_names = if fallback_people.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            crate::directory::names(client, scope, &self.directory, &fallback_people).await?
+        };
+        let mut names: Vec<(String, i64, String)> = fallback
+            .into_iter()
+            .filter_map(|(uid, pid, account_name)| {
+                let label = pid
+                    .and_then(|id| person_names.get(&id).cloned())
+                    .unwrap_or(account_name);
+                let trimmed = label.trim().to_owned();
+                (!trimmed.is_empty()).then(|| (trimmed.to_lowercase(), uid, trimmed))
+            })
+            .collect();
+        names.sort();
+        let mut out = Vec::with_capacity(names.len());
+        for (_, _, name) in names {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        Ok(out)
     }
 }

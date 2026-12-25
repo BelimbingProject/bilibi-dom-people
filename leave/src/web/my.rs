@@ -3,7 +3,7 @@ use super::{
     action, dates, quantity, refusal, render, row, submit, text, type_name, unit, Core, Flash,
     Table,
 };
-use crate::{LeaveError, NewRequest, Request, SelfSummary, SELF_VIEW};
+use crate::{LeaveError, NewRequest, Request, SelfSummary, REQUESTS_APPROVE, SELF_VIEW};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::authorization;
@@ -28,6 +28,7 @@ const INVALID: &str = "Choose an active leave type and valid dates; half days an
 struct View<'a> {
     flash: FlashMap<'a>,
     subtitle: String,
+    approvers_note: String,
     available: bool,
     has_types: bool,
     state: Html,
@@ -43,6 +44,8 @@ pub(super) struct My {
     core: Arc<Core>,
     summary: Option<SelfSummary>,
     company_id: Option<i64>,
+    can_approve: bool,
+    approvers: Vec<String>,
     requests: Vec<Request>,
     today: Option<Date>,
     form: HashMap<String, String>,
@@ -60,6 +63,8 @@ impl My {
             workspace: false,
             summary: None,
             company_id: None,
+            can_approve: false,
+            approvers: vec![],
             requests: vec![],
             today: None,
             form: HashMap::new(),
@@ -117,6 +122,37 @@ impl My {
         rows_changed: bool,
     ) -> Result<()> {
         self.company_id = Self::company(scope);
+        self.can_approve = false;
+        self.approvers.clear();
+        if let Some(company) = self.company_id {
+            let client = db.get().await?;
+            self.can_approve =
+                authorization::allowed(&**client, scope, company, REQUESTS_APPROVE).await;
+            if !self.can_approve {
+                let own = self
+                    .core
+                    .leave
+                    .workforce
+                    .linked_employee(&**client, scope, company)
+                    .await
+                    .ok()
+                    .flatten();
+                self.approvers = self
+                    .core
+                    .leave
+                    .workforce
+                    .approvers(
+                        &**client,
+                        scope,
+                        company,
+                        REQUESTS_APPROVE,
+                        Some(scope.user()),
+                        own,
+                    )
+                    .await
+                    .unwrap_or_default();
+            }
+        }
         // No employee id is cached: every event re-resolves the account link.
         let result = async {
             let company = Self::company(scope).ok_or(LeaveError::NotLinked)?;
@@ -301,9 +337,15 @@ impl My {
         Ok(input)
     }
     pub(super) fn render(&self) -> Result<String> {
+        let note = if self.company_id.is_some() && !self.can_approve {
+            authorization::approver_sentence(&self.approvers, "leave requests")
+        } else {
+            String::new()
+        };
         let mut view = View {
             flash: self.flash.map(),
             subtitle: String::new(),
+            approvers_note: String::new(),
             available: self.summary.is_some(),
             has_types: false,
             state: Html::EMPTY,
@@ -315,8 +357,18 @@ impl My {
             confirm: Html::EMPTY,
         };
         if let Some(summary) = &self.summary {
-            view.subtitle = format!("Leave year {} to {}", summary.starts_on, summary.ends_on);
             view.has_types = !summary.balances.is_empty();
+            if view.has_types {
+                view.subtitle = format!("Leave year {} to {}", summary.starts_on, summary.ends_on);
+                view.approvers_note = note;
+            } else if note.is_empty() {
+                view.subtitle = format!("Leave year {} to {}", summary.starts_on, summary.ends_on);
+            } else {
+                view.subtitle = format!(
+                    "Leave year {} to {} · {}",
+                    summary.starts_on, summary.ends_on, note
+                );
+            }
             let types: Vec<_> = summary
                 .balances
                 .iter()
@@ -442,6 +494,7 @@ impl My {
                 }
             }
         } else {
+            view.subtitle = note;
             view.state = render(
                 &EmptyState::missing(
                     "Leave is unavailable for this account.",

@@ -114,13 +114,12 @@ inventory::submit! {
         domains: &["people"],
         verbs: &["submit", "approve", "reimburse"],
         capabilities: &[C::tenant(SUBMIT), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(REIMBURSE), C::tenant(crate::follow_up::MANAGE), C::tenant("people.claims.followup.view")],
-        roles: &[RoleDefinition {
-            code: "tenant_owner",
-            name: "Tenant Owner",
-            description: "Contributed system role; reconciled explicitly",
-            grant_all: false,
-            capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES)],
+        roles: &[
+            RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            RoleDefinition::extension("tenant_admin", &CAPABILITIES),
+            RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &CAPABILITIES),
+            RoleDefinition::staff(&[SUBMIT, MANAGE]),
+        ],
         system_principals: &[],
     })
 }
