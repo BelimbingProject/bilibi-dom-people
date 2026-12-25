@@ -7,7 +7,7 @@
 use crate::{Result, WorkforceError};
 use bilibi_affiliation::Search;
 use bilibi_database::Error;
-use bilibi_party_ids::OrganisationId;
+use bilibi_party_ids::{OrganisationId, PersonId};
 use bilibi_principal_directory::{PrincipalDirectory, PrincipalKind, PrincipalRef, Query};
 use bilibi_tenancy::Scope;
 use std::collections::HashMap;
@@ -35,20 +35,13 @@ impl Identities {
     }
 }
 
-/// Resolves the names of `person_ids` and, when the actor may list the
-/// company's affiliations, their work emails.
-pub(crate) async fn resolve(
+/// The names of `person_ids`; one nobody can name is left out.
+pub(crate) async fn names(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     directory: &PrincipalDirectory,
-    company_id: i64,
     person_ids: &[i64],
-    affiliation_ids: &[i64],
-) -> Result<Identities> {
-    let mut identities = Identities::default();
-    if person_ids.is_empty() {
-        return Ok(identities);
-    }
+) -> Result<HashMap<i64, String>> {
     let candidates = person_ids
         .iter()
         .map(|id| PrincipalRef::new(PrincipalKind::Person, *id).map_err(|_| Error::Internal))
@@ -62,9 +55,33 @@ pub(crate) async fn resolve(
         )
         .await
         .map_err(|_| WorkforceError::Failed(Error::Internal))?;
-    for named in ranked.named {
-        identities.names.insert(named.principal.id(), named.name);
+    Ok(ranked
+        .named
+        .into_iter()
+        .map(|named| (named.principal.id(), named.name))
+        .collect())
+}
+
+/// Resolves the names of `person_ids` and, when the actor may list the
+/// company's affiliations, their work emails.
+pub(crate) async fn resolve(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    directory: &PrincipalDirectory,
+    company_id: i64,
+    person_ids: &[i64],
+    affiliation_ids: &[i64],
+) -> Result<Identities> {
+    let mut identities = Identities::default();
+    // One employee's email never reads the whole company's affiliations.
+    let person_id = match person_ids {
+        [one] => Some(PersonId::new(*one).map_err(|_| Error::Internal)?),
+        _ => None,
+    };
+    if person_ids.is_empty() {
+        return Ok(identities);
     }
+    identities.names = names(client, scope, directory, person_ids).await?;
     // A work contact is the Affiliation owner's to show: read it only with the
     // owner's own capability, and leave it out otherwise.
     let may_list = bilibi_authz::decide(client, scope, bilibi_affiliation::contributions::LIST)
@@ -78,6 +95,7 @@ pub(crate) async fn resolve(
                 client,
                 scope,
                 &Search {
+                    person_id,
                     organisation_id: Some(organisation_id),
                     include_unlinked: true,
                     page,

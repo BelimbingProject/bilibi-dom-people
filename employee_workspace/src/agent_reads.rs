@@ -141,17 +141,28 @@ fn get<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
         let id = input["employee_id"].as_i64().ok_or(Error::Invalid)?;
         let mut found = None;
         for company in page::companies(db, scope, input, VIEW).await? {
-            let employees = workspace
-                .employees(db, scope, company.id)
-                .await
-                .map_err(refusal)?;
-            if let Some(index) = employees.iter().position(|row| row.id == id) {
-                found = Some((company, employees, index));
-                break;
+            match workspace.employee(db, scope, company.id, id).await {
+                Ok(employee) => {
+                    found = Some((company, employee));
+                    break;
+                }
+                Err(WorkspaceError::Workforce(WorkforceError::NotFound)) => {}
+                Err(error) => return Err(refusal(error)),
             }
         }
-        let (company, employees, index) = found.ok_or(bilibi_agent_api::Error::NotFound)?;
-        let mut row = vec![employee_rows(&employees).swap_remove(index)];
+        let (company, employee) = found.ok_or(bilibi_agent_api::Error::NotFound)?;
+        // The supervisor is read beside the employee only for their name.
+        let mut read = vec![employee.clone()];
+        if let Some(supervisor) = supervisor(&employee) {
+            read.push(
+                workspace
+                    .employee(db, scope, company.id, supervisor)
+                    .await
+                    .map_err(refusal)?,
+            );
+        }
+        let mut row = employee_rows(&read);
+        row.truncate(1);
         page::of_company(&mut row, &company);
 
         let client = db.get().await.map_err(Error::from)?;
@@ -213,7 +224,7 @@ fn get<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
             affiliations,
             db,
             scope,
-            &employees[index],
+            &employee,
             employment.as_ref(),
         )
         .await?

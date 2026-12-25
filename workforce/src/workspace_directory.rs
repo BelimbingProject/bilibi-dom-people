@@ -1,8 +1,8 @@
 //! Bilimbi Core Employee summaries plus Workforce.with_employment_facts:
 //! directory facts for People workbenches, through the Workforce owner.
 use crate::{
-    authorization, employments, live_company, Employee, FieldError, ReadResult, Result, Workforce,
-    WorkforceError, EMPLOYEE_STATUSES,
+    authorization, directory, employments, live_company, Employee, FieldError, ReadResult, Result,
+    Workforce, WorkforceError, EMPLOYEE_STATUSES,
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_party_ids::{AffiliationId, OrganisationId, PersonId};
@@ -17,6 +17,17 @@ pub struct DirectoryEmployee {
     pub employee: Employee,
     pub status: String,
     pub employment_type: String,
+}
+
+/// The most supervisors one search offers.
+pub const SUPERVISOR_CHOICES: usize = 20;
+
+/// A working employee offered as another's supervisor.
+#[derive(Clone, Debug)]
+pub struct SupervisorChoice {
+    pub id: i64,
+    pub name: String,
+    pub employee_number: String,
 }
 
 /// An active company-defined employment type, for the employment picker.
@@ -35,15 +46,63 @@ impl Workforce {
         scope: &Scope,
         company_id: i64,
     ) -> Result<ReadResult<Vec<DirectoryEmployee>>> {
-        let company = live_company(client, scope, company_id).await?;
-        let working = self
-            .company_working_statuses(client, scope, &company)
-            .await?;
         let statuses = EMPLOYEE_STATUSES
             .iter()
             .map(|s| s.to_string())
             .collect::<Vec<_>>();
+        live_company(client, scope, company_id).await?;
         let rows = employments::in_statuses(client, scope.tenant(), company_id, &statuses).await?;
+        Ok(ReadResult::current(
+            self.directory_facts(client, scope, company_id, rows)
+                .await?,
+        ))
+    }
+
+    /// The same facts of one employee at any status, without reading the rest
+    /// of the company; one of another company or missing is `NotFound`.
+    pub async fn directory_employee(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+    ) -> Result<ReadResult<DirectoryEmployee>> {
+        live_company(client, scope, company_id).await?;
+        let row = employments::find(client, scope.tenant(), company_id, employee_id)
+            .await?
+            .ok_or(WorkforceError::NotFound)?;
+        self.directory_facts(client, scope, company_id, vec![row])
+            .await?
+            .pop()
+            .map(ReadResult::current)
+            .ok_or(WorkforceError::NotFound)
+    }
+
+    /// Proves the employee, at any status, is one of the company's, without
+    /// reading their names or contacts. The caller authorizes its capability.
+    pub async fn prove_employee(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+    ) -> Result<()> {
+        live_company(client, scope, company_id).await?;
+        employments::find(client, scope.tenant(), company_id, employee_id)
+            .await?
+            .map(|_| ())
+            .ok_or(WorkforceError::NotFound)
+    }
+
+    /// Adds Core's names and contacts to employment rows already read.
+    async fn directory_facts(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        rows: Vec<employments::Row_>,
+    ) -> Result<Vec<DirectoryEmployee>> {
+        let working = self.working_statuses_of(client, scope, company_id).await?;
         let facts = rows
             .iter()
             .map(|row| {
@@ -57,20 +116,59 @@ impl Workforce {
         let employees = self
             .project(client, scope, company_id, &working, rows)
             .await?;
-        Ok(ReadResult::current(
-            employees
-                .into_iter()
-                .zip(facts)
-                .map(
-                    |(employee, (id, status, employment_type))| DirectoryEmployee {
-                        id,
-                        employee,
-                        status,
-                        employment_type,
-                    },
-                )
-                .collect(),
-        ))
+        Ok(employees
+            .into_iter()
+            .zip(facts)
+            .map(
+                |(employee, (id, status, employment_type))| DirectoryEmployee {
+                    id,
+                    employee,
+                    status,
+                    employment_type,
+                },
+            )
+            .collect())
+    }
+
+    /// Up to [`SUPERVISOR_CHOICES`] working employees of the company, by name,
+    /// whose name or number contains `search`, for an employment's supervisor
+    /// box. The employee is never their own choice. Reads no contacts.
+    pub async fn supervisor_choices(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        employee_id: i64,
+        search: &str,
+    ) -> Result<Vec<SupervisorChoice>> {
+        authorization::authorize(client, scope, company_id, crate::EMPLOYMENT_MANAGE).await?;
+        live_company(client, scope, company_id).await?;
+        let working = self.working_statuses_of(client, scope, company_id).await?;
+        let mut rows =
+            employments::in_statuses(client, scope.tenant(), company_id, &working).await?;
+        rows.retain(|row| row.employment.id != employee_id);
+        let people: Vec<i64> = rows.iter().map(|row| row.employment.person_id).collect();
+        let identities = directory::Identities {
+            names: directory::names(client, scope, &self.directory, &people).await?,
+            ..directory::Identities::default()
+        };
+        let needle = search.trim().to_lowercase();
+        let mut choices: Vec<_> = rows
+            .into_iter()
+            .map(|row| SupervisorChoice {
+                id: row.employment.id,
+                name: identities.name(row.employment.person_id),
+                employee_number: row.employment.employee_number,
+            })
+            .filter(|choice| {
+                needle.is_empty()
+                    || choice.name.to_lowercase().contains(&needle)
+                    || choice.employee_number.to_lowercase().contains(&needle)
+            })
+            .collect();
+        choices.sort_by_cached_key(|choice| (choice.name.to_lowercase(), choice.id));
+        choices.truncate(SUPERVISOR_CHOICES);
+        Ok(choices)
     }
 
     /// Locks the named employee under the company's writable lock for a

@@ -71,6 +71,8 @@ inventory::submit! {
         contracts: &[
             ("create_employment", "people.workforce.employment.create"),
             ("save_field", "people.workforce.employment.update"),
+            ("pick_supervisor", "people.workforce.employment.update"),
+            ("clear_supervisor", "people.workforce.employment.update"),
             ("save_field", "people.employee_workspace.profile.update"),
             ("save_field", "people.employee_workspace.access.update"),
             ("request_change", "people.employee_workspace.change.request"),

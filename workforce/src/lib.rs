@@ -45,7 +45,9 @@ mod positions;
 mod read_result;
 mod web;
 mod workspace_directory;
-pub use workspace_directory::{DirectoryEmployee, EmploymentType};
+pub use workspace_directory::{
+    DirectoryEmployee, EmploymentType, SupervisorChoice, SUPERVISOR_CHOICES,
+};
 
 pub mod authorization;
 pub mod page_read;
