@@ -11,7 +11,6 @@ use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture, SIGNED_IN}
 use bilibi_database::Db;
 use bilibi_people_workforce::page_read::{self as page, PageCompany, PageRead};
 use bilibi_tenancy::Scope;
-use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -338,7 +337,7 @@ fn insights<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
         ]);
         let mut periods = None;
         let (from, to) = if records {
-            let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
+            let today = super::today(db, scope, id).await?;
             let text = |field: &str, default: String| {
                 input[field].as_str().map(str::to_owned).unwrap_or(default)
             };

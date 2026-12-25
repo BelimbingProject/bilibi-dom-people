@@ -350,6 +350,8 @@ struct Company {
     id: Option<i64>,
     companies: Vec<CompanySummary>,
     selected: Option<CompanySummary>,
+    /// Today where the company is.
+    today: jiff::civil::Date,
 }
 impl Company {
     fn new(query: &HashMap<String, String>) -> Self {
@@ -357,6 +359,7 @@ impl Company {
             id: params::positive_id(query.get("company_id").map(String::as_str)),
             companies: vec![],
             selected: None,
+            today: jiff::civil::Date::ZERO,
         }
     }
     async fn load(
@@ -377,6 +380,9 @@ impl Company {
             .iter()
             .find(|c| Some(c.id) == self.id)
             .cloned();
+        if let Some(company) = &self.selected {
+            self.today = crate::assessments::today(&**client, scope.tenant(), company.id).await?;
+        }
         Ok(())
     }
     async fn allowed(

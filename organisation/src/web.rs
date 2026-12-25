@@ -96,11 +96,6 @@ impl Page<Scope, Error> for Pages {
         })
     }
 }
-fn today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-}
 fn spec() -> Result<Arc<ListSpec>> {
     ListSpec {
         page_sizes: vec![25, 50, 100],
@@ -109,7 +104,8 @@ fn spec() -> Result<Arc<ListSpec>> {
         omit_blank: vec!["search".into()],
         filters: BTreeMap::from([
             ("company_id".into(), Filter::string("")),
-            ("as_of".into(), Filter::string(&today().to_string())),
+            // Blank means today where the company is; `load` fills it in.
+            ("as_of".into(), Filter::string("")),
         ]),
         ..ListSpec::default()
     }
@@ -137,6 +133,8 @@ struct Explorer {
     core: Arc<Core>,
     list: ListState,
     columns: ListColumns,
+    /// Today where the company is.
+    today: Date,
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     positions: Vec<PositionProjection>,
@@ -153,6 +151,7 @@ impl Explorer {
     fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
         let mut state = Self {
             core,
+            today: Date::ZERO,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
             columns: ListColumns::mount(
                 "organisation-positions",
@@ -188,13 +187,11 @@ impl Explorer {
             .filters
             .get("as_of")
             .and_then(|d| d.parse::<Date>().ok())
-            .unwrap_or_else(today);
-        self.list.filters.insert("as_of".into(), day.to_string());
+            .map_or(String::new(), |day| day.to_string());
+        self.list.filters.insert("as_of".into(), day);
     }
     fn day(&self) -> Date {
-        self.list.filters["as_of"]
-            .parse()
-            .unwrap_or_else(|_| today())
+        self.list.filters["as_of"].parse().unwrap_or(self.today)
     }
     fn message(&mut self, kind: StatusKind, text: &str) {
         self.flash = Some((kind, text.into()));
@@ -240,6 +237,11 @@ impl Explorer {
                 .find(|c| c.id.to_string() == *requested)
                 .cloned()
         };
+        let organisation = self
+            .company
+            .as_ref()
+            .and_then(|company| bilibi_party_ids::OrganisationId::new(company.id).ok());
+        self.today = bilibi_datetime::company_today(&**client, scope, organisation).await?;
         self.can_manage = if let Some(c) = &self.company {
             authorization::allowed(&**client, scope, c.id, MANAGE).await
         } else {

@@ -237,9 +237,10 @@ fn planning<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
         // Each needs its own permission; the page leaves out what is refused.
         let employees = permitted(skills.assessable(db, scope, id).await)?;
         let requests = permitted(skills.pending_reassessments(db, scope, id).await)?;
-        let today = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date();
+        let today = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            crate::assessments::today(&**client, scope.tenant(), id).await?
+        };
         let coverage = permitted(skills.coverage(db, scope, id, today).await)?;
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         let performs = authorization::allowed(&**client, scope, id, REASSESSMENTS_EXECUTE).await;

@@ -62,7 +62,7 @@ use bilibi_party_ids::OrganisationId;
 use bilibi_people_workforce::{authorization, Workforce, WorkforceError};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, tz::TimeZone, Timestamp};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::sync::Arc;
@@ -928,28 +928,15 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Date> {
-        let zone = match self
-            .settings
-            .get(
-                client,
-                scope,
-                Target::Company(OrganisationId::new(company_id)?),
-                bilibi_datetime::TIMEZONE_KEY,
+        let today: String = client
+            .query_one(
+                "SELECT base_company_today($1,$2)::text",
+                &[&scope.tenant(), &company_id],
             )
             .await
-        {
-            Ok(resolved) => resolved
-                .value
-                .as_str()
-                .filter(|zone| bilibi_datetime::valid_timezone(zone))
-                .map(str::to_owned),
-            Err(Error::Invalid) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let zone = zone
-            .and_then(|zone| TimeZone::get(&zone).ok())
-            .unwrap_or(TimeZone::UTC);
-        Ok(Timestamp::now().to_zoned(zone).date())
+            .map_err(Error::from)?
+            .get(0);
+        Ok(today.parse().map_err(|_| Error::Internal)?)
     }
 
     /// Authorizes `people.claims.submit` for the company and resolves the

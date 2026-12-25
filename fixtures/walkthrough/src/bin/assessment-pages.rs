@@ -272,7 +272,7 @@ async fn main() -> Result<()> {
                             expected_evidence: "Recorded observation.".into(),
                             due_on: Some(
                                 jiff::Timestamp::now()
-                                    .to_zoned(jiff::tz::TimeZone::UTC)
+                                    .to_zoned(bilibi_people_walkthrough::zone())
                                     .date(),
                             ),
                             ..ActionPlan::default()

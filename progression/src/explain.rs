@@ -3,7 +3,6 @@ use crate::{store, *};
 use bilibi_database::Db;
 use bilibi_people_performance::{PageOptions as ReviewPage, Review};
 use bilibi_tenancy::Scope;
-use jiff::Timestamp;
 use std::collections::HashMap;
 
 impl Progression {
@@ -20,9 +19,10 @@ impl Progression {
             .employee(&**client, scope, company, employee.employee_id)
             .await?
             .require_current()?;
-        let today = Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date()
+        let organisation =
+            bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let today = bilibi_datetime::company_today(&**client, scope, Some(organisation))
+            .await?
             .to_string();
         // DISTINCT ON selects each code independently; version resolves same-day corrections.
         let mut policies = Vec::new();

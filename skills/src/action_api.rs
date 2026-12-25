@@ -236,11 +236,9 @@ impl Skills {
             old.created_by_user_id,
         )
         .await?;
+        let today = crate::assessments::today(w.sql(), w.tenant, company).await?;
         let mut new = old.clone();
-        new.status = if new
-            .start_on
-            .is_some_and(|d| d > crate::assessments::today())
-        {
+        new.status = if new.start_on.is_some_and(|d| d > today) {
             "scheduled"
         } else {
             "not_started"

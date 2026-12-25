@@ -692,7 +692,7 @@ impl PolicyPage {
                             r.request.id,
                         )?);
                     } else {
-                        controls.push(&reassessment_form(r)?);
+                        controls.push(&reassessment_form(r, self.company.today)?);
                     }
                 }
                 Ok(row("reassessment-request", r.request.id)
@@ -731,7 +731,7 @@ impl PolicyPage {
                         ("Reason", r.request.reason.clone()),
                     ],
                 )?;
-                detail.push(&reassessment_form(r)?);
+                detail.push(&reassessment_form(r, self.company.today)?);
                 detail.push(&button("hide_reassessment", "Close", r.request.id)?);
                 body.push(&section(
                     &format!("reassessment-detail-{}", r.request.id),
@@ -992,7 +992,7 @@ fn type_toggle(kind: &crate::ActionType) -> Result<Html> {
     })
 }
 
-fn reassessment_form(r: &ReassessmentView) -> Result<Html> {
+fn reassessment_form(r: &ReassessmentView, today: jiff::civil::Date) -> Result<Html> {
     form(
         &format!("reassessment-form-{}", r.request.id),
         "perform_reassessment",
@@ -1011,7 +1011,7 @@ fn reassessment_form(r: &ReassessmentView) -> Result<Html> {
             field("assessed_on", "Assessed on")
                 .id(format!("reassessment-date-{}", r.request.id))
                 .kind(InputKind::Date)
-                .value(crate::assessments::today().to_string()),
+                .value(today.to_string()),
         ],
         "Perform reassessment",
     )

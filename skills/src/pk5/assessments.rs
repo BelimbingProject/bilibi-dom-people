@@ -280,7 +280,7 @@ impl Assessments {
                 self.coverage = self
                     .core
                     .skills
-                    .coverage(db, scope, company, today())
+                    .coverage(db, scope, company, self.company.today)
                     .await
                     .ok();
                 self.available = true;
@@ -626,11 +626,6 @@ fn status(value: Option<&str>) -> String {
         .unwrap_or_default()
         .into()
 }
-fn today() -> jiff::civil::Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-}
 fn shown<T: std::fmt::Display>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_default()
 }
@@ -762,7 +757,7 @@ impl Assessments {
                     self.draft
                         .get("assessed_on")
                         .cloned()
-                        .unwrap_or_else(|| today().to_string()),
+                        .unwrap_or_else(|| self.company.today.to_string()),
                 ),
                 f("evidence", "Evidence")
                     .wrapper_class("mb-0 sm:col-span-2")

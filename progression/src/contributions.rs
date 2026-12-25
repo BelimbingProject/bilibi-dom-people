@@ -19,7 +19,7 @@ pub const CAPABILITIES: [&str; 3] = [POLICY_VIEW, POLICY_MANAGE, SELF_VIEW];
 
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
-    dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/menu", "base/module_registry", "base/tenancy", "base/ui", "core/company", "people/performance", "people/settings", "people/skills", "people/workforce"],
+    dependencies: &["base/agent_api", "base/authz", "base/database", "base/datetime", "base/menu", "base/module_registry", "base/party_ids", "base/tenancy", "base/ui", "core/company", "people/performance", "people/settings", "people/skills", "people/workforce"],
     migrations: &[("people-progression-001-progression", include_str!("../migrations/001-progression.sql"))],
     services: &[Service {id: SERVICE, factory: |services| {
         let facade = Arc::new(Progression {

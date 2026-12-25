@@ -77,9 +77,7 @@ async fn finalize(
     )
 }
 fn today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
+    jiff::Timestamp::now().to_zoned(crate::zone()).date()
 }
 
 pub(crate) async fn run(

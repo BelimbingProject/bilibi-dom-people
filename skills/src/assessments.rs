@@ -6,13 +6,40 @@ use crate::{
 };
 use bilibi_database::{Error, Result as DbResult};
 use bilibi_tenancy::Scope;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use tokio_postgres::{GenericClient, Row};
 
-pub(crate) fn today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
+/// Today where the company is.
+pub(crate) async fn today(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+) -> DbResult<Date> {
+    let today: String = client
+        .query_one(
+            "SELECT base_company_today($1,$2)::text",
+            &[&tenant, &company],
+        )
+        .await?
+        .get(0);
+    today.parse().map_err(|_| Error::Internal)
+}
+
+/// The day a stored UTC time fell on where the company is.
+pub(crate) async fn day_of(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company: i64,
+    at: DateTime,
+) -> DbResult<Date> {
+    let day: String = client
+        .query_one(
+            "SELECT ($3::text::timestamp AT TIME ZONE 'UTC' AT TIME ZONE base_company_zone($1,$2))::date::text",
+            &[&tenant, &company, &at.to_string()],
+        )
+        .await?
+        .get(0);
+    day.parse().map_err(|_| Error::Internal)
 }
 
 pub(crate) fn band(gap: i32, assessed: i32, required: i32) -> &'static str {
@@ -25,7 +52,7 @@ pub(crate) fn band(gap: i32, assessed: i32, required: i32) -> &'static str {
     }
 }
 
-pub(crate) fn normalize(input: &AssessmentInput) -> Result<AssessmentInput> {
+pub(crate) fn normalize(input: &AssessmentInput, today: Date) -> Result<AssessmentInput> {
     fn text(value: &str, max: usize, required: bool) -> Result<Option<String>> {
         let value = value.trim();
         if (required && value.is_empty()) || value.chars().count() > max {
@@ -39,8 +66,8 @@ pub(crate) fn normalize(input: &AssessmentInput) -> Result<AssessmentInput> {
     {
         return Err(SkillsError::InvalidAssessment);
     }
-    let assessed_on = input.assessed_on.unwrap_or_else(today);
-    if assessed_on > today() {
+    let assessed_on = input.assessed_on.unwrap_or(today);
+    if assessed_on > today {
         return Err(SkillsError::FutureAssessment);
     }
     if input.valid_until.is_some_and(|d| d < assessed_on) {

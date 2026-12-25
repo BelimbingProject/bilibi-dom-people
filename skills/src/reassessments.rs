@@ -121,7 +121,8 @@ impl Skills {
         }
         if w.sql().query_opt("SELECT 1 FROM people_skill_reassessment_requests WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='pending'", &[&w.tenant,&company,&employee,&skill]).await.map_err(Error::from)?.is_some() {return Err(SkillsError::AlreadyOpen);}
         let policy = policy::get(&self.settings, w.sql(), scope, company).await?;
-        let due = assessments::today()
+        let due = assessments::today(w.sql(), w.tenant, company)
+            .await?
             .checked_add(jiff::Span::new().days(policy.reassessment_due_days))
             .map_err(|_| SkillsError::InvalidDate)?
             .to_string();
@@ -291,13 +292,17 @@ impl Skills {
         if old.status != "pending" {
             return Err(SkillsError::NotPending);
         }
-        let input = assessments::normalize(&AssessmentInput {
-            employee_id: old.employee_id,
-            skill_id: old.skill_id,
-            request_key: format!("reassessment:{}", old.id),
-            supersedes_assessment_id: None,
-            ..input.clone()
-        })?;
+        let today = assessments::today(w.sql(), w.tenant, company).await?;
+        let input = assessments::normalize(
+            &AssessmentInput {
+                employee_id: old.employee_id,
+                skill_id: old.skill_id,
+                request_key: format!("reassessment:{}", old.id),
+                supersedes_assessment_id: None,
+                ..input.clone()
+            },
+            today,
+        )?;
         let assessment = match assessments::replay(&w, &input).await? {
             Some(a) => a,
             None => assessments::insert(self, &mut w, scope, &input).await?,

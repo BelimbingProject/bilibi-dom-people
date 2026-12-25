@@ -17,6 +17,7 @@ bilibi-authz.workspace = true
 bilibi-company.workspace = true
 bilibi-database.workspace = true
 bilibi-module-registry.workspace = true
+bilibi-party-ids.workspace = true
 bilibi-people-performance = { path = "../performance" }
 bilibi-people-settings = { path = "../settings" }
 bilibi-people-skills = { path = "../skills" }

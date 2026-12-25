@@ -3,6 +3,7 @@
 //! to the facade; Organisation supplies the optional Workforce port.
 use crate::{PositionOption, Result, SkillsError};
 use bilibi_people_workforce::{PositionScan, Workforce, WorkforceError};
+use bilibi_ports::PortClient;
 use bilibi_tenancy::Scope;
 use jiff::civil::Date;
 
@@ -15,13 +16,21 @@ const MAX_PAGES: usize = 20;
 /// pages so concurrent additions cannot extend the scan indefinitely.
 pub(crate) async fn options(
     workforce: &Workforce,
-    client: bilibi_ports::PortClient<'_>,
+    client: PortClient<'_>,
     scope: &Scope,
     company_id: i64,
 ) -> Result<Vec<PositionOption>> {
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let organisation = bilibi_party_ids::OrganisationId::new(company_id)
+        .map_err(|_| bilibi_database::Error::Invalid)?;
+    let organisation = Some(organisation);
+    let today = match client {
+        PortClient::Client(client) => {
+            bilibi_datetime::company_today(client, scope, organisation).await?
+        }
+        PortClient::Transaction(tx) => {
+            bilibi_datetime::company_today(tx, scope, organisation).await?
+        }
+    };
     let mut scan = PositionScan {
         page_size: PAGE_SIZE,
         ..PositionScan::from_start(today)
@@ -60,7 +69,7 @@ pub(crate) async fn options(
 /// day. An absent Organisation is `None`; other read failures are refused.
 pub(crate) async fn position_of(
     workforce: &Workforce,
-    client: bilibi_ports::PortClient<'_>,
+    client: PortClient<'_>,
     scope: &Scope,
     company_id: i64,
     employee_id: i64,

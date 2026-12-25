@@ -311,7 +311,7 @@ pub async fn run(url: &str) -> Result<()> {
         ),
         "released correction counts; later draft correction is excluded",
     )?;
-    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = Timestamp::now().to_zoned(crate::zone()).date();
     let assessment = sk::AssessmentInput {
         employee_id: employee.employee_id,
         skill_id: skill,

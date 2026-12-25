@@ -173,7 +173,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     )?;
     let today: jiff::civil::Date = c
-        .query_one("SELECT to_char(current_date,'YYYY-MM-DD')", &[])
+        .query_one("SELECT base_company_today(1,1)::text", &[])
         .await?
         .get::<_, String>(0)
         .parse()
