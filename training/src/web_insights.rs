@@ -75,17 +75,9 @@ struct Insights {
 }
 impl Insights {
     fn new(training: Arc<Training>, query: &HashMap<String, String>) -> DbResult<Self> {
-        let mut query = query.clone();
-        let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
-        query
-            .entry("from".into())
-            .or_insert_with(|| format!("{}-01-01", today.year()));
-        query
-            .entry("until".into())
-            .or_insert_with(|| today.to_string());
         Ok(Self {
             training,
-            list: ListState::parse(&query, list_spec()?).map_err(|_| Error::Invalid)?,
+            list: ListState::parse(query, list_spec()?).map_err(|_| Error::Invalid)?,
             company: None,
             companies: vec![],
             can_drill: false,
@@ -155,18 +147,24 @@ impl Insights {
         self.list
             .filters
             .insert("company_id".into(), company.to_string());
+        // This year to date, where the company is, until other days are asked for.
+        let organisation = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let today = bilibi_datetime::company_today(&**client, scope, Some(organisation)).await?;
+        for (key, day) in [
+            ("from", format!("{}-01-01", today.year())),
+            ("until", today.to_string()),
+        ] {
+            if self.value(key).is_empty() {
+                self.list.filters.insert(key.into(), day);
+            }
+        }
         self.can_drill = self
             .training
             .allowed(db, scope, company, RECORDS_VIEW)
             .await;
         self.clock = Some(
             bilibi_datetime::DisplayPolicy::new(self.training.settings.clone())
-                .display(
-                    &**client,
-                    scope,
-                    Some(OrganisationId::new(company).map_err(|_| Error::Invalid)?),
-                    "en",
-                )
+                .display(&**client, scope, Some(organisation), "en")
                 .await?,
         );
         if !self.can_drill {

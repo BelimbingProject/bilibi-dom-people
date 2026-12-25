@@ -23,14 +23,11 @@ impl Skills {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company, REMINDERS_SEND).await?;
         self.current_company(&**client, scope, company).await?;
-        reminders::compute(
-            self,
-            &**client,
-            scope,
-            company,
-            as_of.unwrap_or_else(assessments::today),
-        )
-        .await
+        let as_of = match as_of {
+            Some(day) => day,
+            None => assessments::today(&**client, scope.tenant(), company).await?,
+        };
+        reminders::compute(self, &**client, scope, company, as_of).await
     }
 
     /// Claims one ledger row per item, recipient and period, then sends it.
@@ -52,7 +49,13 @@ impl Skills {
         as_of: Option<Date>,
         execution: Option<&Execution>,
     ) -> Result<ReminderCounts> {
-        let as_of = as_of.unwrap_or_else(assessments::today);
+        let as_of = match as_of {
+            Some(day) => day,
+            None => {
+                let client = db.get().await.map_err(Error::from)?;
+                assessments::today(&**client, scope.tenant(), company).await?
+            }
+        };
         let due = self.due_reminders(db, scope, company, Some(as_of)).await?;
         let mut counts = ReminderCounts::default();
         for item in due {
@@ -86,8 +89,11 @@ impl Skills {
         company: i64,
         as_of: Option<Date>,
     ) -> Result<ReminderRetryCounts> {
-        let as_of = as_of.unwrap_or_else(assessments::today);
         let client = db.get().await.map_err(Error::from)?;
+        let as_of = match as_of {
+            Some(day) => day,
+            None => assessments::today(&**client, scope.tenant(), company).await?,
+        };
         authorization::authorize(&**client, scope, company, REMINDERS_SEND).await?;
         self.current_company(&**client, scope, company).await?;
         let ids = reminders::retry_ids(&**client, scope, company, as_of).await?;
@@ -109,8 +115,11 @@ impl Skills {
         company: i64,
         as_of: Option<Date>,
     ) -> Result<ReminderRetryCounts> {
-        let as_of = as_of.unwrap_or_else(assessments::today);
         let mut w = self.guard_in(tx, scope, company, REMINDERS_SEND).await?;
+        let as_of = match as_of {
+            Some(day) => day,
+            None => assessments::today(w.sql(), scope.tenant(), company).await?,
+        };
         let ids = reminders::retry_ids(w.sql(), scope, company, as_of).await?;
         let mut counts = ReminderRetryCounts::default();
         for id in ids {

@@ -164,7 +164,7 @@ pub async fn run(url: &str) -> Result<()> {
                 &manager,
                 COMPANY,
                 &RuleChanges {
-                    timezone: Some("Etc/UTC".into()),
+                    timezone: Some(crate::zone().iana_name().unwrap_or("Etc/UTC").into()),
                     self_clock_enabled: Some(true),
                     location_required: Some(false),
                     adjustment_window_days: Some(7),
@@ -173,7 +173,7 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = Timestamp::now().to_zoned(crate::zone()).date();
     let shift = must(
         "create PA2 shift",
         attendance
@@ -321,7 +321,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let at =
         Timestamp::from_second(Timestamp::now().as_second() - 3600).map_err(|_| Error::Invalid)?;
-    let local = at.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string();
+    let local = at.to_zoned(crate::zone()).datetime().to_string();
     let request = NewAdjustment {
         request_key: "pa2-punch".into(),
         event_type: EventType::In,
@@ -385,7 +385,7 @@ pub async fn run(url: &str) -> Result<()> {
                     request_key: "pa2-future".into(),
                     local_at: Timestamp::from_second(at.as_second() + 7200)
                         .map_err(|_| Error::Invalid)?
-                        .to_zoned(jiff::tz::TimeZone::UTC)
+                        .to_zoned(crate::zone())
                         .datetime()
                         .to_string(),
                     ..request.clone()
@@ -405,7 +405,7 @@ pub async fn run(url: &str) -> Result<()> {
                     request_key: "pa2-old".into(),
                     local_at: Timestamp::from_second(at.as_second() - 8 * 86400)
                         .map_err(|_| Error::Invalid)?
-                        .to_zoned(jiff::tz::TimeZone::UTC)
+                        .to_zoned(crate::zone())
                         .datetime()
                         .to_string(),
                     ..request.clone()
@@ -804,7 +804,7 @@ pub async fn run(url: &str) -> Result<()> {
 sql) in [
  ("roster kind check",
 "INSERT INTO people_attendance_roster_entries(tenant_id,company_id,employee_id,on_date,kind)
-VALUES(1,1,1,current_date,'shift')"),
+VALUES(1,1,1,base_company_today(1,1),'shift')"),
  ("correction decision check",
 "UPDATE people_attendance_corrections SET status='approved' WHERE request_key='pa2-cancel'"),
  ("allowance positive check",

@@ -187,7 +187,7 @@ async fn main() -> Result<()> {
         };
         if let Some((event, confirm, worker)) = command {
             let year = jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
+                .to_zoned(bilibi_people_walkthrough::zone())
                 .year()
                 - 1;
             let before: i64 = client

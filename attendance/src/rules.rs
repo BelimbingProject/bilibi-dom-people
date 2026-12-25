@@ -64,11 +64,25 @@ pub(crate) async fn read(
         .resolve_many(client, scope, target(company)?, &RULE_KEYS)
         .await?;
     let value = |key: &str| resolved.get(key).map(|resolved| &resolved.value);
+    // Attendance keeps its own zone only for a company that set one; every
+    // other company clocks where it works.
+    let own_zone = resolved
+        .get(TIMEZONE_KEY)
+        .filter(|zone| zone.source.is_some())
+        .and_then(|zone| zone.value.as_str());
+    let timezone = match own_zone {
+        Some(zone) => zone.to_owned(),
+        None => {
+            let company = OrganisationId::new(company.platform_company_id)?;
+            bilibi_datetime::company_zone(client, scope, Some(company))
+                .await?
+                .iana_name()
+                .unwrap_or(bilibi_datetime::DEFAULT_TIMEZONE)
+                .to_owned()
+        }
+    };
     Ok(Rules {
-        timezone: value(TIMEZONE_KEY)
-            .and_then(|value| value.as_str())
-            .unwrap_or("Etc/UTC")
-            .to_owned(),
+        timezone,
         self_clock_enabled: value(SELF_CLOCK_KEY)
             .and_then(|value| value.as_bool())
             .unwrap_or(false),

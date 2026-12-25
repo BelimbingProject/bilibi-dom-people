@@ -133,9 +133,7 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     let tomorrow = today
         .checked_add(jiff::Span::new().days(1))
         .map_err(|_| Error::Invalid)?;

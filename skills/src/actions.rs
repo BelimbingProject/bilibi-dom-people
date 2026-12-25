@@ -37,8 +37,8 @@ pub(crate) fn required(value: &str, error: SkillsError) -> Result<String> {
         .map(Option::unwrap_or_default)
 }
 
-pub(crate) fn normalize(input: &ActionPlan) -> Result<ActionPlan> {
-    let start = input.start_on.unwrap_or_else(assessments::today);
+pub(crate) fn normalize(input: &ActionPlan, today: Date) -> Result<ActionPlan> {
+    let start = input.start_on.unwrap_or(today);
     if input.action_type_id <= 0
         || input.owner_employee_id <= 0
         || input.coordinator_employee_id <= 0
@@ -184,7 +184,8 @@ pub(crate) async fn propose(
     input: &ActionInput,
 ) -> Result<(Action, bool)> {
     let key = text(&input.request_key, 80, true)?.unwrap_or_default();
-    let plan = normalize(&input.plan)?;
+    let today = assessments::today(w.sql(), w.tenant, w.company_id).await?;
+    let plan = normalize(&input.plan, today)?;
     if let Some(r)=w.sql().query_opt("SELECT id,objective,action_type_id FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND request_key=$3", &[&w.tenant,&w.company_id,&key]).await.map_err(Error::from)? {
         // Bilimbi intentionally compares these two facts, even after a revision.
         if r.get::<_,String>("objective")!=plan.objective || r.get::<_,i64>("action_type_id")!=plan.action_type_id {return Err(SkillsError::KeyConflict);}
@@ -201,9 +202,9 @@ pub(crate) async fn propose(
                 if current.is_none_or(|r| r.get::<_, i64>(0) != a.id) {
                     return Err(SkillsError::AssessmentNotCurrent);
                 }
+                let today = assessments::today(w.sql(), w.tenant, w.company_id).await?;
                 if a.gap == 0
-                    && !(a.criticality == "critical"
-                        && a.valid_until.is_some_and(|d| d < assessments::today()))
+                    && !(a.criticality == "critical" && a.valid_until.is_some_and(|d| d < today))
                 {
                     return Err(SkillsError::NotActionable);
                 }
@@ -323,7 +324,8 @@ pub(crate) async fn revise(
     id: i64,
     input: &ActionPlan,
 ) -> Result<Action> {
-    let plan = normalize(input)?;
+    let today = assessments::today(w.sql(), w.tenant, w.company_id).await?;
+    let plan = normalize(input, today)?;
     // Employment locks precede the workflow lock, as for creation.
     validate_plan(skills, w, scope, &plan).await?;
     let old = action_rows::lock(w, id).await?;
@@ -389,7 +391,7 @@ pub(crate) async fn progress(
         }
         Progress::Complete(evidence, due) => {
             let evidence = required(evidence, SkillsError::EvidenceRequired)?;
-            if due < assessments::today() {
+            if due < assessments::today(w.sql(), w.tenant, w.company_id).await? {
                 return Err(SkillsError::InvalidDate);
             }
             if !OPEN.contains(&old.status.as_str()) {
@@ -421,20 +423,25 @@ pub(crate) async fn progress(
     action_rows::save(w, old, new, event).await
 }
 
-pub(crate) fn follows(a: &Assessment, action: &Action) -> bool {
+/// Whether `a` reassesses `action`, which was completed on `completed_on`.
+pub(crate) fn follows(a: &Assessment, action: &Action, completed_on: Option<Date>) -> bool {
     a.status == "finalized"
         && a.employee_id == action.employee_id
         && a.skill_id == action.skill_id
         && Some(a.id) != action.source_assessment_id
         && a.assessed_on
-            .zip(action.completed_at)
-            .is_some_and(|(d, t)| d >= t.date())
+            .zip(completed_on)
+            .is_some_and(|(assessed, completed)| assessed >= completed)
 }
 pub(crate) async fn close(w: &mut Write<'_, '_>, old: Action, a: &Assessment) -> Result<Action> {
     if old.status != "pending_reassessment" {
         return Err(SkillsError::NotPendingReassessment);
     }
-    if !follows(a, &old) {
+    let completed_on = match old.completed_at {
+        Some(at) => Some(assessments::day_of(w.sql(), w.tenant, w.company_id, at).await?),
+        None => None,
+    };
+    if !follows(a, &old, completed_on) {
         return Err(SkillsError::NotAReassessment);
     }
     let mut new = old.clone();
@@ -457,7 +464,7 @@ pub(crate) async fn close(w: &mut Write<'_, '_>, old: Action, a: &Assessment) ->
 /// that finalizer has no action-management grant. It cannot close an action
 /// for another subject, skill, or an assessment before the intervention.
 pub(crate) async fn close_after_finalization(w: &mut Write<'_, '_>, a: &Assessment) -> Result<()> {
-    let ids=w.sql().query("SELECT id FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='pending_reassessment' AND source_assessment_id IS DISTINCT FROM $5 AND completed_at::date <= $6::text::date ORDER BY id FOR UPDATE", &[&w.tenant,&w.company_id,&a.employee_id,&a.skill_id,&a.id,&a.assessed_on.map(|d|d.to_string())]).await.map_err(Error::from)?;
+    let ids=w.sql().query("SELECT id FROM people_skill_actions WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='pending_reassessment' AND source_assessment_id IS DISTINCT FROM $5 AND (completed_at AT TIME ZONE 'UTC' AT TIME ZONE base_company_zone($1,$2))::date <= $6::text::date ORDER BY id FOR UPDATE", &[&w.tenant,&w.company_id,&a.employee_id,&a.skill_id,&a.id,&a.assessed_on.map(|d|d.to_string())]).await.map_err(Error::from)?;
     for r in ids {
         let old = action_rows::lock(w, r.get(0)).await?;
         close(w, old, a).await?;
@@ -508,7 +515,15 @@ pub(crate) async fn present(
     for row in rows {
         let mut candidates = Vec::new();
         if row.status == "pending_reassessment" {
-            let ids=client.query("SELECT id FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='finalized' AND assessed_on >= $5::text::date AND id IS DISTINCT FROM $6 ORDER BY assessed_on DESC,id DESC", &[&scope.tenant(),&company,&row.employee_id,&row.skill_id,&row.completed_at.map(|t|t.date().to_string()),&row.source_assessment_id]).await.map_err(Error::from)?;
+            let completed_on = match row.completed_at {
+                Some(at) => Some(
+                    assessments::day_of(client, scope.tenant(), company, at)
+                        .await?
+                        .to_string(),
+                ),
+                None => None,
+            };
+            let ids=client.query("SELECT id FROM people_skill_assessments WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND skill_id=$4 AND status='finalized' AND assessed_on >= $5::text::date AND id IS DISTINCT FROM $6 ORDER BY assessed_on DESC,id DESC", &[&scope.tenant(),&company,&row.employee_id,&row.skill_id,&completed_on,&row.source_assessment_id]).await.map_err(Error::from)?;
             for r in ids {
                 let a = assessments::get(client, scope.tenant(), company, r.get(0)).await?;
                 candidates.push(ActionReassessment {

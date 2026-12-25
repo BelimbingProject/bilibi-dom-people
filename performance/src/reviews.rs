@@ -111,7 +111,10 @@ impl Performance {
         let end = v::text(&value, "period_end");
         v::period(&start, &end)?;
         let cutoff = v::cutoff(&v::text(&value, "cutoff_at"))?;
-        if cutoff.to_zoned(jiff::tz::TimeZone::UTC).date() < v::date(&end)? {
+        let organisation = bilibi_party_ids::OrganisationId::new(w.company)
+            .map_err(|_| bilibi_database::Error::Invalid)?;
+        let zone = bilibi_datetime::company_zone(w.tx.sql(), scope, Some(organisation)).await?;
+        if cutoff.to_zoned(zone).date() < v::date(&end)? {
             return Err(PerformanceError::InvalidDates);
         }
         value["cutoff_at"] = json!(cutoff.to_string());

@@ -126,7 +126,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
             &manager,
             COMPANY,
             &RuleChanges {
-                timezone: Some("Etc/UTC".into()),
+                timezone: Some(crate::zone().iana_name().unwrap_or("Etc/UTC").into()),
                 self_clock_enabled: Some(mode != "off"),
                 location_required: Some(required),
                 ..Default::default()
@@ -145,7 +145,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?
         .employee_id;
-    let today = Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = Timestamp::now().to_zoned(crate::zone()).date();
     let shift = attendance
         .create_shift_template(
             db,
@@ -242,7 +242,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
                 request_key: "pa4-browser-initial".into(),
                 event_type: EventType::Out,
                 local_at: at
-                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .to_zoned(crate::zone())
                     .strftime("%Y-%m-%dT%H:%M")
                     .to_string(),
                 reason: "Walkthrough missed clock event".into(),

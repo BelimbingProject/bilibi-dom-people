@@ -689,7 +689,7 @@ impl Actions {
             f("provider_name", "External provider").attr("maxlength", "160"),
             f("start_on", "Start")
                 .kind(InputKind::Date)
-                .value(crate::assessments::today().to_string()),
+                .value(self.company.today.to_string()),
             f("due_on", "Due").kind(InputKind::Date).required(),
         ];
         for f in &mut fields {

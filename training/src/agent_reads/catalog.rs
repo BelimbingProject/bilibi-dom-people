@@ -10,7 +10,7 @@ use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture};
 use bilibi_database::{Db, Error};
 use bilibi_people_workforce::page_read::{self as page, PageCompany, PageRead};
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
+use jiff::{civil::Date, Timestamp, ToSpan};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -132,12 +132,10 @@ fn sessions<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operation
         let training = facade()?;
         let company = PageCompany::of(db, scope, input, SESSIONS_VIEW).await?;
         let id = company.id();
-        let from = day(input, "from")?.unwrap_or_else(|| {
-            Timestamp::now()
-                .to_zoned(TimeZone::UTC)
-                .date()
-                .first_of_month()
-        });
+        let from = match day(input, "from")? {
+            Some(from) => from,
+            None => super::today(db, scope, id).await?.first_of_month(),
+        };
         let to = day(input, "to")?.unwrap_or_else(|| from.last_of_month());
         let until = to.checked_add(1.day()).map_err(|_| Error::Invalid)?;
         let read = async {

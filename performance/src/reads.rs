@@ -232,9 +232,9 @@ impl Performance {
             &[],
         )
         .await?;
-        let today = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date();
+        let organisation =
+            bilibi_party_ids::OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+        let today = bilibi_datetime::company_today(&**client, scope, Some(organisation)).await?;
         let positions = self
             .organisation
             .positions(&**client, scope, company, today, 1, 100)

@@ -181,9 +181,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(failed)?;
-    let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = jiff::Timestamp::now().to_zoned(crate::zone()).date();
     attendance
         .plan_roster_entry(
             db,

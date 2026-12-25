@@ -39,6 +39,14 @@ fn number(id: &str) -> Option<i64> {
     id.parse().ok()
 }
 
+fn organisation_of(
+    company: i64,
+) -> bilibi_database::Result<Option<bilibi_party_ids::OrganisationId>> {
+    bilibi_party_ids::OrganisationId::new(company)
+        .map(Some)
+        .map_err(|_| bilibi_database::Error::Invalid)
+}
+
 fn positions<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
     Box::pin(async move {
         let organisation = facade()?;
@@ -48,9 +56,10 @@ fn positions<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operatio
             Some(day) => day
                 .parse()
                 .map_err(|_| bilibi_agent_api::invalid("as_of", "Enter a valid date."))?,
-            None => jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
-                .date(),
+            None => {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                bilibi_datetime::company_today(&**client, scope, organisation_of(id)?).await?
+            }
         };
         let client = db.get().await.map_err(bilibi_database::Error::from)?;
         // Every page: a parent's title and a filter both reach past one page.

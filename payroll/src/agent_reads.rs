@@ -399,9 +399,12 @@ fn attendance<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> Operati
     Box::pin(async move {
         let payroll = facade()?;
         let company = PageCompany::of(db, scope, input, ATTENDANCE_MAPPINGS_MANAGE).await?;
-        let today = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date();
+        let today = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            let company = bilibi_party_ids::OrganisationId::new(company.id())
+                .map_err(|_| bilibi_database::Error::Invalid)?;
+            bilibi_datetime::company_today(&**client, scope, Some(company)).await?
+        };
         let found = payroll
             .attendance_allowances(db, scope, company.id(), today)
             .await

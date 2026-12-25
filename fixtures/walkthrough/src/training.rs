@@ -77,6 +77,37 @@ fn new_session(event_id: i64, name: &str, zone: &str, starts: &str, ends: &str) 
     }
 }
 
+/// Puts Company 001 in `zone`.
+async fn set_company_zone(
+    db: &mut bilibi_database::Db,
+    services: &Services,
+    admin: &Scope,
+    zone: &str,
+) -> Result<()> {
+    let settings = services.get::<Settings>("base/settings.store")?;
+    let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
+    let client = db.get_mut().await?;
+    let mut tx = mutations
+        .begin(
+            client,
+            admin.mutation_context("people.training.walkthrough.company_zone"),
+        )
+        .await?;
+    settings
+        .put(
+            &mut tx,
+            admin,
+            Target::Company(
+                bilibi_party_ids::OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,
+            ),
+            bilibi_datetime::TIMEZONE_KEY,
+            json!(zone),
+        )
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Runs the block; `admin` holds every capability, `manager` is the Tenant
 /// Owner affiliated with Company 001, `viewer` holds nothing.
 pub(crate) async fn run(
@@ -90,8 +121,6 @@ pub(crate) async fn run(
     println!("\n== Training catalog (PT1) ==");
     let training = services.get::<Training>(bilibi_people_training::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    let settings = services.get::<Settings>("base/settings.store")?;
-    let mutations = services.get::<MutationBoundary>("base/database.mutations")?;
 
     // Bilimbi grants no Training key to a system role: an administrator does.
     for key in CAPABILITIES {
@@ -415,27 +444,7 @@ pub(crate) async fn run(
     );
 
     // The company's own zone, then sessions entered in it and elsewhere.
-    {
-        let client = db.get_mut().await?;
-        let mut tx = mutations
-            .begin(
-                client,
-                admin.mutation_context("people.training.walkthrough.company_zone"),
-            )
-            .await?;
-        settings
-            .put(
-                &mut tx,
-                admin,
-                Target::Company(
-                    bilibi_party_ids::OrganisationId::new(COMPANY).map_err(|_| Error::Invalid)?,
-                ),
-                bilibi_datetime::TIMEZONE_KEY,
-                json!(ZONE),
-            )
-            .await?;
-        tx.commit().await?;
-    }
+    set_company_zone(db, services, admin, ZONE).await?;
     show(
         &format!("company {COMPANY}'s zone after the admin sets {ZONE}"),
         training.company_zone(db, manager, COMPANY).await,
@@ -826,6 +835,9 @@ pub(crate) async fn run(
     ] {
         refused(client, step, sql, event.id).await;
     }
+    // The later proofs date their records in the walkthrough's zone.
+    let zone = crate::zone();
+    set_company_zone(db, services, admin, zone.iana_name().unwrap_or("UTC")).await?;
     Ok(())
 }
 

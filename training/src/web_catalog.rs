@@ -218,10 +218,7 @@ impl Catalog {
             choices: vec![],
             events: vec![],
             sessions: vec![],
-            month: jiff::Timestamp::now()
-                .to_zoned(TimeZone::UTC)
-                .date()
-                .first_of_month(),
+            month: Date::ZERO,
             zone: "UTC".into(),
             clock: None,
             error: None,
@@ -355,13 +352,20 @@ impl Catalog {
         scope: &Scope,
         company: i64,
     ) -> crate::Result<()> {
-        self.month = self
+        let asked = self
             .list
             .filters
             .get("date")
-            .and_then(|s| s.parse::<Date>().ok())
-            .unwrap_or_else(|| Timestamp::now().to_zoned(TimeZone::UTC).date())
-            .first_of_month();
+            .and_then(|s| s.parse::<Date>().ok());
+        self.month = match asked {
+            Some(day) => day,
+            None => {
+                let client = db.get().await.map_err(Error::from)?;
+                let organisation = OrganisationId::new(company).map_err(|_| Error::Invalid)?;
+                bilibi_datetime::company_today(&**client, scope, Some(organisation)).await?
+            }
+        }
+        .first_of_month();
         self.list
             .filters
             .insert("date".into(), self.month.to_string());

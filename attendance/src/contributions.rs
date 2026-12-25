@@ -40,7 +40,8 @@ pub const CAPABILITIES: [&str; 6] = [
     CLOCKS_MANAGE,
 ];
 
-/// The company's attendance time zone (IANA), default `Etc/UTC`.
+/// The company's attendance time zone (IANA). Until one is saved, attendance
+/// uses the company's own time zone (`rules::read`).
 pub const TIMEZONE_KEY: &str = "people.attendance.timezone";
 /// Whether linked employee accounts may clock themselves, default off.
 pub const SELF_CLOCK_KEY: &str = "people.attendance.self_clock_enabled";

@@ -50,7 +50,8 @@ impl Skills {
         company_id: i64,
         input: &AssessmentInput,
     ) -> Result<(Assessment, bool)> {
-        let input = assessments::normalize(input)?;
+        let today = assessments::today(tx.sql(), scope.tenant(), company_id).await?;
+        let input = assessments::normalize(input, today)?;
         let mut w = self
             .guard_in(tx, scope, company_id, ASSESSMENTS_SUBMIT)
             .await?;

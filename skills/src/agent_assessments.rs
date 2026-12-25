@@ -138,7 +138,10 @@ impl WriteHandler for AssessmentWrite {
                     let i: SubmitAssessmentInput = parse(value)?;
                     let company_id = i.company_id;
                     let input = to_assessment_input(i)?;
-                    assessments::normalize(&input).map_err(refusal)?;
+                    let today =
+                        assessments::today(client.sql_client().await?, scope.tenant(), company_id)
+                            .await?;
+                    assessments::normalize(&input, today).map_err(refusal)?;
                     company_id
                 }
                 "verify_assessment" | "finalize_assessment" => {
@@ -174,7 +177,10 @@ impl WriteHandler for AssessmentWrite {
                     input.employee_id = 1;
                     input.skill_id = 1;
                     input.request_key = format!("reassessment:{req_id}");
-                    assessments::normalize(&input).map_err(refusal)?;
+                    let today =
+                        assessments::today(client.sql_client().await?, scope.tenant(), company_id)
+                            .await?;
+                    assessments::normalize(&input, today).map_err(refusal)?;
                     allow(client, scope, company_id, ASSESSMENTS_SUBMIT).await?;
                     company_id
                 }

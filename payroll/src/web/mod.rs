@@ -334,15 +334,10 @@ impl State {
             focus_sender,
             focus_receiver: (operation == "mappings").then_some(focus_receiver),
             display: bilibi_datetime::DisplayContext::anonymous(),
-            today: jiff::Timestamp::now()
-                .to_zoned(jiff::tz::TimeZone::UTC)
-                .date(),
+            today: Date::ZERO,
         })
     }
     async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        self.today = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .date();
         let c = db.get().await?;
         let cap = if self.operation == "attendance_mappings" {
             ATTENDANCE_MAPPINGS_MANAGE
@@ -363,17 +358,15 @@ impl State {
             .iter()
             .find(|c| Some(c.id) == self.company_id)
             .cloned();
+        let organisation = self
+            .company
+            .as_ref()
+            .and_then(|c| bilibi_party_ids::OrganisationId::new(c.id).ok());
+        self.today = bilibi_datetime::company_today(&**c, scope, organisation).await?;
         self.display = self
             .core
             .display
-            .display(
-                &**c,
-                scope,
-                self.company
-                    .as_ref()
-                    .and_then(|c| bilibi_party_ids::OrganisationId::new(c.id).ok()),
-                "en",
-            )
+            .display(&**c, scope, organisation, "en")
             .await?;
         self.employees = match self.company_id {
             Some(company) => self

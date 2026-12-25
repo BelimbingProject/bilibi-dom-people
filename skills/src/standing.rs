@@ -41,7 +41,7 @@ async fn present(
             .collect::<Vec<_>>(),
     )
     .await?;
-    let today = assessments::today();
+    let today = assessments::today(client, scope.tenant(), company).await?;
     records
         .into_iter()
         .map(|r| {

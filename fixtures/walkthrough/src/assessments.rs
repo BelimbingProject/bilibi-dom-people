@@ -1116,10 +1116,10 @@ pub(crate) async fn run(
                 &AssessmentInput {
                     skill_id: other_skill.id,
                     assessed_level: 2,
-                    // Standing reads the real UTC clock; keep this score past its validity date.
+                    // Standing reads the company's day; keep this score past its validity date.
                     valid_until: Some(
                         jiff::Timestamp::now()
-                            .to_zoned(jiff::tz::TimeZone::UTC)
+                            .to_zoned(crate::zone())
                             .date()
                             .yesterday()
                             .map_err(|_| Error::Internal)?,

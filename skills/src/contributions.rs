@@ -71,7 +71,7 @@ inventory::submit! {
         id: MODULE,
         layer: Layer::Domains,
         dependencies: &[
-            "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids", "base/ports",
+            "base/agent_api", "base/authz", "base/database", "base/datetime", "base/module_registry", "base/party_ids", "base/ports",
             "base/settings", "base/tenancy", "base/ui", "base/menu", "base/notifications", "base/queue", "core/user", "core/company",
             "people/settings", "people/workforce",
         ],

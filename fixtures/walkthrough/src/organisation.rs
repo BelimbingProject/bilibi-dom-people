@@ -140,10 +140,8 @@ async fn refused(client: &Client, step: &str, sql: &str, id: i64) {
     }
 }
 
-fn utc_today() -> Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
+fn today() -> Date {
+    jiff::Timestamp::now().to_zoned(crate::zone()).date()
 }
 
 /// The fixture's actors and employments, as the Workforce block left them.
@@ -181,7 +179,7 @@ pub(crate) async fn run(
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     let ports = services.get::<Ports>(bilibi_ports::SERVICE)?;
-    let today = utc_today();
+    let today = today();
 
     println!("\n== Organisation (PO1)");
     // Manager holds Tenant Owner from Workforce setup; deny the Organisation
@@ -753,7 +751,7 @@ pub(crate) async fn run(
         seen.extend(scan.positions.iter().map(|p| p.reference.stable_id.clone()));
         if step == 1 {
             if let Some(next) = scan.next_cursor.as_deref() {
-                let other_day = utc_today().yesterday().map_err(|_| Error::Internal)?;
+                let other_day = today.yesterday().map_err(|_| Error::Internal)?;
                 show(
                     "manager resumes the scan with the same cursor for another day",
                     organisation
