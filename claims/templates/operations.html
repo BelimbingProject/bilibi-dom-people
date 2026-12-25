@@ -10,7 +10,7 @@
 {% call ui::back_link(href="/people/claims") %}Claims{% endcall %}
 {% call ui::header() %}Claim{% endcall %}
 {% else %}
-{% call ui::header() %}Claims{% endcall %}
+{% call ui::header(subtitle=subtitle) %}Claims{% endcall %}
 {% endif %}
 {% if available %}
 {% if !detail %}{{ filters }}{% endif %}

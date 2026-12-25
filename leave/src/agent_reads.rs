@@ -34,7 +34,7 @@ pub(super) const MY: Operation = Operation {
         "status": page::one_of(&REQUEST_STATUSES),
         "leave_type_id": page::id("Only this leave type."),
     })),
-    output: || page::returns("company_id, leave_year and its dates, balances [{leave_type: {id, code, name, unit, paid, balance_required, status}, available, balance, pending, taken, entitlement, ...}], requests [{id, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, status, reason, decision_note, next}] (latest 50) and entries. people.leave.request.submit takes leave_type.id of an active type. next lists the operations open on a request now."),
+    output: || page::returns("company_id, leave_year and its dates, balances [{leave_type: {id, code, name, unit, paid, balance_required, status}, available, balance, pending, taken, entitlement, ...}], requests [{id, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, status, reason, decision_note, next}] (latest 50), entries and approvers (names of people who can approve leave requests in this company). people.leave.request.submit takes leave_type.id of an active type. next lists the operations open on a request now."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -97,6 +97,22 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             ))
         };
         let (summary, requests, today, types) = read.await.map_err(refusal)?;
+        let own = own_employee(leave, db, scope, id).await?;
+        let approvers = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            leave
+                .workforce
+                .approvers(
+                    &**client,
+                    scope,
+                    id,
+                    REQUESTS_APPROVE,
+                    Some(scope.user()),
+                    own,
+                )
+                .await
+                .map_err(|error| refusal(error.into()))?
+        };
         let names = type_names(&types);
         let mut rows = page::rows(&requests);
         for (row, request) in rows.iter_mut().zip(&requests) {
@@ -125,6 +141,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             "balances": balances,
             "requests": rows,
             "entries": entries,
+            "approvers": approvers,
         })))
     })
 }

@@ -6,7 +6,7 @@ Module ID: `people/leave`, crate `bilibi-people-leave`. This README is the owner
 
 ## Pages
 
-Open **People › My work › My leave** (`/people/leave/my`) to see your current leave year, balances, pending reservations and available quantities. Choose an active leave type, dates and duration, then submit your request. Leave “To” empty for one date. Morning, afternoon and hour requests cover a single date. My requests includes decision notes and cancellation; cancellation asks for confirmation and is available for pending requests or approved leave that has not started. Balance history shows the year's ledger entries.
+Open **People › My work › My leave** (`/people/leave/my`) to see your current leave year, balances, pending reservations and available quantities. Choose an active leave type, dates and duration, then submit your request. Leave “To” empty for one date. Morning, afternoon and hour requests cover a single date. My requests includes decision notes and cancellation; cancellation asks for confirmation and is available for pending requests or approved leave that has not started. Employees who cannot approve leave see who can approve leave requests in their company on **My leave**, as a **Can approve** fact on pending `/people/leave/requests/{id}` records they cannot decide, and as `approvers` in `people.leave.my.get`. Balance history shows the year's ledger entries.
 
 Open **People › Team › Leave approvals** (`/people/leave/requests`) to see the selected company’s earliest 200 pending requests. Each row opens `/people/leave/requests/{id}`, the same record page reached from My leave. Enter a note there, choose Approve or Reject, and confirm. Rejection requires a note. You cannot decide your own leave request. After either decision, the reviewer returns to the pending queue because decided records remain visible only to their owner. The queue is a shortcut; request facts and decisions have one record home. The selected company is kept in the address as `company_id`.
 
@@ -92,7 +92,7 @@ cross-tenant records are indistinguishable (`NotFound`).
 
 Every write authorizes the signed-in account for its self-service, approval or policy capability when it runs, through
 `bilibi_people_workforce::authorization` at the facade, so pages, the
-carry-forward worker and any other adapter share one boundary. The reads
+carry-forward worker and any other adapter share one boundary. Built-in `Staff` holds `people.leave.self.view` and `people.leave.policies.manage`, never `people.leave.requests.approve`; `People manager` (`people_manager`), `Tenant Admin`, `Tenant Owner` and `Administrator` hold `people.leave.requests.approve`, and reconciling existing installations removes `people.leave.requests.approve` from `Staff` while preserving administrator, HR/manager, custom-role and direct grants. The reads
 of types, policies, rules, balances and entries need no capability, as
 Bilimbi's do (request reads require `people.leave.requests.approve` or `people.leave.self.view`). A system scope cannot reach the helpers, a grant
 revoked while a page stays open refuses the next call, and the performer is

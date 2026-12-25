@@ -30,11 +30,9 @@
 //! (`self_employee`, `authorize_self`, `lock_self_employee`,
 //! `with_self_employee_lock`) resolves the signed-in account's employee on
 //! every call and proves it again under the employment lock
-//! (`authorization.rs`). [`Workforce::positions`] scans a company's
-//! positions through the `people/organisation.positions` port
-//! (`positions.rs`), `Unavailable` while Organisation is not mounted.
-//!
-//! See `README.md`.
+//! (`Workforce::positions` scans a company's positions through the
+//! `people/organisation.positions` port in `positions.rs`, `Unavailable` while
+//! Organisation is not mounted.)
 mod agent;
 mod contributions;
 mod directory;
@@ -54,7 +52,8 @@ pub mod page_read;
 
 pub use authorization::SelfEmployee;
 pub use contributions::{
-    CAPABILITIES, EMPLOYMENT_MANAGE, EMPLOYMENT_VIEW, SETTINGS_MANAGE, WORKING_STATUSES_KEY,
+    CAPABILITIES, EMPLOYMENT_MANAGE, EMPLOYMENT_VIEW, PEOPLE_MANAGER_ROLE, SETTINGS_MANAGE,
+    WORKING_STATUSES_KEY,
 };
 pub use directory_port::DIRECTORY_PORT;
 pub use employee_scan::{EmployeePage, EmployeeScan, EMPLOYEE_PAGE_SIZE_MAX};

@@ -34,6 +34,7 @@ records; the schema is private.
 | `create_employment` | `people.workforce.employment.manage` | Employs a person's affiliation with the company (`NewEmployment`), returning the `Employment` |
 | `update_employment` | `people.workforce.employment.manage` | Changes an employment (`EmploymentChange`, fenced on the version the caller read), returning the `Employment` |
 | `self_employee` | none | The working employee the signed-in account is linked to in the company (`SelfEmployee`), resolved now; else `NotLinked` |
+| `approvers` | none | Display names of live staff who hold a capability in the company (excluding the requester), supervisors first, so employees without approval rights see who can approve |
 | `authorize_self` | the self-service capability given | `authorize`, then `self_employee` |
 | `lock_self_employee` | the self-service capability given | The same inside the caller's mutation transaction, with the employment row locked and the link proved again under the lock |
 | `with_self_employee_lock` | the self-service capability given | Opens a mutation transaction for the caller's action, takes `lock_self_employee`, runs the caller's write and commits |
@@ -99,6 +100,7 @@ host sealed as a `Scope` (an inbound webhook's) is decided by its own grants.
 | `selectable_companies(client, scope, capability)` | The unarchived companies the actor may target with the capability, by name (Bilimbi `list_selectable_companies/2`): none without the capability, otherwise only the person’s explicit desks |
 | `company_choices(client, scope, capability, selected)` | Active companies for a People company chooser, plus the already-selected pending or suspended company if Core still authorizes it. Archived companies are never offered, even when selected or deep-linked. Keep the selection from server state or the addressed record, never a write form. Record discovery keeps using `selectable_companies` so existing records remain reachable |
 | `allowed(..)` | Whether `authorize` would succeed, for deciding which controls a page renders; never authority for an operation |
+| `approver_sentence(names, noun)` / `approver_list(names)` | Plain copy naming who can approve (`"Ada Manager can approve leave requests."`, `"Can approve"` fact) or telling the employee to ask an administrator when none is assigned |
 
 A page rechecks its route capability before acting and a `can_*` only
 decides which controls it renders: a grant revoked while the page stays
@@ -114,6 +116,10 @@ handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the s
 
 The Authz domain is `people` ("People domain modules"); every People
 module's keys live under it. `view` and `manage` are verbs Base declares.
+Workforce also contributes the built-in `People manager` (`people_manager`,
+`PEOPLE_MANAGER_ROLE`) system role, which `people/leave` and `people/claims`
+extend with leave and claim approval and team-claim capabilities so `Staff`
+keeps only self-service leave and claim access.
 
 ### Self-service
 
@@ -316,7 +322,7 @@ from other rows do not wait on it.
 
 `base/authz`, `base/database`, `base/module_registry`, `base/party_ids`,
 `base/ports`, `base/principal_directory`, `base/settings`, `base/tenancy`,
-`core/affiliation`, `core/company`, `core/person`; the Cargo manifest lists
+`core/affiliation`, `core/company`, `core/person`, `core/user`; the Cargo manifest lists
 the same edges. No People sibling: every other People module depends on
 this one, and Organisation answers the position scan through a port, not
 an edge.

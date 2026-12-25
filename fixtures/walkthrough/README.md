@@ -79,7 +79,7 @@ A proof run on the wrong database can fail like a product fault: a populated one
 
 | Database | Proofs |
 | --- | --- |
-| Empty, one each | `issue-89`, `skills-catalog-pages prepare` then `skills-catalog-pages` on the same one, `company-choices`, `composition-source <currency>`, `workforce-settings`, `performance`, `performance-pages`, `progression`, `progression-pages`, `leave-pages`, `payroll-runs`, `payroll_pages`, `training-effectiveness-pages` |
+| Empty, one each | `issue-89`, `skills-catalog-pages prepare` then `skills-catalog-pages` on the same one, `company-choices`, `composition-source <currency>`, `workforce-settings`, `performance`, `performance-pages`, `progression`, `progression-pages`, `leave-pages`, `payroll-runs`, `payroll_pages`, `training-effectiveness-pages`, `staff-role-defaults` |
 | After the default walkthrough | `people-sweep-a`, `assessment-pages` |
 | After the default walkthrough, `payroll`, then `payroll_calculation` | `sweep-b` |
 | After any proof above that kept its records | `people-reads` |

@@ -96,7 +96,15 @@ inventory::submit! {
         domains: &["people"],
         verbs: &["approve"],
         capabilities: &[C::tenant(SELF_VIEW), C::tenant(REQUESTS_APPROVE), C::tenant(POLICIES_MANAGE)],
-        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] }, bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE])],
+        roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            bilibi_authz::RoleDefinition::extension("tenant_admin", &CAPABILITIES),
+            bilibi_authz::RoleDefinition::extension(
+                bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
+                &CAPABILITIES,
+            ),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, POLICIES_MANAGE]),
+        ],
         system_principals: &[],
     })
 }
