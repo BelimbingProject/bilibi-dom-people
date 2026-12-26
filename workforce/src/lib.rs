@@ -42,6 +42,7 @@ mod employments;
 mod positions;
 mod read_result;
 mod web;
+mod working_dates;
 mod workspace_directory;
 pub use workspace_directory::{
     DirectoryEmployee, EmploymentType, SupervisorChoice, SUPERVISOR_CHOICES,

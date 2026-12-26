@@ -170,11 +170,17 @@ impl RunState {
                     .map(|c| {
                         row("payroll-contribution", c.id)
                             .slot("key", Html::text(&c.source_key))
-                            .slot("employee", Html::text(&c.employee_id.to_string()))
+                            .slot("employee", Html::text(&self.employee_label(c.employee_id)))
                             .slot("item", Html::text(&item_code(run, c.item_id)))
                             .slot("date", Html::text(&c.on_date))
                             .slot("direction", Html::text(&c.direction))
-                            .slot("units", Html::text(&crate::web::group_decimal(&c.units)))
+                            .slot(
+                                "units",
+                                Html::text(&display_units(
+                                    &c.units,
+                                    c.hourly_minutes.map(i64::from),
+                                )),
+                            )
                             .slot("evidence", Html::text(&c.evidence))
                     })
                     .collect(),
@@ -216,7 +222,13 @@ impl RunState {
                                 ("amount", "amount"),
                             ] {
                                 let raw = scalar(line, key);
-                                let text = if matches!(column, "units" | "rate" | "amount") {
+                                let text = if column == "employee" {
+                                    self.employee_label(
+                                        line["employee_id"].as_i64().unwrap_or_default(),
+                                    )
+                                } else if column == "units" {
+                                    display_units(&raw, line["hourly_minutes"].as_i64())
+                                } else if matches!(column, "rate" | "amount") {
                                     crate::web::group_decimal(&raw)
                                 } else {
                                     raw
@@ -340,8 +352,22 @@ impl RunState {
         }
         view.render().map_err(|_| Error::Internal)
     }
+    pub(super) fn employee_label(&self, id: i64) -> String {
+        self.employees
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("Employee {id}"))
+    }
     fn intake_forms(&self, output: &RunOutput) -> Result<Html> {
         let mut body = Html::EMPTY;
+        if self.can_time {
+            body.push(&render(&bilibi_ui::Card {
+                id: "pay-from-time",
+                title: "Pay from attendance or shifts",
+                body: self.time_form(output)?,
+                ..Default::default()
+            })?);
+        }
         for (event, id, title) in [
             ("intake", "contribution-form", "Direct pay item"),
             (
@@ -437,6 +463,12 @@ impl RunState {
             return Ok(Html::EMPTY);
         };
         let (consequence, detail, confirm, id) = match &pending.action {
+            Action::Time { total, detail, .. } => (
+                format!("Add {total} to run #{}?", pending.run),
+                detail.clone(),
+                "Add permanently",
+                "payroll-time-confirm",
+            ),
             Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
             Action::Calculate => (format!("Calculate run #{} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
             Action::Decide { outcome, reason } => (format!("{} run #{} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
@@ -491,4 +523,13 @@ fn link(href: &str, label: &str) -> Result<Html> {
         body: Html::text(label),
         ..ActionLink::default()
     })
+}
+
+fn display_units(units: &str, minutes: Option<i64>) -> String {
+    match minutes {
+        Some(m) if m < 60 => format!("{m} min"),
+        Some(m) if m % 60 == 0 => format!("{} h", m / 60),
+        Some(m) => format!("{} h {} min", m / 60, m % 60),
+        None => group_decimal(units),
+    }
 }

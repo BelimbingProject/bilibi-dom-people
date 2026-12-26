@@ -29,6 +29,7 @@ mod clock;
 mod clock_door;
 mod contributions;
 mod locations;
+mod pay_time;
 mod rosters;
 mod rules;
 mod settings_agent;
@@ -51,9 +52,10 @@ pub use clock_door::{
 pub use contributions::{
     ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, CAPABILITIES, CLOCKS_MANAGE,
     CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE, RULE_KEYS,
-    SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY,
+    SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY, TIME_VIEW,
 };
 pub use locations::{ClockingLocation, NewClockingLocation, MAX_RADIUS_METERS};
+pub use pay_time::{PayDay, TimeSource};
 pub use rosters::{
     PublishedShift, Roster, RosterEmployee, RosterEntry, RosterValue, MAX_ROSTER_DAYS,
     MAX_ROSTER_EMPLOYEES, SELF_ROSTER_DAYS,

@@ -274,3 +274,14 @@ pub(crate) fn allowance_intake_schema() -> Value {
         "direction":{"type":"string","maxLength":20}
     }})
 }
+
+pub(crate) fn time_schema() -> Value {
+    json!({"type":"object","required":["company_id","run_id","item_id","employee_ids","basis"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "run_id":{"type":"integer","minimum":1},
+        "item_id":{"type":"integer","minimum":1,"description":"A frozen hourly or daily pay item from people.payroll.run.get."},
+        "employee_ids":{"type":"array","description":"Choose 1 to 100 different employees.","items":{"type":"integer","minimum":1}},
+        "basis":{"type":"string","enum":["clock_hours","clock_days","roster_hours","roster_days"]},
+        "expected":{"type":"string","description":"Required when committing. Use the time revision from the preview."}
+    }})
+}

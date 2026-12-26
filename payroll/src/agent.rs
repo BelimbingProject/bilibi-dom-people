@@ -45,6 +45,9 @@ pub(crate) fn refusal(error: PayrollError) -> bilibi_agent_api::Error {
         PayrollError::NotFound => bilibi_agent_api::Error::NotFound,
         PayrollError::CompanyArchived => bilibi_agent_api::Error::Backend(Error::Conflict),
         PayrollError::Failed(error) => error.into(),
+        PayrollError::Time(message) => {
+            bilibi_agent_api::Error::InvalidInput(BTreeMap::from([("time".into(), vec![message])]))
+        }
         PayrollError::Invalid(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for error in errors {
@@ -78,6 +81,9 @@ pub(super) fn page_error(error: bilibi_agent_api::Error) -> PayrollError {
 }
 
 fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
+    if let Some(message) = fields.get("time").and_then(|errors| errors.first()) {
+        return PayrollError::Time(message.clone());
+    }
     let sentences = [
         PayrollError::Unauthorized,
         PayrollError::NotFound,
@@ -292,7 +298,7 @@ impl WriteHandler for PayrollWrite {
     }
     fn creates(&self) -> Option<CreatedRecord> {
         let kind = match self.action {
-            "settings" | "lock" => return None,
+            "settings" | "lock" | "add_time" => return None,
             "classification" => "payroll_classification",
             "item" => "payroll_item",
             "period" => "payroll_period",
@@ -325,6 +331,14 @@ impl WriteHandler for PayrollWrite {
             // Parse every field the commit reads, then echo the row it would save
             // and check the referenced records exist. Previews only read.
             let (company_id, mut planned) = match self.action {
+                "add_time" => {
+                    let input = parse::<crate::time_pay::TimeInput>(value)?;
+                    let plan = facade()?
+                        .time_plan(client.sql_client().await?, scope, &input)
+                        .await
+                        .map_err(refusal)?;
+                    return Ok(plan.preview.into());
+                }
                 "settings" => {
                     let input = parse::<SettingsInput>(value)?;
                     (
@@ -619,6 +633,14 @@ impl WriteHandler for PayrollWrite {
         Box::pin(async move {
             let payroll = facade()?;
             match self.action {
+                "add_time" => {
+                    let input = parse::<crate::time_pay::TimeInput>(value)?;
+                    Ok(payroll
+                        .add_time_in(tx, scope, &input)
+                        .await
+                        .map_err(refusal)?
+                        .into())
+                }
                 "settings" => {
                     let input = parse::<SettingsInput>(value)?;
                     payroll
@@ -1054,6 +1076,7 @@ inventory::submit! {
             payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
             payroll_op!("people.payroll.run.approve", "Approve a payroll run", "approve", APPROVE, decide_schema, &[crate::STEP_UP_APPROVE]),
             payroll_op!("people.payroll.run.reject", "Reject a payroll run", "reject", APPROVE, decide_schema, &[]),
+            payroll_op!("people.payroll.run.add_time", "Pay hours or days from attendance or published shifts", "add_time", MANAGE, time_schema, &[], say: ["time", "hours", "attendance", "roster"]),
             payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema, &[]),
             payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema, &[]),
             payroll_op!("people.payroll.run.intake_attendance", "Record an attendance allowance contribution", "intake_attendance", MANAGE, allowance_intake_schema, &[]),

@@ -493,11 +493,21 @@ async fn shift_day(
         .map_err(|_| AttendanceError::InvalidEvent)?;
     let previous = locked_day(client, tenant, company_id, employee_id, yesterday).await?;
     if let Some(previous) = previous {
-        if let Some(first_in) = previous.first_in_at {
-            if previous.open_shift()
-                && event.occurred_at >= first_in
-                && seconds_between(first_in, event.occurred_at) <= max_shift_hours * 3600
-            {
+        // A second shift may start after an earlier out on the same day.
+        // Route overnight punches by the last unmatched in, not the first.
+        let row = client
+            .query_opt(
+                "SELECT event_type, extract(epoch FROM occurred_at)::bigint
+             FROM people_attendance_clock_facts
+             WHERE tenant_id=$1 AND company_id=$2 AND day_id=$3 AND event_type IN ('in','out')
+             ORDER BY occurred_at DESC, id DESC LIMIT 1",
+                &[&tenant, &company_id, &previous.id],
+            )
+            .await
+            .map_err(Error::from)?;
+        if let Some(row) = row {
+            let elapsed = event.occurred_at.as_second() - row.get::<_, i64>(1);
+            if row.get::<_, &str>(0) == "in" && (0..=max_shift_hours * 3600).contains(&elapsed) {
                 return Ok(Target::Existing(previous));
             }
         }
@@ -518,14 +528,23 @@ fn project(
         .iter()
         .rev()
         .find(|event| event.event_type == EventType::Out);
-    let complete = match (first_in, last_out) {
-        (Some(first_in), Some(last_out)) => {
-            last_out.occurred_at > first_in.occurred_at
-                && seconds_between(first_in.occurred_at, last_out.occurred_at)
-                    <= max_shift_hours * 3600
+    // Record eligibility when the facts arrive. Split shifts each have
+    // their own limit, while the day still reports its raw elapsed span.
+    let mut open = None;
+    let mut valid = true;
+    for event in events {
+        match event.event_type {
+            EventType::In => valid &= open.replace(event.occurred_at).is_none(),
+            EventType::Out => {
+                valid &= open.take().is_some_and(|start| {
+                    (1..=max_shift_hours * 3600)
+                        .contains(&seconds_between(start, event.occurred_at))
+                })
+            }
+            _ => (),
         }
-        _ => false,
-    };
+    }
+    let complete = valid && first_in.is_some() && open.is_none();
     let minutes = match (complete, first_in, last_out) {
         (true, Some(first_in), Some(last_out)) => {
             i32::try_from(seconds_between(first_in.occurred_at, last_out.occurred_at) / 60)
@@ -535,7 +554,7 @@ fn project(
     };
     let status = if complete {
         DayStatus::ReadyForReview
-    } else if first_in.is_some() && last_out.is_none() {
+    } else if valid && open.is_some() {
         DayStatus::InProgress
     } else {
         DayStatus::ExceptionPending

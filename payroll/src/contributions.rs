@@ -27,7 +27,13 @@ const PAYROLL_ROLE: RoleDefinition = RoleDefinition {
     name: "Payroll",
     description: "Prepares and approves payroll, and sees everyone's pay.",
     grant_all: false,
-    capabilities: &CAPABILITIES,
+    capabilities: &[
+        VIEW,
+        MANAGE,
+        APPROVE,
+        ATTENDANCE_MAPPINGS_MANAGE,
+        bilibi_people_attendance::TIME_VIEW,
+    ],
 };
 pub const COUNTRY_KEY: &str = "people.payroll.country";
 pub const CURRENCIES_KEY: &str = "people.payroll.currencies";
@@ -43,7 +49,7 @@ macro_rules! provenance {
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &["base/agent_api", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/locale", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
-    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql"))],
+    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql")), ("people-payroll-006-hourly-minutes", include_str!("../migrations/006-hourly-minutes.sql")), ("people-payroll-007-payable-shift-minutes", include_str!("../migrations/007-payable-shift-minutes.sql")), ("people-payroll-008-paid-time-spans", include_str!("../migrations/008-paid-time-spans.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
             mutations: s.get::<MutationBoundary>("base/database.mutations")?,
@@ -188,6 +194,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("confirm_action", "people.payroll.run.approve"),
         ("confirm_action", "people.payroll.run.reject"),
         ("intake", "people.payroll.run.intake"),
+        ("confirm_action", "people.payroll.run.add_time"),
         ("intake_mapped", "people.payroll.run.intake_mapped"),
         ("intake_attendance", "people.payroll.run.intake_attendance"),
         ("generate_report", "people.payroll.report.generate"),

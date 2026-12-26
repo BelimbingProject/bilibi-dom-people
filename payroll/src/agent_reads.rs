@@ -356,6 +356,13 @@ async fn next(
     let run = &output.run;
     let mut next = vec![];
     if payroll.allowed(db, scope, company, MANAGE).await {
+        if output.calculation.is_none()
+            && payroll
+                .allowed(db, scope, company, bilibi_people_attendance::TIME_VIEW)
+                .await
+        {
+            next.push("people.payroll.run.add_time");
+        }
         if run.locked_at.is_none() {
             next.extend([
                 "people.payroll.run.intake",

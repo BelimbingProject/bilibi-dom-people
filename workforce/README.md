@@ -64,6 +64,8 @@ Use `company(client, scope, company)` and `working_employee_ids_on(client, scope
 
 `employee_id_by_number_on(client, scope, company, number, on)` answers a device that knows only an employee number. It returns the holder who is working now, or who is `inactive` or `terminated` with an end date on or after `on` and no start date after it; without an end date it finds no departed employee. Time clocks use it for punches delivered after a person left.
 
+`working_dates` returns the inclusive intersection of each selected employee's employment dates and the requested period. It includes the company's working statuses and also inactive or terminated employments with a recorded end date. Attendance and Payroll use those ranges for earned-date eligibility, including final pay. `working_labels` uses the same date filter for the payroll picker and run labels. It returns the name and employee number, or just the employee number if the name is unavailable.
+
 ### Names and contacts through Core
 
 Names, contacts and titles stay in Core Person and Affiliation and are not

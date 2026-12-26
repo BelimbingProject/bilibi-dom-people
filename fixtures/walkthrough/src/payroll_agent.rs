@@ -394,6 +394,72 @@ async fn run(url: &str) -> Result<()> {
         .lock_run(&mut db, &manager, crate::COMPANY, run_id)
         .await
         .map_err(fail)?;
+    // The clock supplies the quantity, and a later punch invalidates a
+    // reviewed amount before it can become an immutable contribution.
+    use bilibi_people_attendance::{Attendance, ClockInput, EventType};
+    let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
+    let mut time = [op(
+        "people.payroll.run.add_time",
+        json!({"company_id":crate::COMPANY,"run_id":run_id,
+        "employee_ids":[employee.id],"item_id":item.id,"basis":"clock_days"}),
+    )];
+    for day in [10, 11] {
+        for (hour, event) in [(9, EventType::In), (17, EventType::Out)] {
+            let at = format!("2026-01-{day}T{hour:02}:00:00Z");
+            attendance
+                .record_clock(
+                    &mut db,
+                    &manager,
+                    crate::COMPANY,
+                    employee.id,
+                    &ClockInput::new(&at, event, "proof", at.parse().map_err(fail)?),
+                )
+                .await
+                .map_err(fail)?;
+        }
+        if day == 10 {
+            let plan = plans
+                .preview(&mut db, &authority, &time)
+                .await
+                .map_err(fail)?;
+            let pay = &plan["results"][0]["preview"]["result"];
+            check(
+                pay["amount"] == "50.00",
+                format!("expected one day at the employee rate, got {plan}"),
+            )?;
+            time[0].input["expected"] = pay["expected"].clone();
+        }
+    }
+    check(
+        plans
+            .commit(&mut db, &manager, &authority, &time)
+            .await
+            .is_err(),
+        "a stale amount must not be accepted",
+    )?;
+    time[0]
+        .input
+        .as_object_mut()
+        .ok_or(Error::Invalid)?
+        .remove("expected");
+    check(
+        plans
+            .commit(&mut db, &manager, &authority, &time)
+            .await
+            .is_err(),
+        "committing without a reviewed revision must be refused",
+    )?;
+    let current = plans
+        .preview(&mut db, &authority, &time)
+        .await
+        .map_err(fail)?;
+    let pay = &current["results"][0]["preview"]["result"];
+    check(pay["amount"] == "100.00", "two days at the employee rate")?;
+    time[0].input["expected"] = pay["expected"].clone();
+    plans
+        .commit(&mut db, &manager, &authority, &time)
+        .await
+        .map_err(fail)?;
     payroll
         .calculate(&mut db, &manager, crate::COMPANY, run_id)
         .await
@@ -410,6 +476,50 @@ async fn run(url: &str) -> Result<()> {
         line["rate"] == "50.000000" && line["amount"] == "75.00",
         format!("expected the employee rate to price the line, got {line}"),
     )?;
+    check(
+        calculation.snapshot["result"]["totals"][0]["net"] == "175.00",
+        "two clocked days plus the direct earning",
+    )?;
+    let capability = bilibi_people_attendance::TIME_VIEW;
+    use bilibi_authz::grants::Direct;
+    grants
+        .set_direct(
+            &mut db,
+            &admin,
+            crate::MANAGER,
+            capability,
+            Some(Direct::Deny),
+        )
+        .await?;
+    let view = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.run.get",
+            &json!({"company_id":crate::COMPANY,"run_id":run_id}),
+        )
+        .await
+        .map_err(fail)?;
+    let daily: Vec<_> = view["result"]["contributions"]
+        .as_array()
+        .ok_or(Error::Invalid)?
+        .iter()
+        .filter(|row| {
+            row["source_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("time:"))
+        })
+        .collect();
+    check(
+        daily.len() == 2
+            && daily.iter().all(|row| {
+                row["evidence"] == "Attendance · daily" && row["hourly_minutes"].is_null()
+            }),
+        format!("daily payroll evidence contains only the source, got {daily:?}"),
+    )?;
+    grants
+        .set_direct(&mut db, &admin, crate::MANAGER, capability, None)
+        .await?;
     let digest = calculation.digest;
     // The closing update stores a real instant whatever the session zone.
     db.get()

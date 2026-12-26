@@ -147,7 +147,16 @@ impl Table {
                 id,
                 labels
                     .iter()
-                    .map(|(key, label)| BuiltinColumn::new(key, label))
+                    .map(|(key, label)| {
+                        let column = BuiltinColumn::new(key, label);
+                        if matches!(id, "payroll-run-contributions" | "payroll-run-results")
+                            && matches!(*key, "units" | "rate" | "amount")
+                        {
+                            column.right()
+                        } else {
+                            column
+                        }
+                    })
                     .collect(),
             )
             .map_err(|_| Error::Internal)?,
@@ -174,6 +183,15 @@ impl Table {
         let none = rows.is_empty();
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        table = match self.columns.id.as_str() {
+            "payroll-run-contributions" => table
+                .phone_table()
+                .phone_columns(&["employee", "date", "item", "units"]),
+            "payroll-run-results" => table
+                .phone_table()
+                .phone_columns(&["employee", "item", "units", "amount"]),
+            _ => table,
+        };
         table.event = &self.event;
         table.caption = caption;
         table.zoom = self.columns.zoom;

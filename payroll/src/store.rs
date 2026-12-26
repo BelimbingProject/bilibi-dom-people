@@ -72,6 +72,8 @@ impl Kind {
                 "evidence",
                 "on_date",
                 "units",
+                "hourly_minutes",
+                "paid_time_spans",
                 "direction",
             ],
             Self::Calculation => &["run_id", "snapshot", "digest"],
@@ -96,7 +98,9 @@ impl Kind {
     fn projection(self) -> String {
         let base = "to_jsonb(t) - 'tenant_id' - 'company_id'";
         match self {
-            Self::Contribution => format!("{base} || jsonb_build_object('on_date',to_char(t.on_date,'YYYY-MM-DD'),'units',t.units::text)"),
+            Self::Contribution => format!(
+                "{base} - 'paid_time_spans' || jsonb_build_object('on_date',to_char(t.on_date,'YYYY-MM-DD'),'units',t.units::text)"
+            ),
             Self::Entry => format!("{base} || jsonb_build_object('amount',t.amount::text)"),
             Self::Calculation | Self::Decision | Self::Document => base.to_owned(),
             Self::Period => format!("{base} || jsonb_build_object('starts_on',to_char(t.starts_on,'YYYY-MM-DD'),'ends_on',to_char(t.ends_on,'YYYY-MM-DD'),'pay_on',to_char(t.pay_on,'YYYY-MM-DD'))"),
@@ -166,10 +170,11 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                 | "contribution_id" => "::bigint",
                 "amount" | "units" | "rate" => "::numeric",
                 "artifact_id" => "::uuid",
+                "hourly_minutes" => "::integer",
                 _ => "",
             };
-            if *field == "snapshot" {
-                "($4::jsonb->'snapshot')".to_owned()
+            if matches!(*field, "snapshot" | "paid_time_spans") {
+                format!("($4::jsonb->'{field}')")
             } else {
                 format!("($4::jsonb->>'{field}'){cast}")
             }
@@ -298,4 +303,37 @@ pub(crate) async fn run_for_update(
 ) -> Result<crate::Run> {
     let row=client.query_opt(&format!("SELECT {} FROM people_payroll_setup_snapshots t WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",Kind::Run.projection()), &[&scope.tenant(),&company,&run]).await?.ok_or(PayrollError::NotFound)?;
     decode(row.get(0))
+}
+
+pub(crate) struct TimeContribution {
+    pub record: crate::Contribution,
+    pub spans: Option<Vec<(i64, i64)>>,
+}
+
+pub(crate) async fn time_contributions(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    keys: &[String],
+    employees: &[i64],
+) -> Result<Vec<TimeContribution>> {
+    client
+        .query(
+            &format!(
+                "SELECT {}, paid_time_spans FROM people_payroll_contributions t
+        WHERE tenant_id=$1 AND company_id=$2
+          AND (source_key=ANY($3) OR (employee_id=ANY($4) AND paid_time_spans IS NOT NULL))",
+                Kind::Contribution.projection()
+            ),
+            &[&scope.tenant(), &company, &keys, &employees],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(TimeContribution {
+                record: decode(row.get(0))?,
+                spans: row.get::<_, Option<Value>>(1).map(decode).transpose()?,
+            })
+        })
+        .collect()
 }

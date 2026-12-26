@@ -3,7 +3,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
-use bilibi_people_attendance::{Attendance, NewAllowanceRule};
+use bilibi_people_attendance::{Attendance, NewAllowanceRule, RuleChanges};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
 use bilibi_people_leave::{Leave, NewLeaveType};
 use bilibi_people_payroll::{
@@ -11,7 +11,7 @@ use bilibi_people_payroll::{
     APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, VIEW,
 };
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
-use bilibi_people_workforce::{NewEmployment, Workforce};
+use bilibi_people_workforce::{EmploymentChange, NewEmployment, Workforce};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -199,6 +199,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_leave::POLICIES_MANAGE,
         bilibi_people_claims::MANAGE,
         bilibi_people_attendance::ALLOWANCES_MANAGE,
+        bilibi_people_attendance::TIME_VIEW,
+        bilibi_people_attendance::ROSTER_MANAGE,
+        bilibi_people_attendance::RULES_MANAGE,
     ] {
         grants
             .set_direct(
@@ -397,8 +400,11 @@ pub(super) async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
+    let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
+    crate::payroll_time::prepare(db, &manager, &attendance, &payroll, employee, item.id).await?;
     let mut run_ids = vec![];
-    for month in 1..=3 {
+    for month in 1..=8 {
+        let last = date(2040, month, if matches!(month, 5 | 7) { 31 } else { 28 });
         let period = must(
             payroll
                 .create_period(
@@ -408,8 +414,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     &NewPeriod {
                         code: format!("py5_period_{month}"),
                         starts_on: date(2040, month, 1),
-                        ends_on: date(2040, month, 28),
-                        pay_on: date(2040, month, 28),
+                        ends_on: last,
+                        pay_on: last,
                     },
                 )
                 .await,
@@ -694,6 +700,281 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
+    for (id, date, daily_total) in [
+        (run_ids[4], "2040-05-31", "24.70"),
+        (run_ids[5], "2040-06-01", "37.05"),
+    ] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        let mut add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string()});
+        let blank = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "pay basis requires an explicit choice",
+            blank.contains("Choose clocked time or published shifts.")
+                && !blank.contains("payroll-time-confirm"),
+        )?;
+        add["time[basis]"] = json!("roster_hours");
+        let refused = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "overlapping published shifts prevent hourly pay across either period boundary",
+            refused.contains(&format!("Check the overlapping published shift on {date}"))
+                && !refused.contains("payroll-time-confirm"),
+        )?;
+        add["time[basis]"] = json!("roster_days");
+        let daily = send(db, &mut *time, &manager, add).await?;
+        prove(
+            "published dates still count for daily pay",
+            daily.contains("payroll-time-confirm") && daily.contains(daily_total),
+        )?;
+    }
+    attendance
+        .publish_roster(db, &manager, 1, date(2040, 5, 31), date(2040, 6, 1))
+        .await
+        .map_err(|_| Error::Internal)?;
+    attendance
+        .put_rules(
+            db,
+            &manager,
+            1,
+            &RuleChanges {
+                timezone: Some("America/Chicago".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let july = run_ids[6];
+    let august = run_ids[7];
+    let mut july_page = mount(db, &pages, &manager, july).await?;
+    let mut august_page = mount(db, &pages, &manager, august).await?;
+    let mut add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":"clock_hours"});
+    let clock_review = send(db, &mut *august_page, &manager, add.clone()).await?;
+    prove(
+        "August clock time is reviewable before July is paid",
+        clock_review.contains("payroll-time-confirm"),
+    )?;
+    add["time[basis]"] = json!("roster_hours");
+    send(db, &mut *july_page, &manager, add.clone()).await?;
+    let july_paid = send(
+        db,
+        &mut *july_page,
+        &manager,
+        json!({"type":"confirm_action"}),
+    )
+    .await?;
+    prove(
+        "July overnight shift was added",
+        july_paid.contains("Time added to payroll."),
+    )?;
+    attendance
+        .publish_roster(db, &manager, 1, date(2040, 7, 31), date(2040, 8, 1))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let refused = "Time for 2040-08-01 overlaps time already added to payroll.";
+    let clock_commit = send(
+        db,
+        &mut *august_page,
+        &manager,
+        json!({"type":"confirm_action"}),
+    )
+    .await?;
+    prove(
+        "a pending clock review cannot pay time added from the July roster",
+        clock_commit.contains(refused),
+    )?;
+    let roster_review = send(db, &mut *august_page, &manager, add).await?;
+    prove(
+        "republishing the roster cannot release hours already added to payroll",
+        roster_review.contains(refused)
+            && !roster_review.contains("payroll-time-confirm")
+            && must(payroll.run_output(db, &manager, 1, august).await)?
+                .contributions
+                .is_empty(),
+    )?;
+    attendance
+        .put_rules(
+            db,
+            &manager,
+            1,
+            &RuleChanges {
+                timezone: Some("UTC".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let mut final_earning = bilibi_people_payroll::NewContribution {
+        employee_id: employee,
+        item_id: item.id,
+        source_key: "final-earning".into(),
+        evidence: "prior earning".into(),
+        on_date: date(2040, 6, 11),
+        units: 1.into(),
+        direction: "earning".into(),
+    };
+    must(
+        payroll
+            .intake(db, &manager, 1, run_ids[5], &final_earning)
+            .await,
+    )?;
+    let employment = workforce
+        .employment(&**db.get().await?, &admin, 1, employee)
+        .await
+        .map_err(|_| Error::Internal)?
+        .require_current()
+        .map_err(|_| Error::Internal)?;
+    workforce
+        .update_employment(
+            db,
+            &admin,
+            1,
+            employee,
+            &EmploymentChange {
+                status: Some("terminated".into()),
+                employment_end: Some(Some(date(2040, 6, 10))),
+                ..EmploymentChange::at(employment.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    must(
+        payroll
+            .intake(db, &manager, 1, run_ids[5], &final_earning)
+            .await,
+    )?;
+    final_earning.source_key = "late-earning".into();
+    prove(
+        "new contributions after the employee's last day are refused",
+        matches!(
+            payroll
+                .intake(db, &manager, 1, run_ids[5], &final_earning)
+                .await,
+            Err(bilibi_people_payroll::PayrollError::IntakeUnavailable)
+        ),
+    )?;
+    for (id, date) in [(run_ids[4], "2040-05-31"), (run_ids[5], "2040-06-01")] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        for basis in ["clock_hours", "clock_days"] {
+            let refused = send(db, &mut *time, &manager, json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis})).await?;
+            prove(
+                "overlaps across either period boundary prevent clock pay",
+                refused.contains(&format!("Check the punches on {date}"))
+                    && !refused.contains("payroll-time-confirm"),
+            )?;
+        }
+    }
+    for (id, basis, prior, days, amount, net) in [
+        (run_ids[3], "clock_hours", 0, 2, "92.60", "92.60"),
+        (run_ids[4], "roster_days", 0, 1, "12.35", "12.35"),
+        (run_ids[5], "roster_hours", 1, 2, "92.59", "104.94"),
+    ] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        let add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis});
+        let preview = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "review shows exact pay before writing",
+            preview.contains("payroll-time-confirm")
+                && preview.contains(amount)
+                && (basis != "clock_hours"
+                    || (preview.contains("7 h 32 min")
+                        && preview.contains(&employment.employee_number)))
+                && must(payroll.run_output(db, &manager, 1, id).await)?
+                    .contributions
+                    .len()
+                    == prior,
+        )?;
+        send(db, &mut *time, &manager, json!({"type":"cancel_action"})).await?;
+        send(db, &mut *time, &manager, add.clone()).await?;
+        if basis == "clock_hours" {
+            let mut pending = mount(db, &pages, &manager, id).await?;
+            send(db, &mut *pending, &manager, add.clone()).await?;
+            let key = bilibi_people_attendance::TIME_VIEW;
+            use bilibi_authz::grants::Direct;
+            grants
+                .set_direct(db, &admin, 1, key, Some(Direct::Deny))
+                .await?;
+            let refreshed = time
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &manager.token,
+                    input: LiveInput::Refresh,
+                })
+                .await?
+                .html;
+            prove(
+                "refresh clears revoked time review",
+                !refreshed.contains("payroll-time-confirm") && !refreshed.contains("92.60"),
+            )?;
+            let denied = send(
+                db,
+                &mut *pending,
+                &manager,
+                json!({"type":"confirm_action"}),
+            )
+            .await?;
+            prove(
+                "revoking time access also cancels reviewed earnings",
+                !denied.contains("id=\"time-pay\"")
+                    && must(payroll.run_output(db, &manager, 1, id).await)?
+                        .contributions
+                        .is_empty(),
+            )?;
+            grants
+                .set_direct(
+                    db,
+                    &admin,
+                    1,
+                    key,
+                    Some(Direct::Allow(bilibi_authz::Reach::All)),
+                )
+                .await?;
+            time = mount(db, &pages, &manager, id).await?;
+            send(db, &mut *time, &manager, add.clone()).await?;
+        }
+        let receipt = send(
+            db,
+            &mut *time,
+            &manager,
+            json!({"type":"confirm_action","run_id":"1","time[basis]":"clock_days"}),
+        )
+        .await?;
+        prove(
+            "time written through the operation",
+            receipt.contains("Time added to payroll."),
+        )?;
+        let saved = must(payroll.run_output(db, &manager, 1, id).await)?;
+        prove(
+            "saved pay has no clock or shift record IDs",
+            saved
+                .contributions
+                .iter()
+                .filter(|c| c.source_key.starts_with("time:"))
+                .all(|c| !c.evidence.contains('#')),
+        )?;
+        let replay = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "same time cannot be added twice",
+            replay.contains("already in the run"),
+        )?;
+        if basis == "clock_hours" {
+            let mut changed = add;
+            changed["time[basis]"] = json!("clock_days");
+            let conflict = send(db, &mut *time, &manager, changed).await?;
+            prove(
+                "a day cannot be paid by both hour and day",
+                conflict.contains("different details"),
+            )?;
+        }
+        must(payroll.lock_run(db, &manager, 1, id).await)?;
+        let calculation = must(payroll.calculate(db, &manager, 1, id).await)?;
+        prove(
+            basis,
+            calculation.snapshot["result"]["totals"][0]["net"] == net
+                && calculation.snapshot["result"]["lines"]
+                    .as_array()
+                    .is_some_and(|lines| lines.len() == days),
+        )?;
+    }
     println!("Browser run: /people/payroll/runs?company_id=1&run_id={} ; employee={employee}; item={}; date=2040-03-10",run_ids[2],item.id);
     Ok(())
 }

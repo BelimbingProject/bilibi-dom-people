@@ -179,15 +179,6 @@ impl Payroll {
         if input.employee_id <= 0 {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let ids = self
-            .workforce
-            .working_employee_ids_on(tx.sql(), scope, company, &[input.employee_id])
-            .await?
-            .require_current()
-            .map_err(|f| PayrollError::NotCurrent(f.0))?;
-        if !ids.contains(&input.employee_id) {
-            return Err(PayrollError::IntakeUnavailable);
-        }
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
         let period: Period = store::decode(run.snapshot["period"].clone())?;
         let item = items
@@ -205,14 +196,17 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let rate = replay::frozen_rate(
-            &run.snapshot,
+        if crate::time_pay::daily_time_evidence(
+            &input.source_key,
+            &input.evidence,
             input.employee_id,
-            input.item_id,
-            &date.to_string(),
-        )?
-        .unwrap_or_else(|| item.amount.clone());
-        replay::multiply(replay::decimal(&rate)?, input.units)?;
+            &date,
+        ) {
+            return Err(PayrollError::IntakeUnavailable);
+        }
+        let rates = replay::frozen_rates(&run.snapshot)?;
+        let rate = replay::frozen_rate(&rates, item, input.employee_id, &date);
+        replay::multiply(replay::decimal(rate)?, input.units)?;
         // Keys are unique across every run of the company, not only this run.
         let previous:Option<i64>=tx.sql().query_opt("SELECT id FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND source_key=$3",&[&scope.tenant(),&company,&input.source_key]).await?.map(|r|r.get(0));
         if let Some(id) = previous {
@@ -232,6 +226,20 @@ impl Payroll {
                 return Ok(Applied::Unchanged(previous)); // Read-only replay: the caller rolls back.
             }
             return Err(PayrollError::ReplayConflict);
+        }
+        if !self
+            .workforce
+            .working_dates(
+                tx.sql(),
+                scope,
+                company,
+                &[input.employee_id],
+                (input.on_date, input.on_date),
+            )
+            .await?
+            .contains_key(&input.employee_id)
+        {
+            return Err(PayrollError::IntakeUnavailable);
         }
         let contribution=store::insert(tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
         Ok(Applied::Wrote(contribution))

@@ -7,7 +7,7 @@ use crate::{
 use bilibi_database::{Db, MutationTransaction};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 impl Payroll {
     /// Calculate once; a retry returns the stored calculation without audit writes.
     pub async fn calculate(
@@ -54,23 +54,6 @@ impl Payroll {
             store::for_run(tx.sql(), scope, company, Kind::Contribution, run_id).await?;
         if inputs.is_empty() {
             return Err(PayrollError::NoContributions);
-        }
-        let ids: Vec<_> = inputs
-            .iter()
-            .map(|i| i.employee_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for page in ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
-            let current = self
-                .workforce
-                .working_employee_ids_on(tx.sql(), scope, company, page)
-                .await?
-                .require_current()
-                .map_err(|f| PayrollError::NotCurrent(f.0))?;
-            if current.len() != page.len() {
-                return Err(PayrollError::EmployeeNotFound);
-            }
         }
         let places = self.places(tx.sql(), scope, &run.currency).await?;
         let result = replay::calculate(&run, &inputs, places)?;

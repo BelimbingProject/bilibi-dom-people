@@ -15,6 +15,7 @@ mod replay;
 mod setup;
 mod snapshot;
 mod store;
+mod time_pay;
 mod web;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
 use bilibi_party_ids::OrganisationId;

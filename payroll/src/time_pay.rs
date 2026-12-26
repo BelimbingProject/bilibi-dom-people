@@ -1,0 +1,257 @@
+//! One earning per employee and local day, regardless of which source was chosen.
+use crate::{
+    input, replay,
+    store::{self, Kind},
+    *,
+};
+use bilibi_people_attendance::TimeSource;
+use jiff::civil::Date;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimeInput {
+    pub company_id: i64,
+    pub run_id: i64,
+    pub item_id: i64,
+    pub employee_ids: Vec<i64>,
+    pub basis: String,
+    pub expected: Option<String>,
+}
+
+pub(crate) struct TimePlan {
+    pub preview: Value,
+    additions: Vec<Value>,
+}
+
+fn problem(message: &str) -> PayrollError {
+    PayrollError::Time(message.to_owned())
+}
+
+pub(crate) fn run_dates(run: &Run) -> Result<(Date, Date)> {
+    let period: Period = store::decode(run.snapshot["period"].clone())?;
+    Ok((
+        period.starts_on.parse().map_err(|_| Error::Internal)?,
+        period.ends_on.parse().map_err(|_| Error::Internal)?,
+    ))
+}
+
+pub(crate) fn daily_time_evidence(key: &str, evidence: &str, employee: i64, date: &str) -> bool {
+    matches!(evidence, "Attendance · daily" | "Published shift · daily")
+        && key == format!("time:{employee}:{date}")
+}
+
+impl Payroll {
+    pub(crate) async fn time_plan(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        input: &TimeInput,
+    ) -> Result<TimePlan> {
+        let company = input.company_id;
+        self.authorize(client, scope, company, MANAGE).await?;
+        self.authorize(client, scope, company, VIEW).await?;
+        let run = self.run_on(client, scope, company, input.run_id).await?;
+        if store::one_for_run::<Calculation>(client, scope, company, Kind::Calculation, run.id)
+            .await?
+            .is_some()
+        {
+            return Err(problem("Choose a run that has not been calculated."));
+        }
+        let ids = &input.employee_ids;
+        let mut missing = ids.iter().copied().collect::<BTreeSet<_>>();
+        if !(1..=100).contains(&ids.len())
+            || missing.len() != ids.len()
+            || ids.iter().any(|id| *id <= 0)
+        {
+            return Err(problem("Choose 1 to 100 employees."));
+        }
+        let (source, hourly) = match input.basis.as_str() {
+            "clock_hours" => (TimeSource::Clock, true),
+            "clock_days" => (TimeSource::Clock, false),
+            "roster_hours" => (TimeSource::Roster { hourly: true }, true),
+            "roster_days" => (TimeSource::Roster { hourly: false }, false),
+            _ => return Err(problem("Choose clocked time or published shifts.")),
+        };
+        let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
+        let item = items
+            .iter()
+            .find(|i| i.id == input.item_id)
+            .ok_or_else(|| problem("Choose a pay item from this run."))?;
+        let dates = run_dates(&run)?;
+        let days = self
+            .attendance
+            .pay_days_on(client, scope, company, ids, dates, source)
+            .await
+            .map_err(|e| match e {
+                bilibi_people_attendance::AttendanceError::NotFound => {
+                    problem("Choose employees who work in this company.")
+                }
+                other => other.into(),
+            })?;
+        let rates = replay::frozen_rates(&run.snapshot)?;
+        let places = self.places(client, scope, &run.currency).await?;
+        let keys: Vec<_> = days
+            .iter()
+            .map(|d| format!("time:{}:{}", d.employee_id, d.on_date))
+            .collect();
+        let prior = store::time_contributions(client, scope, company, &keys, ids).await?;
+        let by_key: BTreeMap<_, _> = prior
+            .iter()
+            .map(|entry| (entry.record.source_key.as_str(), entry))
+            .collect();
+        let mut paid_spans = BTreeMap::<i64, Vec<(i64, i64)>>::new();
+        for entry in &prior {
+            if let Some(spans) = &entry.spans {
+                paid_spans
+                    .entry(entry.record.employee_id)
+                    .or_default()
+                    .extend_from_slice(spans);
+            }
+        }
+        let mut additions = vec![];
+        let mut lines = vec![];
+        let mut amount = Decimal::ZERO;
+        for (day, key) in days.into_iter().zip(keys) {
+            missing.remove(&day.employee_id);
+            let date = &day.on_date;
+            let minutes = day.minutes.ok_or_else(|| {
+                problem(&match source {
+                    TimeSource::Clock => format!("Check the punches on {date} before adding time."),
+                    TimeSource::Roster { .. } => {
+                        format!(
+                            "Check the overlapping published shift on {date} before adding time."
+                        )
+                    }
+                })
+            })?;
+            if !input::covers(
+                &item.effective_from,
+                item.effective_to.as_deref(),
+                date,
+                Some(date),
+            ) {
+                return Err(problem(&format!("Choose a pay item that covers {date}.")));
+            }
+            let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
+            let units = if hourly {
+                if minutes == 0 {
+                    return Err(problem(&format!(
+                        "Check the time on {date} before adding hourly pay."
+                    )));
+                }
+                // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
+                bilibi_currency::Places::new(6)
+                    .line(Decimal::from(minutes) / Decimal::from(60), Decimal::ONE)
+                    .ok_or(PayrollError::DecimalRange)?
+            } else {
+                Decimal::ONE
+            };
+            let hourly_minutes = hourly.then_some(minutes);
+            let paid = replay::line_amount(places, replay::decimal(rate)?, units, hourly_minutes)?;
+            let origin = match source {
+                TimeSource::Clock => "Attendance",
+                TimeSource::Roster { .. } => "Published shift",
+            };
+            let detail = format!("{origin} #{} · {minutes} min", day.source_id);
+            let evidence = if hourly {
+                format!("{origin} · hourly")
+            } else {
+                format!("{origin} · daily")
+            };
+            if let Some(entry) = by_key.get(key.as_str()) {
+                let old = &entry.record;
+                if old.run_id != run.id
+                    || old.item_id != item.id
+                    || old.evidence != evidence
+                    || old.employee_id != day.employee_id
+                    || old.on_date != *date
+                    || old.direction != "earning"
+                    || old.hourly_minutes != hourly_minutes
+                    || replay::decimal(&old.units)? != units
+                    || entry
+                        .spans
+                        .as_ref()
+                        .is_some_and(|spans| *spans != day.spans)
+                {
+                    return Err(problem(&format!(
+                        "Time for {date} is already in run #{} with different details.",
+                        old.run_id
+                    )));
+                }
+                continue;
+            }
+            if paid_spans.get(&day.employee_id).is_some_and(|prior| {
+                day.spans.iter().any(|&(start, end)| {
+                    prior
+                        .iter()
+                        .any(|&(paid_start, paid_end)| start < paid_end && paid_start < end)
+                })
+            }) {
+                return Err(problem(&format!(
+                    "Time for {date} overlaps time already added to payroll."
+                )));
+            }
+            amount = replay::add(amount, paid)?;
+            lines.push(json!({"employee_id":day.employee_id,"date":date,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
+            additions.push(
+                json!({"run_id":run.id,"employee_id":day.employee_id,"item_id":item.id,
+                "source_key":key,"evidence":evidence,"on_date":date,"units":units.to_string(),
+                "hourly_minutes":hourly_minutes,"paid_time_spans":day.spans,"direction":"earning"}),
+            );
+        }
+        if !missing.is_empty() {
+            return Err(problem(match source {
+                TimeSource::Clock => {
+                    "Check that each selected employee clocked in during this period."
+                }
+                TimeSource::Roster { .. } => {
+                    "Publish shifts for each selected employee in this period."
+                }
+            }));
+        }
+        let expected = replay::digest(&json!([
+            company,
+            run.id,
+            item.id,
+            input.basis,
+            lines,
+            additions
+        ]));
+        if input.expected.as_ref().is_some_and(|e| *e != expected) {
+            return Err(problem(
+                "Time changed. Check the new amount before adding it.",
+            ));
+        }
+        let amount = places
+            .check(amount)
+            .map_err(|_| PayrollError::DecimalRange)?;
+        Ok(TimePlan {
+            preview: json!({"company_id":company,"run_id":run.id,"item":item.code,
+            "basis":input.basis,"currency":run.currency,"amount":amount.to_string(),
+            "days":lines.len(),"lines":lines,"expected":expected}),
+            additions,
+        })
+    }
+
+    pub(crate) async fn add_time_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        input: &TimeInput,
+    ) -> Result<Value> {
+        self.guard(tx, scope, input.company_id, MANAGE).await?;
+        if input.expected.is_none() {
+            return Err(problem("Review the amount before adding time."));
+        }
+        let plan = self.time_plan(tx.sql(), scope, input).await?;
+        for data in plan.additions {
+            let _: Contribution =
+                store::insert(tx, scope, input.company_id, Kind::Contribution, data).await?;
+        }
+        Ok(plan.preview)
+    }
+}
