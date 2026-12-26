@@ -101,14 +101,35 @@ impl PdfOwner for DocumentOwner {
                 _ => figure.to_owned(),
             };
             for line in frozen.result.lines {
+                if let (Some(code), Some(wages)) = (&line.statutory_code, &line.wages) {
+                    blocks.push(pdf::Block::Text(format!(
+                        "Employee {} / {} / {} on {}: {}",
+                        line.employee_id,
+                        code,
+                        line.direction,
+                        shown(wages),
+                        shown(&line.amount)
+                    )));
+                    continue;
+                }
+                let rate = line
+                    .rate
+                    .as_deref()
+                    .ok_or(artifacts::Error::InvalidDocument)?;
                 let operands = match line.hourly_minutes {
-                    Some(minutes) => format!("({minutes} min / 60) x {}", line.rate),
-                    None => format!("{} x {}", line.units, shown(&line.rate)),
+                    Some(minutes) => format!("({minutes} min / 60) x {rate}"),
+                    None => format!(
+                        "{} x {}",
+                        line.units
+                            .as_deref()
+                            .ok_or(artifacts::Error::InvalidDocument)?,
+                        shown(rate)
+                    ),
                 };
                 blocks.push(pdf::Block::Text(format!(
                     "Employee {} / item {} / {}: {} = {}",
                     line.employee_id,
-                    line.item_id,
+                    line.item_id.ok_or(artifacts::Error::InvalidDocument)?,
                     line.direction,
                     operands,
                     shown(&line.amount)
@@ -153,11 +174,13 @@ fn artifact_error(error: PayrollError) -> artifacts::Error {
 #[derive(Deserialize)]
 struct Line {
     employee_id: i64,
-    item_id: i64,
+    item_id: Option<i64>,
+    statutory_code: Option<String>,
+    wages: Option<String>,
     direction: String,
-    units: String,
+    units: Option<String>,
     hourly_minutes: Option<i32>,
-    rate: String,
+    rate: Option<String>,
     amount: String,
 }
 #[derive(Deserialize)]

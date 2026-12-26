@@ -17,6 +17,22 @@ pub enum PayrollError {
     Locked,
     #[error("Enter a country identifier and uppercase three-letter currency codes.")]
     InvalidSettings,
+    #[error("Choose the schedule’s country and currency in Payroll setup.")]
+    ScheduleCountry,
+    #[error("Choose a contribution group or pay item from Payroll setup.")]
+    ScheduleChoice,
+    #[error("Choose a full calendar month for monthly contributions.")]
+    ScheduleMonth,
+    #[error("Choose a period covered by the published contribution tables.")]
+    ScheduleDate,
+    #[error("Choose a different item because payroll already calculates this contribution.")]
+    ScheduleConflict,
+    #[error(
+        "Use manual contributions because a pay item already uses a generated statutory share code."
+    )]
+    ReservedCode,
+    #[error("Contribution rules changed. Review the run setup again.")]
+    ScheduleChanged,
     #[error("Choose a classification covering the item dates, an allowed currency, and an amount with at most six decimal places.")]
     InvalidItem,
     #[error("Choose an available Leave or Claims source and an item covering the mapping dates.")]
@@ -49,6 +65,10 @@ pub enum PayrollError {
     EmployeeNotFound,
     #[error("Review the pay amounts and approval rule again.")]
     RuleChanged,
+    #[error(
+        "This legacy calculation still requires independent approval. Enable the payroll approval rule to submit it."
+    )]
+    LegacyReviewRequired,
     #[error("Open the latest payroll run to check its status.")]
     NotDecidable,
     #[error("The amount exceeds the exact decimal range. Reduce the units or rate.")]
@@ -57,6 +77,10 @@ pub enum PayrollError {
         "The approved components exceed the event limit of 100 components or 64 KiB. Use fewer pay items or directions in one run."
     )]
     ApprovalTooLarge,
+    #[error(
+        "EPF wages are below the monthly minimum and no applicable basis was recorded before freezing this run."
+    )]
+    EpfMinimumBasis,
     #[error("Payroll action refused: :invalid_document")]
     InvalidDocument,
     #[error("To make documents, set up file storage and how long to keep them.")]

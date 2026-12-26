@@ -42,4 +42,8 @@ For a finished or approved run, `people.payroll.payslip.generate` creates one em
 
 ## Statutory contributions
 
-A company's statutory rates and bases are its own data, not code. Payroll currently records them as ordinary deductions or employer contributions through the intake operations; a configurable country-and-policy-driven rule set is not installed yet.
+As a payroll manager, use `people.payroll.setup.get` to see the company’s `schedule` and `contribution_choices`. For Malaysia and MYR, use `people.payroll.schedule.set` with `company_id` and a profile key as `choice`. Add `employee_id` for an employee exception. For a pay item use `item_id` and a basis key instead. An empty choice removes an exception or returns the company to manual contributions.
+
+For an existing manual contribution item, use `setting: "manual_share"`, its `item_id` and the scheme key as `choice`. The mapping follows that item code across dated versions. Payroll checks the employee’s frozen coverage before accepting a manual share. Use `setting: "participation"` with `employee_id` and the recorded `effective_on` date for LINDUNG 24 Jam. Use the PERKESO-confirmed choice `opt_out`, `other_employer` or `this_employer`. An empty choice removes that dated entry.
+
+Confirm eligibility and check overtime, annual bonuses and exclusions before freezing. Unmarked earnings count as ordinary wages. The published tables cover full MYR calendar months from October 2025 through May 2028. Preview `people.payroll.run.create` or `people.payroll.run.freeze` and include its `expected` value when committing. If the reviewed setup changed, preview again. The calculation preview includes employee and employer shares. Read `statutory` from `people.payroll.run.get` for each employee’s wage bases and amounts.

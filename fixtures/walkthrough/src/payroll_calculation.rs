@@ -11,7 +11,7 @@ use bilibi_people_payroll::{
 use bilibi_people_workforce::{EmploymentChange, Workforce};
 use bilibi_tenancy::Authentication;
 use rust_decimal::Decimal;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 fn check(label: &str, yes: bool) -> Result<()> {
     if yes {
@@ -121,7 +121,6 @@ pub async fn run(url: &str) -> Result<()> {
         payroll.run_output(db, &viewer, COMPANY, 1).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
-    crate::payroll_review::upgrade(db, &admin).await?;
     for actor in [STAFF, VIEWER] {
         for key in [MANAGE, VIEW, APPROVE] {
             grants
@@ -179,6 +178,72 @@ pub async fn run(url: &str) -> Result<()> {
         units: Decimal::from_str_exact("1.234567").map_err(|_| Error::Invalid)?,
         direction: "earning".into(),
     };
+    let legacy =
+        must(crate::payroll::freeze(&payroll, db, &manager, COMPANY, run.period_id, "SGD").await)?;
+    let legacy_item = setup
+        .items
+        .iter()
+        .find(|item| item.code == "py1-other-item")
+        .ok_or(Error::Internal)?;
+    let legacy_input = must(
+        payroll
+            .intake(
+                db,
+                &manager,
+                COMPANY,
+                legacy.id,
+                &NewContribution {
+                    item_id: legacy_item.id,
+                    source_key: "py2-legacy-calculation".into(),
+                    units: Decimal::ONE,
+                    ..input.clone()
+                },
+            )
+            .await,
+    )?;
+    must(payroll.lock_run(db, &manager, COMPANY, legacy.id).await)?;
+    {
+        let client = db.get_mut().await?;
+        let tx = client.transaction().await?;
+        tx.batch_execute(
+            "ALTER TABLE people_payroll_calculations DROP COLUMN legacy_review_required",
+        )
+        .await?;
+        let snapshot = json!({
+            "setup":legacy.snapshot, "contributions":[legacy_input],
+            "result":{"lines":[{"item_code":legacy_item.code,"direction":"earning","amount":"0.00"}],
+                      "totals":[{"employee_id":employee,"earning":"0.00","deduction":"0.00","employer":"0.00","net":"0.00"}]}
+        });
+        tx.execute(
+            "INSERT INTO people_payroll_calculations
+             (tenant_id,company_id,created_by_actor_id,run_id,snapshot,digest)
+             VALUES ($1,$2,$3,$4,$5,repeat('0',64))",
+            &[&TENANT, &COMPANY, &MANAGER, &legacy.id, &snapshot],
+        )
+        .await?;
+        tx.batch_execute(include_str!(
+            "../../../payroll/migrations/012-legacy-review.sql"
+        ))
+        .await?;
+        tx.commit().await?;
+    }
+    let submitted = must(payroll.calculate(db, &manager, COMPANY, legacy.id).await)?;
+    check(
+        "first undecided legacy calculation still requires independent approval",
+        submitted.approval_pending
+            && must(payroll.run_output(db, &manager, COMPANY, legacy.id).await)?
+                .decision
+                .is_none(),
+    )?;
+    vote(
+        db,
+        &services,
+        &admin,
+        legacy.id,
+        false,
+        "Legacy calculation reviewed",
+    )
+    .await?;
     denied(
         "empty locked run",
         payroll.calculate(db, &viewer, COMPANY, run.id).await,
@@ -797,11 +862,7 @@ async fn bounds_and_pages(
             )
             .await,
     )?;
-    let run = must(
-        payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
-            .await,
-    )?;
+    let run = must(crate::payroll::freeze(payroll, db, manager, COMPANY, period.id, "MYR").await)?;
     let input = NewContribution {
         employee_id: initial_employee,
         item_id: high.id,
@@ -978,46 +1039,41 @@ async fn bounds_and_pages(
             )
             .await,
     )?;
-    let run = must(
-        payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
-            .await,
-    )?;
+    let run = must(crate::payroll::freeze(payroll, db, manager, COMPANY, period.id, "MYR").await)?;
     for (i, item) in items.into_iter().enumerate() {
-        must(
-            payroll
-                .intake(
-                    db,
-                    manager,
-                    COMPANY,
-                    run.id,
-                    &NewContribution {
-                        item_id: item.id,
-                        source_key: format!("py2-component-{i:03}"),
-                        on_date: next,
-                        units: Decimal::ONE,
-                        ..input.clone()
-                    },
-                )
-                .await,
-        )?;
+        let result = payroll
+            .intake(
+                db,
+                manager,
+                COMPANY,
+                run.id,
+                &NewContribution {
+                    item_id: item.id,
+                    source_key: format!("py2-component-{i:03}"),
+                    on_date: next,
+                    units: Decimal::ONE,
+                    ..input.clone()
+                },
+            )
+            .await;
+        if i == 100 {
+            denied("oversized settlement refuses intake", result, |e| {
+                matches!(e, Refusal::ApprovalTooLarge)
+            })?;
+        } else {
+            must(result)?;
+        }
     }
+    check(
+        "only the 100 accepted contributions remain",
+        must(payroll.run_output(db, manager, COMPANY, run.id).await)?
+            .contributions
+            .len()
+            == 100,
+    )?;
     must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
     must(payroll.calculate(db, manager, COMPANY, run.id).await)?;
-    check(
-        "oversized approval event refuses before decision",
-        matches!(
-            vote(db, services, admin, run.id, true, "reviewed").await,
-            Err(Error::Conflict)
-        ),
-    )?;
-    check(
-        "refused approval leaves no decision",
-        must(payroll.run_output(db, manager, COMPANY, run.id).await)?
-            .decision
-            .is_none(),
-    )?;
-    vote(db, services, admin, run.id, false, "Too many components").await?;
+    vote(db, services, admin, run.id, true, "Reviewed 100 components").await?;
     Ok(())
 }
 

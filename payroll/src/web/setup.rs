@@ -54,6 +54,11 @@ impl State {
         let (contract, value) = {
             let d = &self.drafts[event];
             match event {
+                "schedule" | "employee_group" | "wage_basis" | "manual_share" | "participation"
+                | "epf_floor" => (
+                    "people.payroll.schedule.set",
+                    statutory::input(company, event, d)?,
+                ),
                 "save_settings" => (
                     "people.payroll.settings.replace",
                     serde_json::json!({
@@ -166,6 +171,7 @@ impl State {
         };
         if let Some(data) = &self.setup {
             view.policy = self.policy(data)?;
+            view.policy.push(&self.statutory(data)?);
             view.classifications = self.classifications(data)?;
             view.items = self.items(data)?;
             view.periods = self.periods(data)?;
@@ -180,7 +186,7 @@ impl State {
             "payroll-policy",
             "Country and currencies",
             if data.country.is_empty() || data.currencies.is_empty() {
-                "Choose a country and allowed currencies before creating runs (no statutory rules activated)."
+                "Choose a country and currencies before creating a run."
             } else {
                 ""
             },
@@ -381,7 +387,7 @@ impl State {
         }
         card("", body)
     }
-    fn employee_label(&self, id: i64) -> String {
+    pub(super) fn employee_label(&self, id: i64) -> String {
         self.employees
             .iter()
             .find(|(value, _)| *value == id.to_string())
@@ -557,7 +563,7 @@ impl State {
         let mut body = heading(
             "payroll-runs",
             "Frozen setup",
-            "Freezes setup for a period and currency permanently before opening Payroll runs.",
+            "You can’t change a run’s pay items or contribution rules after this.",
         )?;
         body.push(&render(&ActionLink {
             href: &format!(
@@ -678,10 +684,17 @@ impl State {
                 confirm_event: "lock_run",
                 cancel_event: "cancel_lock",
             }),
-            Some(Pending::Freeze { code, currency, .. }) => render(&ConfirmDialog {
+            Some(Pending::Freeze {
+                code,
+                currency,
+                schedule_label,
+                ..
+            }) => render(&ConfirmDialog {
                 id: "payroll-freeze-confirm",
                 consequence: &format!("Lock pay setup for {code} · {currency}?"),
-                detail: "This period keeps today's pay setup. You cannot change it later.",
+                detail: &format!(
+                    "{schedule_label}. You can’t change this run’s pay items or contribution rules later."
+                ),
                 confirm: "Lock setup",
                 working: "Locking…",
                 confirm_event: "confirm_freeze",
@@ -760,7 +773,7 @@ impl State {
     ) -> Result<Html> {
         self.form_with_extra(id, event, fields, Html::EMPTY, label)
     }
-    fn form_with_extra(
+    pub(super) fn form_with_extra(
         &self,
         id: &str,
         event: &str,

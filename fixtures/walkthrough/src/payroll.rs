@@ -16,6 +16,20 @@ use jiff::civil::date;
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::sync::Arc;
+pub(super) async fn freeze(
+    payroll: &Payroll,
+    db: &mut bilibi_database::Db,
+    scope: &bilibi_tenancy::Scope,
+    company: i64,
+    period: i64,
+    currency: &str,
+) -> bilibi_people_payroll::Result<bilibi_people_payroll::Run> {
+    let review = payroll
+        .preview_freeze(db, scope, company, period, currency)
+        .await?;
+    payroll.freeze_setup(db, scope, review).await
+}
+
 fn must<T: std::fmt::Debug>(label: &str, result: bilibi_people_payroll::Result<T>) -> Result<T> {
     match result {
         Ok(v) => {
@@ -623,9 +637,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     let run = must(
         "freeze setup",
-        payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, "MYR").await,
     )?;
     let unmapped = run.snapshot["unmapped_sources"]
         .as_array()
@@ -658,16 +670,12 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     denied(
         "duplicate run",
-        payroll
-            .create_run(db, &manager, COMPANY, period.id, "MYR")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, "MYR").await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
     denied(
         "unknown run currency",
-        payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "USD")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, "USD").await,
         |e| matches!(e, Refusal::RunUnavailable),
     )?;
     sql_denied(
@@ -725,9 +733,7 @@ pub async fn run(url: &str) -> Result<()> {
         .map_err(|_| Error::Internal)?;
     let future_run = must(
         "freeze later changed rule",
-        payroll
-            .freeze_setup(db, &manager, COMPANY, next_period.id, "MYR")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, next_period.id, "MYR").await,
     )?;
     check(
         "changed rule currency omitted from mappings",

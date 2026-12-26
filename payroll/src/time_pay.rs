@@ -213,6 +213,8 @@ impl Payroll {
                 }
             }));
         }
+        self.check_intake_settlement(client, scope, company, &run, &additions)
+            .await?;
         let expected = replay::digest(&json!([
             company,
             run.id,

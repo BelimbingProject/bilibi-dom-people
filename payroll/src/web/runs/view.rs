@@ -36,7 +36,7 @@ impl RunState {
         let mut view = View {
             flash: self.flash.map(),
             has_companies: !self.companies.is_empty(),
-            available: self.setup.is_some(),
+            available: self.runs.is_some(),
             selected: self.output.is_some(),
             read_only: !self.can_manage,
             unlocked: false,
@@ -76,7 +76,7 @@ impl RunState {
                 self.company_id.unwrap_or_default()
             ),
         };
-        if let Some(setup) = &self.setup {
+        if let Some(runs) = &self.runs {
             let company = self.company_id.unwrap_or_default();
             let mut select = Field::named("run_id")
                 .id("runs-run-id")
@@ -85,9 +85,7 @@ impl RunState {
                 .wrapper_class("mb-0")
                 .value(self.run_id.map_or_else(String::new, |id| id.to_string()))
                 .options(
-                    setup
-                        .runs
-                        .iter()
+                    runs.iter()
                         .map(|r| {
                             Choice::new(
                                 format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
@@ -107,9 +105,7 @@ impl RunState {
             })?;
             view.runs = self.tables["runs"].render(
                 "Runs",
-                setup
-                    .runs
-                    .iter()
+                runs.iter()
                     .map(|r| {
                         Ok(row("payroll-run", r.id)
                             .slot(
@@ -144,18 +140,22 @@ impl RunState {
                 .decision
                 .as_ref()
                 .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"));
+            let mut facts = vec![
+                fact("Run", format!("#{}", run.id)),
+                fact("Period", text(period, "code")),
+                fact("From", text(period, "starts_on")),
+                fact("To", text(period, "ends_on")),
+                fact("Pay on", text(period, "pay_on")),
+                fact("Country", run.country.clone()),
+                fact("Currency", run.currency.clone()),
+                fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
+            ];
+            if let Some(schedule) = run.snapshot.get("schedule") {
+                facts.push(fact("Monthly contributions", text(schedule, "title")));
+            }
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
-                items: vec![
-                    fact("Run", format!("#{}", run.id)),
-                    fact("Period", text(period, "code")),
-                    fact("From", text(period, "starts_on")),
-                    fact("To", text(period, "ends_on")),
-                    fact("Pay on", text(period, "pay_on")),
-                    fact("Country", run.country.clone()),
-                    fact("Currency", run.currency.clone()),
-                    fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
-                ],
+                items: facts,
             })?;
             view.contributions = self.tables["contributions"].render(
                 "Contributions",
@@ -218,7 +218,13 @@ impl RunState {
                                 ("amount", "amount"),
                             ] {
                                 let raw = scalar(line, key);
-                                let text = if column == "employee" {
+                                let text = if column == "item" && line["wages"].is_string() {
+                                    format!("{raw} on {}", group_decimal(&scalar(line, "wages")))
+                                } else if matches!(column, "units" | "rate")
+                                    && line["wages"].is_string()
+                                {
+                                    String::new()
+                                } else if column == "employee" {
                                     self.employee_label(
                                         line["employee_id"].as_i64().unwrap_or_default(),
                                     )
@@ -253,7 +259,7 @@ impl RunState {
                             ] {
                                 let raw = scalar(total, key);
                                 let text = if column == "employee" {
-                                    raw
+                                    self.employee_label(employee)
                                 } else {
                                     crate::web::group_decimal(&raw)
                                 };
@@ -263,7 +269,7 @@ impl RunState {
                                 r = r.slot(
                                     "actions",
                                     action(
-                                        &format!("Payslip for employee {employee}"),
+                                        "Generate payslip",
                                         "generate_payslip",
                                         "employee",
                                         &employee.to_string(),
@@ -464,7 +470,10 @@ impl RunState {
             Action::Calculate(review) => {
                 let label=if review.requires_approval {"Send for approval"}else{"Finish run"};
                 let currency=&self.output.as_ref().ok_or(Error::Invalid)?.run.currency;
-                (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),"You can’t change the pay amounts after this.".into(),label,"payroll-calculate-confirm")
+                let detail=if review.scheduled.is_empty(){"You can’t change the pay amounts after this.".to_owned()}else{
+                    review.scheduled.iter().map(|(code,[deduction,employer])|format!("{code} {} deducted, {} employer",bilibi_locale::money(*deduction,review.places),bilibi_locale::money(*employer,review.places))).collect::<Vec<_>>().join(" · ")
+                };
+                (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),detail,label,"payroll-calculate-confirm")
             }
             Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
         };

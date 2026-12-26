@@ -5,6 +5,7 @@ mod currency;
 mod runs;
 pub(crate) use runs::{Runs, PAGES as RUN_PAGES};
 mod setup;
+mod statutory;
 use crate::{
     AttendanceAllowances, Payroll, PayrollError, Setup, Sources, ATTENDANCE_MAPPINGS_MANAGE,
     MANAGE, VIEW,
@@ -149,8 +150,10 @@ impl Table {
                     .iter()
                     .map(|(key, label)| {
                         let column = BuiltinColumn::new(key, label);
-                        if matches!(id, "payroll-run-contributions" | "payroll-run-results")
-                            && matches!(*key, "units" | "rate" | "amount")
+                        if (id == "payroll-run-totals"
+                            && matches!(*key, "earning" | "deduction" | "net" | "employer"))
+                            || matches!(id, "payroll-run-contributions" | "payroll-run-results")
+                                && matches!(*key, "units" | "rate" | "amount")
                         {
                             column.right()
                         } else {
@@ -187,9 +190,14 @@ impl Table {
             "payroll-run-contributions" => table
                 .phone_table()
                 .phone_columns(&["employee", "date", "item", "units"]),
-            "payroll-run-results" => table
-                .phone_table()
-                .phone_columns(&["employee", "item", "units", "amount"]),
+            "payroll-run-results" => table.phone_table().phone_columns(&[
+                "employee",
+                "item",
+                "units",
+                "direction",
+                "amount",
+            ]),
+            "payroll-run-totals" => table.phone_table(),
             _ => table,
         };
         table.event = &self.event;
@@ -215,6 +223,8 @@ enum Pending {
         period: i64,
         code: String,
         currency: String,
+        expected: String,
+        schedule_label: String,
     },
     Lock {
         company: i64,
@@ -256,6 +266,13 @@ impl State {
         let (focus_sender, focus_receiver) = tokio::sync::broadcast::channel(1);
         let mut tables = HashMap::new();
         for (key, cols) in [
+            (
+                "exceptions",
+                vec![
+                    ("name", "Employee or pay item"),
+                    ("choice", "Contribution rule"),
+                ],
+            ),
             (
                 "classifications",
                 vec![
@@ -550,6 +567,12 @@ impl State {
             &["create"][..]
         } else {
             &[
+                "schedule",
+                "manual_share",
+                "participation",
+                "epf_floor",
+                "employee_group",
+                "wage_basis",
                 "save_settings",
                 "create_classification",
                 "create_item",
@@ -625,6 +648,7 @@ impl State {
                     company: selected,
                     period,
                     currency,
+                    expected,
                     ..
                 }) = self.pending.take()
                 {
@@ -641,6 +665,7 @@ impl State {
                                     "company_id": company,
                                     "period_id": period,
                                     "currency": currency,
+                                    "expected": expected,
                                 }),
                             )
                             .await
@@ -658,25 +683,30 @@ impl State {
                 let currency = draft.get("currency").to_owned();
                 self.drafts.insert(event.clone(), draft);
                 self.load(db, scope).await?;
-                self.pending = self.setup.as_ref().and_then(|s| {
-                    let p = s.periods.iter().find(|p| Some(p.id) == period)?;
-                    if s.country.is_empty()
-                        || !s.currencies.contains(&currency)
-                        || s.runs
-                            .iter()
-                            .any(|r| r.period_id == p.id && r.currency == currency)
-                    {
-                        return None;
+                let review = if let Some(period) = period {
+                    let c = db.get().await.map_err(Error::from)?;
+                    self.core
+                        .payroll
+                        .review_freeze(&**c, scope, company, period, &currency)
+                        .await
+                } else {
+                    Err(PayrollError::RunUnavailable)
+                };
+                match review {
+                    Ok(review) => {
+                        self.pending = Some(Pending::Freeze {
+                            company,
+                            period: review.period.id,
+                            code: review.period.code,
+                            currency,
+                            expected: review.expected,
+                            schedule_label: review.schedule_label,
+                        })
                     }
-                    Some(Pending::Freeze {
-                        company,
-                        period: p.id,
-                        code: p.code.clone(),
-                        currency,
-                    })
-                });
-                if self.pending.is_none() {
-                    self.outcome(&event, Err(PayrollError::RunUnavailable));
+                    Err(error) => {
+                        self.pending = None;
+                        self.outcome(&event, Err(error));
+                    }
                 }
             }
             _ => {

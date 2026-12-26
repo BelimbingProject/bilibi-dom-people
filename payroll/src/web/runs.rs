@@ -71,7 +71,7 @@ struct RunState {
     company_id: Option<i64>,
     run_id: Option<i64>,
     companies: Vec<CompanySummary>,
-    setup: Option<Setup>,
+    runs: Option<Vec<crate::Run>>,
     output: Option<RunOutput>,
     can_manage: bool,
     policy: Option<i64>,
@@ -145,7 +145,7 @@ impl RunState {
             company_id: params::positive_id(query.get("company_id").map(String::as_str)),
             run_id: params::positive_id(query.get("run_id").map(String::as_str)),
             companies: vec![],
-            setup: None,
+            runs: None,
             output: None,
             can_manage: false,
             can_time: false,
@@ -168,7 +168,7 @@ impl RunState {
         if self.company_id.is_none() {
             self.company_id = self.companies.first().map(|c| c.id);
         }
-        self.setup = None;
+        self.runs = None;
         self.output = None;
         self.can_manage = false;
         self.can_time = false;
@@ -178,8 +178,8 @@ impl RunState {
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
         {
-            self.setup = self.core.payroll.setup(db, scope, company).await.ok();
-            if self.setup.is_some() {
+            self.runs = self.core.payroll.runs(db, scope, company).await.ok();
+            if self.runs.is_some() {
                 self.can_manage = self.core.payroll.allowed(db, scope, company, MANAGE).await;
                 if let Some(run) = self.run_id {
                     self.output = self
@@ -212,12 +212,20 @@ impl RunState {
                                 .collect::<Vec<_>>(),
                         )
                     };
-                    self.employees = self
+                    self.employees = match self
                         .core
                         .workforce
                         .working_labels(&**db.get().await?, scope, company, dates, ids.as_deref())
                         .await
-                        .map_err(|_| Error::Internal)?;
+                    {
+                        Ok(labels) => labels,
+                        Err(bilibi_people_workforce::WorkforceError::Unauthorized) => {
+                            // Payroll access does not grant access to the workforce directory.
+                            self.can_time = false;
+                            Default::default()
+                        }
+                        Err(_) => return Err(Error::Internal),
+                    };
                 }
                 if self.can_manage
                     && self.output.as_ref().is_some_and(|o| {
@@ -230,6 +238,18 @@ impl RunState {
                     let c = db.get_mut_to_read().await?;
                     let tx = c.transaction().await?;
                     match self.core.payroll.policy_on(&tx, scope, company).await {
+                        Ok(0)
+                            if self
+                                .output
+                                .as_ref()
+                                .and_then(|output| output.calculation.as_ref())
+                                .is_some_and(|calc| {
+                                    calc.legacy_review_required && calc.approval_request.is_none()
+                                }) =>
+                        {
+                            self.flash
+                                .error(&PayrollError::LegacyReviewRequired.to_string());
+                        }
                         Ok(id) => self.policy = Some(id),
                         Err(_) => self.flash.error(
                             "Check this company’s payroll approval rule before finishing the run.",
@@ -318,9 +338,9 @@ impl RunState {
                 self.load(db, scope).await?;
                 let selected = params::positive_id(payload.get("run_id").and_then(Value::as_str));
                 if self
-                    .setup
+                    .runs
                     .as_ref()
-                    .is_some_and(|s| s.runs.iter().any(|r| Some(r.id) == selected))
+                    .is_some_and(|runs| runs.iter().any(|r| Some(r.id) == selected))
                 {
                     self.run_id = selected;
                     self.pending = None;
@@ -366,7 +386,7 @@ impl RunState {
                         let review = self
                             .core
                             .payroll
-                            .review_finish(&tx, scope, company, &output.run)
+                            .review_finish(&tx, scope, company, output.run.id)
                             .await;
                         tx.commit().await?;
                         match review {

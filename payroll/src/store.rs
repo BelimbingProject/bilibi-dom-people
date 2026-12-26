@@ -81,6 +81,7 @@ impl Kind {
             Self::Entry => &[
                 "run_id",
                 "contribution_id",
+                "statutory_code",
                 "employee_id",
                 "direction",
                 "amount",
@@ -198,7 +199,7 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                         kind: kind.table().into(),
                         id,
                         old: json!({}),
-                        new: value,
+                        new: audit_row(kind, value),
                     }],
                 ))
             })
@@ -252,6 +253,20 @@ pub(crate) async fn close(
     .await?;
     Ok(())
 }
+fn audit_row(kind: Kind, mut row: Value) -> Value {
+    let setup = match kind {
+        Kind::Run => row.get_mut("snapshot"),
+        Kind::Calculation => row
+            .get_mut("snapshot")
+            .and_then(|snapshot| snapshot.get_mut("setup")),
+        _ => None,
+    };
+    if let Some(setup) = setup {
+        crate::schedule::project_snapshot(setup);
+    }
+    row
+}
+
 pub(crate) async fn lock_run(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
@@ -266,7 +281,7 @@ pub(crate) async fn lock_run(
     let actor = scope.actor().user();
     let after=tx.mutate(move |sql| Box::pin(async move {
         let after: Value=sql.query_one(&format!("UPDATE people_payroll_setup_snapshots t SET locked_at=now() AT TIME ZONE 'UTC',locked_by_actor_id=$4,updated_at=now() AT TIME ZONE 'UTC' WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING {}",Kind::Run.projection()),&[&tenant,&company,&id,&actor]).await?.get(0);
-        Ok((after.clone(),vec![Change{kind:Kind::Run.table().into(),id,old:before,new:after}]))
+        Ok((after.clone(),vec![Change{kind:Kind::Run.table().into(),id,old:audit_row(Kind::Run,before),new:audit_row(Kind::Run,after)}]))
     })).await?;
     decode(after)
 }

@@ -146,6 +146,8 @@ pub struct NewAttendanceAllowanceMapping {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Setup {
+    pub schedule: Option<crate::Election>,
+    pub coverage_employees: BTreeMap<i64, String>,
     pub country: String,
     pub currencies: Vec<String>,
     pub classifications: Vec<Classification>,
@@ -199,6 +201,8 @@ pub struct Contribution {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Calculation {
+    #[serde(default, skip_serializing)]
+    pub(super) legacy_review_required: bool,
     pub approval_request: Option<i64>,
     pub approval_pending: bool,
     pub approval_round: i64,
@@ -228,7 +232,8 @@ pub struct ResultLine {
     pub inserted_at: String,
     pub updated_at: String,
     pub run_id: i64,
-    pub contribution_id: i64,
+    pub contribution_id: Option<i64>,
+    pub statutory_code: Option<String>,
     pub employee_id: i64,
     pub direction: String,
     pub amount: String,

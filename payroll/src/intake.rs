@@ -107,58 +107,8 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let mut input = original.clone();
+        let input = reviewed_input(&run, original, mapping)?;
         let date = input.on_date.to_string();
-        if let Some(mapping) = mapping {
-            input.item_id = match mapping {
-                Mapped::Source(kind, key) => {
-                    let mappings: Vec<Mapping> = store::decode(run.snapshot["mappings"].clone())?;
-                    let ids: Vec<_> = mappings
-                        .iter()
-                        .filter(|m| {
-                            m.source_kind == kind
-                                && m.source_key == key
-                                && input::covers(
-                                    &m.effective_from,
-                                    m.effective_to.as_deref(),
-                                    &date,
-                                    Some(&date),
-                                )
-                        })
-                        .map(|m| m.item_id)
-                        .collect();
-                    match ids.as_slice() {
-                        [id] => *id,
-                        _ => return Err(PayrollError::SourceNotMapped),
-                    }
-                }
-                Mapped::Attendance(code) => {
-                    if !input.direction.is_empty() && input.direction != "earning" {
-                        return Err(PayrollError::DirectionConflict);
-                    }
-                    input.direction = "earning".into();
-                    let mappings: Vec<AttendanceAllowanceMapping> =
-                        store::decode(run.snapshot["attendance_mappings"].clone())?;
-                    let ids: Vec<_> = mappings
-                        .iter()
-                        .filter(|m| {
-                            m.attendance_rule_code == code
-                                && input::covers(
-                                    &m.effective_from,
-                                    m.effective_to.as_deref(),
-                                    &date,
-                                    Some(&date),
-                                )
-                        })
-                        .map(|m| m.item_id)
-                        .collect();
-                    match ids.as_slice() {
-                        [id] => *id,
-                        _ => return Err(PayrollError::AllowanceNotMapped),
-                    }
-                }
-            };
-        }
         input::text(&input.source_key, "source_key", 120)?;
         input::text(&input.evidence, "evidence", 500)?;
         if !matches!(
@@ -174,7 +124,10 @@ impl Payroll {
             || input.units >= Decimal::from(100_000_000_000_000_i64)
             || input.units.normalize().scale() > 6
         {
-            return Err(PayrollError::Invalid(vec![FieldError::new("units","must be an exact decimal with at most six fractional digits and greater than zero and less than 100000000000000")]));
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "units",
+                "must be an exact decimal with at most six fractional digits and greater than zero and less than 100000000000000",
+            )]));
         }
         if input.employee_id <= 0 {
             return Err(PayrollError::IntakeUnavailable);
@@ -241,7 +194,10 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let contribution=store::insert(tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
+        let data = json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction});
+        self.check_intake_settlement(tx.sql(), scope, company, &run, std::slice::from_ref(&data))
+            .await?;
+        let contribution = store::insert(tx, scope, company, Kind::Contribution, data).await?;
         Ok(Applied::Wrote(contribution))
     }
     pub(crate) async fn intake_in(
@@ -295,7 +251,68 @@ impl Payroll {
         .await
     }
 }
-enum Mapped<'a> {
+pub(super) enum Mapped<'a> {
     Source(&'a str, &'a str),
     Attendance(&'a str),
+}
+
+pub(super) fn reviewed_input(
+    run: &Run,
+    original: &NewContribution,
+    mapping: Option<Mapped<'_>>,
+) -> Result<NewContribution> {
+    let mut input = original.clone();
+    let date = input.on_date.to_string();
+    if let Some(mapping) = mapping {
+        input.item_id = match mapping {
+            Mapped::Source(kind, key) => {
+                let mappings: Vec<Mapping> = store::decode(run.snapshot["mappings"].clone())?;
+                let ids: Vec<_> = mappings
+                    .iter()
+                    .filter(|m| {
+                        m.source_kind == kind
+                            && m.source_key == key
+                            && input::covers(
+                                &m.effective_from,
+                                m.effective_to.as_deref(),
+                                &date,
+                                Some(&date),
+                            )
+                    })
+                    .map(|m| m.item_id)
+                    .collect();
+                match ids.as_slice() {
+                    [id] => *id,
+                    _ => return Err(PayrollError::SourceNotMapped),
+                }
+            }
+            Mapped::Attendance(code) => {
+                if !input.direction.is_empty() && input.direction != "earning" {
+                    return Err(PayrollError::DirectionConflict);
+                }
+                input.direction = "earning".into();
+                let mappings: Vec<AttendanceAllowanceMapping> =
+                    store::decode(run.snapshot["attendance_mappings"].clone())?;
+                let ids: Vec<_> = mappings
+                    .iter()
+                    .filter(|m| {
+                        m.attendance_rule_code == code
+                            && input::covers(
+                                &m.effective_from,
+                                m.effective_to.as_deref(),
+                                &date,
+                                Some(&date),
+                            )
+                    })
+                    .map(|m| m.item_id)
+                    .collect();
+                match ids.as_slice() {
+                    [id] => *id,
+                    _ => return Err(PayrollError::AllowanceNotMapped),
+                }
+            }
+        };
+    }
+    crate::assessment::check_manual_share(run, &input)?;
+    Ok(input)
 }

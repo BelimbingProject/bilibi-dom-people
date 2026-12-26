@@ -1,6 +1,29 @@
 //! Bilimbi Payroll changeset rules and inclusive intervals.
 use crate::{FieldError, PayrollError, Result};
 use jiff::civil::Date;
+pub(super) fn statutory_code(scheme: &str) -> String {
+    format!("statutory:{scheme}")
+}
+
+pub(super) fn reserved_code(code: &str) -> bool {
+    let book = &crate::schedule::BOOK;
+    book.bases[&book.ordinary]
+        .schemes
+        .iter()
+        .any(|scheme| statutory_code(scheme) == code)
+}
+
+pub(super) fn item_code(value: &str) -> Result<String> {
+    let code = text(value, "code", 60)?;
+    if reserved_code(&code) {
+        return Err(PayrollError::Invalid(vec![FieldError::new(
+            "code",
+            "is reserved for a generated statutory share",
+        )]));
+    }
+    Ok(code)
+}
+
 pub(crate) fn text(value: &str, field: &'static str, max: usize) -> Result<String> {
     if value.trim().is_empty() {
         return Err(PayrollError::Invalid(vec![FieldError::new(
