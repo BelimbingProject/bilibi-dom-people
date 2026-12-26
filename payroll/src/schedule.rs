@@ -99,7 +99,7 @@ pub(super) fn valid(value: &Value) -> bool {
                 .all(|(k, v)| *k > 0 && BOOK.profiles.contains_key(v))
             && e.items
                 .iter()
-                .all(|(k, v)| *k > 0 && BOOK.bases.contains_key(v))
+                .all(|(k, v)| *k > 0 && v != &BOOK.ordinary && BOOK.bases.contains_key(v))
             && e.manual_shares
                 .iter()
                 .all(|(id, code)| *id > 0 && BOOK.bases[&BOOK.ordinary].schemes.contains(code))
@@ -365,28 +365,16 @@ impl Election {
             .collect();
         let mut election = self.clone();
         election.participation.clear();
-        election.items.retain(|_, basis| basis != &BOOK.ordinary);
         Ok(Some(
             json!({"title":BOOK.title,"minor_units":BOOK.minor_units,"from":from,"election":election,"profiles":profiles,"tables":tables,"base_tables":base_tables,"without_supplement":without_supplement,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
         ))
     }
 }
 
-pub(super) fn project_snapshot(snapshot: &mut Value, allowed: impl Fn(i64) -> bool) {
-    let Some(data) = snapshot.get_mut("schedule").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if let Some(policy) = data.get_mut("election").and_then(Value::as_object_mut) {
-        for key in ["employees", "participation"] {
-            if let Some(choices) = policy.get_mut(key).and_then(Value::as_object_mut) {
-                choices.retain(|id, _| id.parse().is_ok_and(&allowed));
-            }
-        }
-    }
-    if let Some(ids) = data
-        .get_mut("without_supplement")
-        .and_then(Value::as_array_mut)
-    {
-        ids.retain(|id| id.as_i64().is_some_and(&allowed));
+/// Only the calculation engine needs the frozen company-wide election. Even
+/// a table name can reveal a colleague's group when a run has no inputs.
+pub(super) fn project_snapshot(snapshot: &mut Value) {
+    if let Some(data) = snapshot.get_mut("schedule").and_then(Value::as_object_mut) {
+        data.retain(|key, _| matches!(key.as_str(), "title" | "from" | "sources"));
     }
 }

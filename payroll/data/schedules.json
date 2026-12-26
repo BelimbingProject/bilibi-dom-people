@@ -1373,7 +1373,7 @@
         200,
         200
       ],
-      "round_up": "each"
+      "round_up": "total"
     },
     "I": {
       "bands": [

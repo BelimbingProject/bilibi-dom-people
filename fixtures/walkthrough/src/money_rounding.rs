@@ -131,9 +131,7 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
                 .await,
         )?;
         let run = must(
-            payroll
-                .freeze_setup(db, &manager, COMPANY, period.id, currency)
-                .await,
+            crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, currency).await,
         )?;
         must(payroll.lock_run(db, &manager, COMPANY, run.id).await)?;
         for employee in employees {

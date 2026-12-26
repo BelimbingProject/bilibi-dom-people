@@ -181,9 +181,10 @@ async fn main() -> Outcome<()> {
             },
         )
         .await?;
-    let run = payroll
-        .freeze_setup(db, &manager, 1, period.id, &currency)
+    let review = payroll
+        .preview_freeze(db, &manager, 1, period.id, &currency)
         .await?;
+    let run = payroll.freeze_setup(db, &manager, review).await?;
     payroll
         .intake(
             db,

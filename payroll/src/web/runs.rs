@@ -374,7 +374,7 @@ impl RunState {
                         let review = self
                             .core
                             .payroll
-                            .review_finish(&tx, scope, company, &output.run)
+                            .review_finish(&tx, scope, company, output.run.id)
                             .await;
                         tx.commit().await?;
                         match review {

@@ -196,11 +196,8 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    let run = must(
-        payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
-            .await,
-    )?;
+    let run =
+        must(crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, "MYR").await)?;
     denied(
         "unapproved document",
         payroll
@@ -265,9 +262,7 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
     )?;
     let rejected = must(
-        payroll
-            .freeze_setup(db, &manager, COMPANY, rejected_period.id, "MYR")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, rejected_period.id, "MYR").await,
     )?;
     must(
         payroll

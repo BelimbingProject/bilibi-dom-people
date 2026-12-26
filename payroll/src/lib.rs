@@ -18,6 +18,7 @@ mod models;
 mod replay;
 mod setup;
 mod snapshot;
+pub use snapshot::FreezeReview;
 mod store;
 mod time_pay;
 mod web;

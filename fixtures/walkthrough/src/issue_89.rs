@@ -503,9 +503,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     )?;
     let run = must(
         "freeze_setup",
-        payroll
-            .freeze_setup(db, &manager, COMPANY, period.id, "MYR")
-            .await,
+        crate::payroll::freeze(&payroll, db, &manager, COMPANY, period.id, "MYR").await,
     )?;
     must(
         "intake",

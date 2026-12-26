@@ -35,7 +35,6 @@ pub(super) const SETUP: Operation = Operation {
         "from": page::date("Only periods, items, classifications and mappings in force on or after this day."),
         "to": page::date("Only periods, items, classifications and mappings in force on or before this day."),
         "currency": page::query("Only pay items in this three-letter currency."),
-        "employee_id": page::id("Only show coverage exceptions for this employee."),
     })),
     output: || page::returns("company_id, country, currencies, schedule, contribution_choices (profiles and pay item bases for people.payroll.schedule.set), periods [{id, code, starts_on, ends_on, pay_on, runs: [{run_id, currency, locked}], currencies_without_run, next}], items [{id, code, name, classification_id, classification, currency, amount, effective_from, effective_to}], classifications, mappings [{id, source_kind, source_key, source, item_id, item, effective_from, effective_to}], sources {leave, claims: [{key, name, active}]} and employees [{id, name}]. Employees' own rates are in people.payroll.employee_rate.list."),
     handler: Handler::Read(&SETUP_READ),
@@ -92,7 +91,7 @@ pub(super) const RUN: Operation = Operation {
         schema["required"] = json!(["run_id"]);
         schema
     },
-    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount appear once calculated), statutory [{employee_id, statutory_code, table, wages, direction, amount}], totals [{employee_id, employee, earning, deduction, net, employer}], decision, approval_request, documents and next."),
+    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount appear once calculated), statutory [{employee_id, statutory_code, wages, direction, amount}], totals [{employee_id, employee, earning, deduction, net, employer}], decision, approval_request, documents and next."),
     handler: Handler::Read(&RUN_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -131,10 +130,7 @@ fn setup<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFut
         let payroll = facade()?;
         let company = PageCompany::of(db, scope, input, VIEW).await?;
         let id = company.id();
-        let mut setup = payroll.setup(db, scope, id).await.map_err(refusal)?;
-        if let Some(id) = input["employee_id"].as_i64() {
-            setup.schedule.retain_employees(|employee| employee == id);
-        }
+        let setup = payroll.setup(db, scope, id).await.map_err(refusal)?;
         let sources = payroll.sources(db, scope, id).await.map_err(refusal)?;
         let manages = payroll.allowed(db, scope, id, MANAGE).await;
         let employees = employees(payroll, db, scope, id).await?;
@@ -292,14 +288,8 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
         page::of_company(&mut head, &company);
         let mut answer = head.remove(0);
         let mut snapshot = output.run.snapshot.clone();
-        if let Some(id) = input["employee_id"].as_i64() {
-            crate::schedule::project_snapshot(&mut snapshot, |employee| employee == id);
-        }
         if let Some(snapshot) = snapshot.as_object_mut() {
             snapshot.remove("employee_rates");
-            if let Some(data) = snapshot.get_mut("schedule").and_then(Value::as_object_mut) {
-                data.remove("tables");
-            }
             for part in snapshot.values_mut() {
                 let rows = match part {
                     Value::Array(rows) => rows.as_mut_slice(),
@@ -328,7 +318,6 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
                     json!({
                         "employee_id":line["employee_id"],
                         "statutory_code":line["statutory_code"],
-                        "table":line["table"],
                         "wages":line["wages"],
                         "direction":line["direction"],
                         "amount":line["amount"],

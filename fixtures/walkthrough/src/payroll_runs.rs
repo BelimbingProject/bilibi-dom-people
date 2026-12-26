@@ -421,12 +421,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 .await,
         )?;
         run_ids.push(
-            must(
-                payroll
-                    .freeze_setup(db, &manager, 1, period.id, "MYR")
-                    .await,
-            )?
-            .id,
+            must(crate::payroll::freeze(&payroll, db, &manager, 1, period.id, "MYR").await)?.id,
         );
     }
     let pages = services.get::<PageService<Scope, Error>>("people/payroll.run_pages")?;

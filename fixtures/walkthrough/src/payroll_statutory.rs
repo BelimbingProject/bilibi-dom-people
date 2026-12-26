@@ -81,6 +81,8 @@ pub(super) async fn verify(
         ("travel", "Travel reimbursement", "excluded"),
         ("EPF_EMPLOYEE", "Old manual contribution", ""),
         ("EIS_EMPLOYEE", "Manual insurance share", ""),
+        ("EIS", "Loan repayment", ""),
+        ("statutory:EIS", "Second loan", ""),
     ] {
         let item = payroll
             .create_item(
@@ -139,7 +141,8 @@ pub(super) async fn verify(
         (6, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
         (7, "citizen60", 325000, [13100, 0, 4060, 2435, 0, 0]),
         (8, "pr60", 325000, [21200, 18000, 4060, 2435, 0, 0]),
-        (9, "foreign", 175100, [3600, 3600, 3065, 2190, 0, 0]),
+        // KWSP example 2.4: RM134.20 employee, RM269 combined.
+        (9, "foreign", 671000, [13480, 13420, 10415, 7440, 0, 0]),
         (10, "", 671080, [81600, 74800, 10415, 7440, 1190, 1190]),
         (11, "", 2125000, [255050, 233750, 10415, 7440, 1190, 1190]),
         // December adds 200 overtime, 50 annual bonus and a reimbursement.
@@ -191,6 +194,10 @@ pub(super) async fn verify(
             .await
             .map_err(fail)?;
         if month == 12 {
+            let stale = payroll
+                .preview_freeze(db, manager, COMPANY, period.id, "MYR")
+                .await
+                .map_err(fail)?;
             let mut create = [PlannedOperation {
                 key: "people.payroll.run.create".into(),
                 input: json!({"company_id":COMPANY,"period_id":period.id,"currency":"MYR"}),
@@ -205,16 +212,27 @@ pub(super) async fn verify(
                 db, manager, authority,
                 &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":"opt_out","setting":"participation","effective_on":"2026-08-20"})),
             ).await.map_err(fail)?;
-            if plans.preview(db, authority, &create).await.map_err(fail)?["valid"] != false {
+            if plans.preview(db, authority, &create).await.map_err(fail)?["valid"] != false
+                || !matches!(
+                    payroll.freeze_setup(db, manager, stale).await,
+                    Err(bilibi_people_payroll::PayrollError::ScheduleChanged)
+                )
+            {
                 return Err(fail(
                     "the reviewed schedule survived an employee election change",
                 ));
             }
         }
-        let run = payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
+        let run = crate::payroll::freeze(&payroll, db, manager, COMPANY, period.id, "MYR")
             .await
             .map_err(fail)?;
+        let public = run.snapshot["schedule"].as_object().ok_or(Error::Invalid)?;
+        if public
+            .keys()
+            .any(|key| !matches!(key.as_str(), "title" | "from" | "sources"))
+        {
+            return Err(fail("employee coverage escaped the frozen run"));
+        }
         if month == 6 {
             plans
                 .commit(
@@ -300,6 +318,33 @@ pub(super) async fn verify(
                 .await
                 .map_err(fail)?;
         }
+        // A company's unrelated deductions can use either the short scheme
+        // name or the literal settlement prefix. Neither is a manual share.
+        let loans = if month == 2 {
+            for &item_id in &items[6..] {
+                payroll
+                    .intake(
+                        db,
+                        manager,
+                        COMPANY,
+                        run.id,
+                        &NewContribution {
+                            employee_id,
+                            item_id,
+                            source_key: format!("loan-{item_id}"),
+                            evidence: "Loan repayment".into(),
+                            on_date: start,
+                            units: Decimal::ONE,
+                            direction: "deduction".into(),
+                        },
+                    )
+                    .await
+                    .map_err(fail)?;
+            }
+            200
+        } else {
+            0
+        };
         let input = json!({"company_id":COMPANY,"run_id":run.id});
         let preview = plans
             .preview(
@@ -329,6 +374,17 @@ pub(super) async fn verify(
             .ok_or(Error::Invalid)?;
         let event:Value=db.get().await?.query_one("SELECT payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved' AND (payload->>'run_id')::bigint=$2",&[&manager.tenant(),&run.id]).await?.get(0);
         let components = event["components"].as_array().ok_or(Error::Invalid)?;
+        if month == 2 {
+            for code in ["EIS", "item:statutory:EIS"] {
+                if !components.iter().any(|c| {
+                    c["code"] == code
+                        && c["direction"] == "deduction"
+                        && c["amount"] == "1.000000000000"
+                }) {
+                    return Err(fail(format!("merged loan deduction: {components:?}")));
+                }
+            }
+        }
         let mut actual = [0; 6];
         for row in shares {
             let k = match row["statutory_code"].as_str() {
@@ -354,7 +410,11 @@ pub(super) async fn verify(
             let amount = Decimal::from_str_exact(row["amount"].as_str().ok_or(Error::Invalid)?)
                 .map_err(fail)?;
             if !components.iter().any(|c| {
-                c["code"] == row["statutory_code"]
+                c["code"]
+                    == format!(
+                        "statutory:{}",
+                        row["statutory_code"].as_str().unwrap_or_default()
+                    )
                     && c["direction"] == row["direction"]
                     && c["amount"]
                         .as_str()
@@ -394,7 +454,7 @@ pub(super) async fn verify(
             }
         }
         let net = Decimal::new(
-            earnings.iter().sum::<i64>() - expected[1] - expected[3] - expected[5],
+            earnings.iter().sum::<i64>() - loans - expected[1] - expected[3] - expected[5],
             2,
         )
         .to_string();
@@ -481,7 +541,7 @@ pub(super) async fn verify(
         .map_err(fail)?;
     if !matches!(
         payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
+            .preview_freeze(db, manager, COMPANY, period.id, "MYR")
             .await,
         Err(bilibi_people_payroll::PayrollError::ScheduleDate)
     ) {

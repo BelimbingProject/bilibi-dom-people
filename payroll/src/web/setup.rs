@@ -192,27 +192,25 @@ impl State {
                 ""
             },
         )?;
-        if !self.can_manage {
-            body.push(&render(&Facts {
-                items: vec![
-                    Fact {
-                        title: "Country",
-                        value: Html::text(if data.country.is_empty() {
-                            "Not configured"
-                        } else {
-                            &data.country
-                        }),
-                        ..Fact::default()
-                    },
-                    Fact {
-                        title: "Currencies",
-                        value: Html::text(&data.currencies.join(", ")),
-                        ..Fact::default()
-                    },
-                ],
-                ..Facts::default()
-            })?);
-        }
+        body.push(&render(&Facts {
+            items: vec![
+                Fact {
+                    title: "Country",
+                    value: Html::text(if data.country.is_empty() {
+                        "Not configured"
+                    } else {
+                        &data.country
+                    }),
+                    ..Fact::default()
+                },
+                Fact {
+                    title: "Currencies",
+                    value: Html::text(&data.currencies.join(", ")),
+                    ..Fact::default()
+                },
+            ],
+            ..Facts::default()
+        })?);
         if self.can_manage {
             let selected = self
                 .drafts

@@ -32,7 +32,7 @@ pub(super) fn net_pay(totals: &Value) -> Result<String> {
 
 fn project_calculation(calculation: &mut Calculation) {
     if let Some(setup) = calculation.snapshot.get_mut("setup") {
-        crate::schedule::project_snapshot(setup, |_| false);
+        crate::schedule::project_snapshot(setup);
     }
 }
 
@@ -50,9 +50,11 @@ impl Payroll {
         sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company: i64,
-        run: &Run,
+        run_id: i64,
     ) -> Result<FinishReview> {
         self.authorize(sql, scope, company, VIEW).await?;
+        // Display projections omit private elections. Only replay the stored run.
+        let run = self.run_on(sql, scope, company, run_id).await?;
         let policy = self.policy_on(sql, scope, company).await?;
         let (snapshot, digest, round) =
             match store::one_for_run::<Calculation>(sql, scope, company, Kind::Calculation, run.id)
@@ -61,7 +63,7 @@ impl Payroll {
                 Some(calc) => (calc.snapshot, calc.digest, calc.approval_round),
                 None => {
                     let (snapshot, digest) =
-                        self.calculate_snapshot(sql, scope, company, run).await?;
+                        self.calculate_snapshot(sql, scope, company, &run).await?;
                     (snapshot, digest, 1)
                 }
             };
@@ -219,12 +221,7 @@ impl Payroll {
             entries: store::for_run(&tx, scope, company, Kind::Entry, run_id).await?,
         };
         tx.commit().await?;
-        let employees: std::collections::BTreeSet<_> = output
-            .contributions
-            .iter()
-            .map(|row| row.employee_id)
-            .collect();
-        crate::schedule::project_snapshot(&mut output.run.snapshot, |id| employees.contains(&id));
+        crate::schedule::project_snapshot(&mut output.run.snapshot);
         if let Some(calculation) = &mut output.calculation {
             project_calculation(calculation);
         }
@@ -407,11 +404,20 @@ fn approved_payload(company: i64, run: &Run, calculation: &Calculation) -> Resul
         .as_array()
         .ok_or(Error::Internal)?
     {
+        // Keep the version 1 settlement contract disjoint even when a
+        // company calls a loan deduction EIS or uses a reserved prefix.
+        let item = line["item_code"].as_str().ok_or(Error::Internal)?;
+        let code = if let Some(scheme) = line["statutory_code"].as_str() {
+            format!("statutory:{scheme}")
+        } else if run.snapshot.get("schedule").is_some()
+            && (item.starts_with("statutory:") || item.starts_with("item:"))
+        {
+            format!("item:{item}")
+        } else {
+            item.to_owned()
+        };
         let key = (
-            line["item_code"]
-                .as_str()
-                .ok_or(Error::Internal)?
-                .to_owned(),
+            code,
             line["direction"]
                 .as_str()
                 .ok_or(Error::Internal)?

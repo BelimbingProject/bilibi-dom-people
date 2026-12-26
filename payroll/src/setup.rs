@@ -26,7 +26,7 @@ impl Payroll {
         }
         let mut runs = self.runs_on(&**c, scope, company).await?;
         for run in &mut runs {
-            crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+            crate::schedule::project_snapshot(&mut run.snapshot);
         }
         Ok(Setup {
             schedule,
@@ -46,7 +46,7 @@ impl Payroll {
         self.authorize(&**c, scope, company, VIEW).await?;
         let mut runs = self.runs_on(&**c, scope, company).await?;
         for run in &mut runs {
-            crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+            crate::schedule::project_snapshot(&mut run.snapshot);
         }
         Ok(runs)
     }
@@ -55,7 +55,7 @@ impl Payroll {
         let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
         let mut run = self.run_on(&**c, scope, company, run_id).await?;
-        crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+        crate::schedule::project_snapshot(&mut run.snapshot);
         Ok(run)
     }
     /// Runs on an already-authorized connection (the caller checked the grant).
@@ -674,7 +674,7 @@ impl Payroll {
             .begin(c, scope.mutation_context("people.payroll.lock_run"))
             .await?;
         let mut result = self.lock_run_in(&mut tx, scope, company, run).await?;
-        crate::schedule::project_snapshot(&mut result.snapshot, |_| false);
+        crate::schedule::project_snapshot(&mut result.snapshot);
         tx.commit().await?;
         Ok(result)
     }

@@ -577,7 +577,7 @@ impl WriteHandler for PayrollWrite {
                                 client.transaction().ok_or(Error::Internal)?,
                                 scope,
                                 company_id,
-                                &run,
+                                run.id,
                             )
                             .await
                             .map_err(refusal)?;
@@ -839,11 +839,11 @@ impl WriteHandler for PayrollWrite {
                             input.company_id,
                             input.period_id,
                             &input.currency,
-                            Some(expected),
+                            expected,
                         )
                         .await
                         .map_err(refusal)?;
-                    crate::schedule::project_snapshot(&mut row.snapshot, |_| false);
+                    crate::schedule::project_snapshot(&mut row.snapshot);
                     let receipt = json!({"id": row.id, "outcome": "saved"});
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
@@ -855,7 +855,7 @@ impl WriteHandler for PayrollWrite {
                         .lock_run_in(tx, scope, input.company_id, input.run_id)
                         .await
                         .map_err(refusal)?;
-                    crate::schedule::project_snapshot(&mut row.snapshot, |_| false);
+                    crate::schedule::project_snapshot(&mut row.snapshot);
                     let receipt = json!({"id": row.id, "outcome": "saved"});
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
@@ -871,7 +871,7 @@ impl WriteHandler for PayrollWrite {
                         .await
                         .map_err(refusal)?;
                     let (mut row, receipt) = saved(row, |row| row.id);
-                    crate::schedule::project_snapshot(&mut row["snapshot"]["setup"], |_| false);
+                    crate::schedule::project_snapshot(&mut row["snapshot"]["setup"]);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)

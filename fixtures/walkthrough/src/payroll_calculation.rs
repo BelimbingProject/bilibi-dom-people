@@ -797,11 +797,7 @@ async fn bounds_and_pages(
             )
             .await,
     )?;
-    let run = must(
-        payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
-            .await,
-    )?;
+    let run = must(crate::payroll::freeze(payroll, db, manager, COMPANY, period.id, "MYR").await)?;
     let input = NewContribution {
         employee_id: initial_employee,
         item_id: high.id,
@@ -978,11 +974,7 @@ async fn bounds_and_pages(
             )
             .await,
     )?;
-    let run = must(
-        payroll
-            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
-            .await,
-    )?;
+    let run = must(crate::payroll::freeze(payroll, db, manager, COMPANY, period.id, "MYR").await)?;
     for (i, item) in items.into_iter().enumerate() {
         must(
             payroll

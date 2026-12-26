@@ -8,10 +8,13 @@ use crate::{
 use bilibi_database::{Db, MutationTransaction};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-pub(super) struct FreezeReview {
+/// Review receipt for one company, period, currency and contribution election.
+pub struct FreezeReview {
+    company: i64,
+    currency: String,
     pub period: Period,
     pub country: String,
-    pub expected: String,
+    pub(super) expected: String,
     pub schedule_label: String,
     schedule: Option<Value>,
 }
@@ -51,20 +54,32 @@ impl Payroll {
                 if data["minor_units"].as_u64() != Some(u64::from(places.get())) {
                     return Err(PayrollError::UnknownCurrency);
                 }
-                format!(
-                    "{} · {} · {} employee group exceptions · {} employee participation exceptions · {} wage basis exceptions · {} manual share mappings",
+                let mut label = format!(
+                    "{} · {}",
                     schedule::BOOK.title,
-                    schedule::BOOK.profiles[&election.profile].label,
-                    election.employees.len(),
-                    data["without_supplement"].as_array().map_or(0, Vec::len),
-                    election.items.len(),
-                    election.manual_shares.len(),
-                )
+                    schedule::BOOK.profiles[&election.profile].label
+                );
+                for (count, kind) in [
+                    (election.employees.len(), "employee groups"),
+                    (
+                        data["without_supplement"].as_array().map_or(0, Vec::len),
+                        "participation exceptions",
+                    ),
+                    (election.items.len(), "wage bases"),
+                    (election.manual_shares.len(), "manual shares"),
+                ] {
+                    if count > 0 {
+                        label.push_str(&format!(" · {kind} ({count})"));
+                    }
+                }
+                label
             }
             None => "Manual contributions".into(),
         };
         let expected = replay::digest(&json!([company, currency, country, period, schedule]));
         Ok(FreezeReview {
+            company,
+            currency: currency.to_owned(),
             period,
             country,
             expected,
@@ -73,14 +88,26 @@ impl Payroll {
         })
     }
 
-    /// Freeze one period/currency, exactly once. No intake or calculation is implied.
-    pub async fn freeze_setup(
+    /// Review what will be locked. The receipt is checked again under the company lock.
+    pub async fn preview_freeze(
         &self,
-        db: &mut Db,
+        db: &Db,
         scope: &Scope,
         company: i64,
         period_id: i64,
         currency: &str,
+    ) -> Result<FreezeReview> {
+        let c = db.get().await.map_err(Error::from)?;
+        self.review_freeze(&**c, scope, company, period_id, currency)
+            .await
+    }
+
+    /// Freeze the reviewed period and currency once.
+    pub async fn freeze_setup(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        review: FreezeReview,
     ) -> Result<Run> {
         let c = db.get_mut().await.map_err(Error::from)?;
         let mut tx = self
@@ -88,10 +115,17 @@ impl Payroll {
             .begin(c, scope.mutation_context("people.payroll.freeze_setup"))
             .await?;
         let mut run = self
-            .freeze_setup_in(&mut tx, scope, company, period_id, currency, None)
+            .freeze_setup_in(
+                &mut tx,
+                scope,
+                review.company,
+                review.period.id,
+                &review.currency,
+                &review.expected,
+            )
             .await?;
         tx.commit().await?;
-        schedule::project_snapshot(&mut run.snapshot, |_| false);
+        schedule::project_snapshot(&mut run.snapshot);
         Ok(run)
     }
     pub(crate) async fn freeze_setup_in(
@@ -101,13 +135,13 @@ impl Payroll {
         company: i64,
         period_id: i64,
         currency: &str,
-        expected: Option<&str>,
+        expected: &str,
     ) -> Result<Run> {
         self.guard(tx, scope, company, MANAGE).await?;
         let review = self
             .review_freeze(tx.sql(), scope, company, period_id, currency)
             .await?;
-        if expected.is_some_and(|expected| expected != review.expected) {
+        if expected != review.expected {
             return Err(PayrollError::ScheduleChanged);
         }
         let FreezeReview {
@@ -236,18 +270,6 @@ impl Payroll {
             snapshot["schedule"] = schedule;
         }
         store::insert(tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await
-    }
-    /// Bilimbi's name for the same freeze; retained for page and follow-on callers.
-    pub async fn create_run(
-        &self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        company: i64,
-        period: i64,
-        currency: &str,
-    ) -> Result<Run> {
-        self.freeze_setup(db, scope, company, period, currency)
-            .await
     }
 }
 fn effective(period: &Period, from: &str, to: Option<&str>) -> bool {

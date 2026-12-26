@@ -79,7 +79,6 @@ impl Table {
         };
         let own = share(employee)?;
         match self.round_up.as_deref() {
-            Some("each") => Ok([share(employer)?.ceil(), own.ceil()]),
             Some("total") => {
                 // Round the remittance once. Charge only the employee's
                 // percentage to cents, leaving the balance to the employer.
@@ -138,7 +137,7 @@ pub(super) fn apply(
                 .check(amount)
                 .map_err(|_| PayrollError::DecimalRange)?
                 .to_string();
-            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":places.check(wages).map_err(|_|PayrollError::DecimalRange)?.to_string(),"direction":direction,"amount":value}));
+            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"wages":places.check(wages).map_err(|_|PayrollError::DecimalRange)?.to_string(),"direction":direction,"amount":value}));
         }
     }
     Ok(())
