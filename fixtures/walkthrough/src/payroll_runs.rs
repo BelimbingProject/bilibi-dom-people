@@ -199,6 +199,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_leave::POLICIES_MANAGE,
         bilibi_people_claims::MANAGE,
         bilibi_people_attendance::ALLOWANCES_MANAGE,
+        bilibi_people_attendance::TIME_VIEW,
+        bilibi_people_attendance::ROSTER_MANAGE,
+        bilibi_people_attendance::RULES_MANAGE,
     ] {
         grants
             .set_direct(
@@ -397,8 +400,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
+    let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
+    crate::payroll_time::prepare(db, &manager, &attendance, &payroll, employee, item.id).await?;
     let mut run_ids = vec![];
-    for month in 1..=3 {
+    for month in 1..=6 {
         let period = must(
             payroll
                 .create_period(
@@ -694,6 +699,59 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
+    for (id, basis, days, net) in [
+        (run_ids[3], "clock_hours", 2, "92.60"),
+        (run_ids[4], "roster_days", 1, "12.35"),
+        (run_ids[5], "roster_hours", 1, "92.59"),
+    ] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        let add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis});
+        let preview = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "review shows exact pay before writing",
+            preview.contains("payroll-time-confirm")
+                && preview.contains(net)
+                && must(payroll.run_output(db, &manager, 1, id).await)?
+                    .contributions
+                    .is_empty(),
+        )?;
+        send(db, &mut *time, &manager, json!({"type":"cancel_action"})).await?;
+        send(db, &mut *time, &manager, add.clone()).await?;
+        let receipt = send(
+            db,
+            &mut *time,
+            &manager,
+            json!({"type":"confirm_action","run_id":"1","time[basis]":"clock_days"}),
+        )
+        .await?;
+        prove(
+            "time written through the operation",
+            receipt.contains("Time added to payroll."),
+        )?;
+        let replay = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "same time cannot be added twice",
+            replay.contains("already in the run"),
+        )?;
+        if basis == "clock_hours" {
+            let mut changed = add;
+            changed["time[basis]"] = json!("clock_days");
+            let conflict = send(db, &mut *time, &manager, changed).await?;
+            prove(
+                "a day cannot be paid by both hour and day",
+                conflict.contains("different details"),
+            )?;
+        }
+        must(payroll.lock_run(db, &manager, 1, id).await)?;
+        let calculation = must(payroll.calculate(db, &manager, 1, id).await)?;
+        prove(
+            basis,
+            calculation.snapshot["result"]["totals"][0]["net"] == net
+                && calculation.snapshot["result"]["lines"]
+                    .as_array()
+                    .is_some_and(|lines| lines.len() == days),
+        )?;
+    }
     println!("Browser run: /people/payroll/runs?company_id=1&run_id={} ; employee={employee}; item={}; date=2040-03-10",run_ids[2],item.id);
     Ok(())
 }
