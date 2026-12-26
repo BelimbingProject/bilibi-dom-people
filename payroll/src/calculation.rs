@@ -30,6 +30,12 @@ pub(super) fn net_pay(totals: &Value) -> Result<String> {
     Ok(net.to_string())
 }
 
+fn project_calculation(calculation: &mut Calculation) {
+    if let Some(setup) = calculation.snapshot.get_mut("setup") {
+        crate::schedule::project_snapshot(setup, |_| false);
+    }
+}
+
 enum Completion<'a> {
     Direct,
     Approved(&'a str),
@@ -116,19 +122,21 @@ impl Payroll {
             .mutations
             .begin(c, scope.mutation_context("people.payroll.calculate"))
             .await?;
-        match self
+        let mut calculation = match self
             .calculate_in(&mut tx, scope, company, run_id, None)
             .await?
         {
             Applied::Wrote(calculation) => {
                 tx.commit().await?;
-                Ok(calculation)
+                calculation
             }
             Applied::Unchanged(calculation) => {
                 tx.rollback().await?;
-                Ok(calculation)
+                calculation
             }
-        }
+        };
+        project_calculation(&mut calculation);
+        Ok(calculation)
     }
     pub(crate) async fn calculate_in(
         &self,
@@ -211,6 +219,15 @@ impl Payroll {
             entries: store::for_run(&tx, scope, company, Kind::Entry, run_id).await?,
         };
         tx.commit().await?;
+        let employees: std::collections::BTreeSet<_> = output
+            .contributions
+            .iter()
+            .map(|row| row.employee_id)
+            .collect();
+        crate::schedule::project_snapshot(&mut output.run.snapshot, |id| employees.contains(&id));
+        if let Some(calculation) = &mut output.calculation {
+            project_calculation(calculation);
+        }
         if let Some(decision) = output.decision.as_mut().filter(|d| d.actor_name.is_none()) {
             decision.actor_name = Some(
                 self.account_name(&**c, scope, decision.created_by_actor_id)

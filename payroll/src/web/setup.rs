@@ -54,10 +54,12 @@ impl State {
         let (contract, value) = {
             let d = &self.drafts[event];
             match event {
-                "schedule" | "employee_group" | "wage_basis" => (
-                    "people.payroll.schedule.set",
-                    statutory::input(company, event, d)?,
-                ),
+                "schedule" | "employee_group" | "wage_basis" | "manual_share" | "participation" => {
+                    (
+                        "people.payroll.schedule.set",
+                        statutory::input(company, event, d)?,
+                    )
+                }
                 "save_settings" => (
                     "people.payroll.settings.replace",
                     serde_json::json!({
@@ -685,10 +687,17 @@ impl State {
                 confirm_event: "lock_run",
                 cancel_event: "cancel_lock",
             }),
-            Some(Pending::Freeze { code, currency, .. }) => render(&ConfirmDialog {
+            Some(Pending::Freeze {
+                code,
+                currency,
+                schedule_label,
+                ..
+            }) => render(&ConfirmDialog {
                 id: "payroll-freeze-confirm",
                 consequence: &format!("Lock pay setup for {code} · {currency}?"),
-                detail: "You can’t change this run’s pay items or contribution rules later.",
+                detail: &format!(
+                    "{schedule_label}. You can’t change this run’s pay items or contribution rules later."
+                ),
                 confirm: "Lock setup",
                 working: "Locking…",
                 confirm_event: "confirm_freeze",

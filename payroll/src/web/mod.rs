@@ -223,6 +223,8 @@ enum Pending {
         period: i64,
         code: String,
         currency: String,
+        expected: String,
+        schedule_label: String,
     },
     Lock {
         company: i64,
@@ -566,6 +568,8 @@ impl State {
         } else {
             &[
                 "schedule",
+                "manual_share",
+                "participation",
                 "employee_group",
                 "wage_basis",
                 "save_settings",
@@ -643,6 +647,7 @@ impl State {
                     company: selected,
                     period,
                     currency,
+                    expected,
                     ..
                 }) = self.pending.take()
                 {
@@ -659,6 +664,7 @@ impl State {
                                     "company_id": company,
                                     "period_id": period,
                                     "currency": currency,
+                                    "expected": expected,
                                 }),
                             )
                             .await
@@ -676,25 +682,30 @@ impl State {
                 let currency = draft.get("currency").to_owned();
                 self.drafts.insert(event.clone(), draft);
                 self.load(db, scope).await?;
-                self.pending = self.setup.as_ref().and_then(|s| {
-                    let p = s.periods.iter().find(|p| Some(p.id) == period)?;
-                    if s.country.is_empty()
-                        || !s.currencies.contains(&currency)
-                        || s.runs
-                            .iter()
-                            .any(|r| r.period_id == p.id && r.currency == currency)
-                    {
-                        return None;
+                let review = if let Some(period) = period {
+                    let c = db.get().await.map_err(Error::from)?;
+                    self.core
+                        .payroll
+                        .review_freeze(&**c, scope, company, period, &currency)
+                        .await
+                } else {
+                    Err(PayrollError::RunUnavailable)
+                };
+                match review {
+                    Ok(review) => {
+                        self.pending = Some(Pending::Freeze {
+                            company,
+                            period: review.period.id,
+                            code: review.period.code,
+                            currency,
+                            expected: review.expected,
+                            schedule_label: review.schedule_label,
+                        })
                     }
-                    Some(Pending::Freeze {
-                        company,
-                        period: p.id,
-                        code: p.code.clone(),
-                        currency,
-                    })
-                });
-                if self.pending.is_none() {
-                    self.outcome(&event, Err(PayrollError::RunUnavailable));
+                    Err(error) => {
+                        self.pending = None;
+                        self.outcome(&event, Err(error));
+                    }
                 }
             }
             _ => {

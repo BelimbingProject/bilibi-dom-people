@@ -13,29 +13,50 @@ impl Payroll {
         let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
         let (country, currencies) = self.configuration(&**c, scope, company).await?;
+        let mut schedule = self.election(&**c, scope, company).await?;
+        let rates: Vec<EmployeeRate> =
+            store::list(&**c, scope, company, Kind::EmployeeRate).await?;
+        if schedule.profile.is_empty() {
+            schedule.retain_employees(|_| false);
+        } else {
+            let employees = self.workforce.employee_labels(&**c, scope, company).await?;
+            let rated: std::collections::BTreeSet<_> =
+                rates.iter().map(|rate| rate.employee_id).collect();
+            schedule.retain_employees(|id| employees.contains_key(&id) || rated.contains(&id));
+        }
+        let mut runs = self.runs_on(&**c, scope, company).await?;
+        for run in &mut runs {
+            crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+        }
         Ok(Setup {
-            schedule: self.election(&**c, scope, company).await?,
+            schedule,
             country,
             currencies,
             classifications: store::list(&**c, scope, company, Kind::Classification).await?,
             items: store::list(&**c, scope, company, Kind::Item).await?,
             periods: store::list(&**c, scope, company, Kind::Period).await?,
             mappings: store::list(&**c, scope, company, Kind::Mapping).await?,
-            rates: store::list(&**c, scope, company, Kind::EmployeeRate).await?,
-            runs: store::list(&**c, scope, company, Kind::Run).await?,
+            rates,
+            runs,
         })
     }
     /// Every frozen run; requires VIEW on a live company. Newest run last.
     pub async fn runs(&self, db: &Db, scope: &Scope, company: i64) -> Result<Vec<Run>> {
         let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
-        self.runs_on(&**c, scope, company).await
+        let mut runs = self.runs_on(&**c, scope, company).await?;
+        for run in &mut runs {
+            crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+        }
+        Ok(runs)
     }
     /// One run with its frozen snapshot; requires VIEW on a live company.
     pub async fn run(&self, db: &Db, scope: &Scope, company: i64, run_id: i64) -> Result<Run> {
         let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
-        self.run_on(&**c, scope, company, run_id).await
+        let mut run = self.run_on(&**c, scope, company, run_id).await?;
+        crate::schedule::project_snapshot(&mut run.snapshot, |_| false);
+        Ok(run)
     }
     /// Runs on an already-authorized connection (the caller checked the grant).
     pub(crate) async fn runs_on(
@@ -652,7 +673,8 @@ impl Payroll {
             .mutations
             .begin(c, scope.mutation_context("people.payroll.lock_run"))
             .await?;
-        let result = self.lock_run_in(&mut tx, scope, company, run).await?;
+        let mut result = self.lock_run_in(&mut tx, scope, company, run).await?;
+        crate::schedule::project_snapshot(&mut result.snapshot, |_| false);
         tx.commit().await?;
         Ok(result)
     }

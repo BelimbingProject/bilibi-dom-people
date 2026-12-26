@@ -7,6 +7,13 @@
   ],
   "currency": "MYR",
   "minor_units": 2,
+  "covered_through": "2028-05-31",
+  "supplement": {
+    "label": "LINDUNG 24 Jam",
+    "opt_out_from": "2026-07-13",
+    "opt_out_through": "2026-08-31",
+    "payer_from": "2026-07-01"
+  },
   "profiles": {
     "local": {
       "label": "Citizen or PR under 60",
@@ -31,6 +38,7 @@
       }
     },
     "foreign": {
+      "mandatory_participation": true,
       "label": "Non-citizen, 2% EPF, SOCSO I",
       "schemes": {
         "EPF": "F",
@@ -38,6 +46,7 @@
       }
     },
     "foreign2": {
+      "mandatory_participation": true,
       "label": "Non-citizen, 2% EPF, SOCSO II",
       "schemes": {
         "EPF": "F",
@@ -110,6 +119,8 @@
     "https://www.kwsp.gov.my/documents/d/guest/third_schedule_from_-1-october-2025",
     "https://www.kwsp.gov.my/en/employer/responsibilities/mandatory-contribution",
     "https://www.perkeso.gov.my/en/rate-of-contribution.html",
+    "https://www.perkeso.gov.my/en/skim-kemalangan-bukan-bencana-kerja-lindung-24-jam",
+    "https://miri.anm.gov.my/images/JANM/AO/Sarawak/Miri/02-Berita/Tahun_2026/20261110/FAQ_LINDUNG24Jam_v_2.3%201.pdf",
     "https://www.perkeso.gov.my/images/lindung/lindung-24-jam/NewContributionRateIncludingSKBBK.pdf",
     "https://www.perkeso.gov.my/images/lindung/lindung-24-jam/FAQ_Skim_LINDUNG_24_Jam300526.pdf#page=3",
     "https://www.perkeso.gov.my/images/dokumen/151124-Rate%20Contribution%20ACT%20800.pdf",

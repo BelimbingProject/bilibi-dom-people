@@ -124,6 +124,8 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("schedule", "people.payroll.schedule.set"),
         ("employee_group", "people.payroll.schedule.set"),
         ("wage_basis", "people.payroll.schedule.set"),
+        ("manual_share", "people.payroll.schedule.set"),
+        ("participation", "people.payroll.schedule.set"),
         ("save_settings", "people.payroll.settings.replace"),
         ("create_classification", "people.payroll.classification.create"),
         ("create_item", "people.payroll.item.create"),

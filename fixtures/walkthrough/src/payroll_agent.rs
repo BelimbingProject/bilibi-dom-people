@@ -235,7 +235,7 @@ async fn run(url: &str) -> Result<()> {
     )?;
 
     // 2. run.create plan shows what will be frozen; an unknown period is refused.
-    let create = [op(
+    let mut create = [op(
         "people.payroll.run.create",
         json!({"company_id": crate::COMPANY, "period_id": period.id, "currency": "MYR"}),
     )];
@@ -266,6 +266,8 @@ async fn run(url: &str) -> Result<()> {
         unknown_period["valid"] == false,
         format!("expected an unknown period to fail the plan, got {unknown_period}"),
     )?;
+
+    create[0].input["expected"] = preview["expected"].clone();
 
     // 3. The commit reports created metadata and the new run's id.
     let committed = plans

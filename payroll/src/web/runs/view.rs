@@ -331,7 +331,7 @@ impl RunState {
                                 "employee",
                                 Html::text(&d.employee_id.map_or_else(
                                     || "all employees".into(),
-                                    |id| self.employee_label(id),
+                                    |id| id.to_string(),
                                 )),
                             )
                             .slot(

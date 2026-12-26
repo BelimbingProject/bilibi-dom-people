@@ -96,6 +96,7 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::ScheduleChoice,
         PayrollError::ScheduleDate,
         PayrollError::ScheduleConflict,
+        PayrollError::ScheduleChanged,
         PayrollError::InvalidItem,
         PayrollError::InvalidMapping,
         PayrollError::InvalidAttendanceMapping,
@@ -336,11 +337,11 @@ impl WriteHandler for PayrollWrite {
             let (company_id, mut planned) = match self.action {
                 "schedule" => {
                     let input = parse::<crate::schedule::Selection>(value)?;
-                    let election = facade()?
+                    facade()?
                         .select_schedule(client.sql_client().await?, scope, &input)
                         .await
                         .map_err(refusal)?;
-                    return Ok(json!({"company_id":input.company_id,"schedule":election}).into());
+                    return Ok(json!({"company_id":input.company_id,"choice":input.choice,"employee_id":input.employee_id,"item_id":input.item_id,"setting":input.setting,"effective_on":input.effective_on}).into());
                 }
                 "add_time" => {
                     let input = parse::<crate::time_pay::TimeInput>(value)?;
@@ -520,44 +521,22 @@ impl WriteHandler for PayrollWrite {
                         .as_str()
                         .ok_or(Error::Invalid)?
                         .to_owned();
-                    let (country, currencies) = payroll
-                        .configuration(connection, scope, company_id)
+                    let review = payroll
+                        .review_freeze(connection, scope, company_id, period_id, &currency)
                         .await
                         .map_err(refusal)?;
-                    if country.trim().is_empty() || !currencies.contains(&currency) {
-                        return Err(refusal(PayrollError::RunUnavailable));
-                    }
-                    payroll
-                        .places(connection, scope, &currency)
-                        .await
-                        .map_err(refusal)?;
-                    let runs = payroll
-                        .runs_on(connection, scope, company_id)
-                        .await
-                        .map_err(refusal)?;
-                    if runs
-                        .iter()
-                        .any(|r| r.period_id == period_id && r.currency == currency)
+                    let input = parse::<FreezeInput>(value)?;
+                    if input
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| expected != &review.expected)
                     {
-                        return Err(refusal(PayrollError::RunUnavailable));
+                        return Err(refusal(PayrollError::ScheduleChanged));
                     }
-                    let period = payroll
-                        .period_on(connection, scope, company_id, period_id)
-                        .await
-                        .map_err(refusal)?;
-                    let election = payroll
-                        .election(connection, scope, company_id)
-                        .await
-                        .map_err(refusal)?;
-                    if election
-                        .freeze(&country, &currency, &period)
-                        .map_err(refusal)?
-                        .is_some()
-                    {
-                        planned["schedule"] = json!(election);
-                    }
-                    planned["period"] = json!(period);
-                    planned["country"] = json!(country);
+                    planned["schedule"] = json!(review.schedule_label);
+                    planned["expected"] = json!(review.expected);
+                    planned["period"] = json!(review.period);
+                    planned["country"] = json!(review.country);
                 }
                 "lock" | "calculate" | "intake" | "intake_mapped" | "intake_attendance" => {
                     let run_id = planned["run_id"].as_i64().ok_or(Error::Invalid)?;
@@ -566,6 +545,32 @@ impl WriteHandler for PayrollWrite {
                         .await
                         .map_err(refusal)?;
                     planned["run"] = run_plan(&run);
+                    use crate::intake::{reviewed_input, Mapped};
+                    let details = &planned["contribution"];
+                    if details.is_object() {
+                        let required = |key: &str| details[key].as_str().ok_or(Error::Invalid);
+                        let mapping = match self.action {
+                            "intake_mapped" => Some(Mapped::Source(
+                                required("source_kind")?,
+                                required("mapping_source")?,
+                            )),
+                            "intake_attendance" => {
+                                Some(Mapped::Attendance(required("mapping_source")?))
+                            }
+                            _ => None,
+                        };
+                        let input = contribution(
+                            details["employee_id"].as_i64().ok_or(Error::Invalid)?,
+                            details["item_id"].as_i64().unwrap_or_default(),
+                            required("source_key")?.to_owned(),
+                            required("evidence")?.to_owned(),
+                            required("on_date")?,
+                            required("units")?,
+                            required("direction")?.to_owned(),
+                        )?;
+                        reviewed_input(&run, &input, mapping).map_err(refusal)?;
+                    }
+
                     if self.action == "calculate" && run.locked_at.is_some() {
                         let review = payroll
                             .review_finish(
@@ -665,11 +670,11 @@ impl WriteHandler for PayrollWrite {
             match self.action {
                 "schedule" => {
                     let input = parse::<crate::schedule::Selection>(value)?;
-                    let election = payroll
+                    payroll
                         .save_schedule(tx, scope, &input)
                         .await
                         .map_err(refusal)?;
-                    Ok(json!({"company_id":input.company_id,"schedule":election}).into())
+                    Ok(json!({"company_id":input.company_id,"outcome":"saved"}).into())
                 }
                 "add_time" => {
                     let input = parse::<crate::time_pay::TimeInput>(value)?;
@@ -823,16 +828,22 @@ impl WriteHandler for PayrollWrite {
                 }
                 "freeze" => {
                     let input = parse::<FreezeInput>(value)?;
-                    let row = payroll
+                    let expected = input
+                        .expected
+                        .as_deref()
+                        .ok_or_else(|| refusal(PayrollError::ScheduleChanged))?;
+                    let mut row = payroll
                         .freeze_setup_in(
                             tx,
                             scope,
                             input.company_id,
                             input.period_id,
                             &input.currency,
+                            Some(expected),
                         )
                         .await
                         .map_err(refusal)?;
+                    crate::schedule::project_snapshot(&mut row.snapshot, |_| false);
                     let receipt = json!({"id": row.id, "outcome": "saved"});
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
@@ -840,10 +851,11 @@ impl WriteHandler for PayrollWrite {
                 }
                 "lock" => {
                     let input = parse::<RunInput>(value)?;
-                    let row = payroll
+                    let mut row = payroll
                         .lock_run_in(tx, scope, input.company_id, input.run_id)
                         .await
                         .map_err(refusal)?;
+                    crate::schedule::project_snapshot(&mut row.snapshot, |_| false);
                     let receipt = json!({"id": row.id, "outcome": "saved"});
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
@@ -858,7 +870,8 @@ impl WriteHandler for PayrollWrite {
                         .calculate_in(tx, scope, input.company_id, input.run_id, Some(&expected))
                         .await
                         .map_err(refusal)?;
-                    let (row, receipt) = saved(row, |row| row.id);
+                    let (mut row, receipt) = saved(row, |row| row.id);
+                    crate::schedule::project_snapshot(&mut row["snapshot"]["setup"], |_| false);
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)

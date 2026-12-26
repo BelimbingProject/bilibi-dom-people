@@ -112,9 +112,19 @@ impl PdfOwner for DocumentOwner {
                     )));
                     continue;
                 }
+                let rate = line
+                    .rate
+                    .as_deref()
+                    .ok_or(artifacts::Error::InvalidDocument)?;
                 let operands = match line.hourly_minutes {
-                    Some(minutes) => format!("({minutes} min / 60) x {}", line.rate),
-                    None => format!("{} x {}", line.units, shown(&line.rate)),
+                    Some(minutes) => format!("({minutes} min / 60) x {rate}"),
+                    None => format!(
+                        "{} x {}",
+                        line.units
+                            .as_deref()
+                            .ok_or(artifacts::Error::InvalidDocument)?,
+                        shown(rate)
+                    ),
                 };
                 blocks.push(pdf::Block::Text(format!(
                     "Employee {} / item {} / {}: {} = {}",
@@ -168,9 +178,9 @@ struct Line {
     statutory_code: Option<String>,
     wages: Option<String>,
     direction: String,
-    units: String,
+    units: Option<String>,
     hourly_minutes: Option<i32>,
-    rate: String,
+    rate: Option<String>,
     amount: String,
 }
 #[derive(Deserialize)]

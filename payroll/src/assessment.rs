@@ -9,7 +9,7 @@ use bilibi_database::Error;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 struct Frozen {
@@ -19,6 +19,41 @@ struct Frozen {
     tables: BTreeMap<String, Table>,
     bases: BTreeMap<String, Basis>,
     ordinary: String,
+    #[serde(default)]
+    base_tables: BTreeMap<String, String>,
+    #[serde(default)]
+    without_supplement: BTreeSet<i64>,
+}
+
+impl Frozen {
+    fn table_for(&self, employee: i64, scheme: &str) -> Result<Option<&str>> {
+        let policy = &self.election;
+        let profile = policy.employees.get(&employee).unwrap_or(&policy.profile);
+        let schemes = &self.profiles.get(profile).ok_or(Error::Internal)?.schemes;
+        Ok(schemes.get(scheme).map(|table| {
+            if self.without_supplement.contains(&employee) {
+                self.base_tables.get(table).unwrap_or(table).as_str()
+            } else {
+                table.as_str()
+            }
+        }))
+    }
+}
+
+pub(super) fn check_manual_share(run: &crate::Run, input: &crate::NewContribution) -> Result<()> {
+    if !matches!(input.direction.as_str(), "deduction" | "employer") {
+        return Ok(());
+    }
+    let Some(schedule) = run.snapshot.get("schedule") else {
+        return Ok(());
+    };
+    let policy: Frozen = store::decode(schedule.clone())?;
+    if let Some(scheme) = policy.election.manual_shares.get(&input.item_id) {
+        if policy.table_for(input.employee_id, scheme)?.is_some() {
+            return Err(PayrollError::ScheduleConflict);
+        }
+    }
+    Ok(())
 }
 
 impl Table {
@@ -83,9 +118,7 @@ pub(super) fn apply(
         if wages.is_zero() {
             continue;
         }
-        let profile = policy.employees.get(&employee).unwrap_or(&policy.profile);
-        let schemes = &frozen.profiles.get(profile).ok_or(Error::Internal)?.schemes;
-        let Some(table) = schemes.get(code) else {
+        let Some(table) = frozen.table_for(employee, code)? else {
             continue;
         };
         let [employer, employee_share] = frozen
@@ -105,7 +138,7 @@ pub(super) fn apply(
                 .check(amount)
                 .map_err(|_| PayrollError::DecimalRange)?
                 .to_string();
-            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":places.check(wages).map_err(|_|PayrollError::DecimalRange)?.to_string(),"direction":direction,"amount":value,"units":"1","rate":value}));
+            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":places.check(wages).map_err(|_|PayrollError::DecimalRange)?.to_string(),"direction":direction,"amount":value}));
         }
     }
     Ok(())

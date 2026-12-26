@@ -79,7 +79,8 @@ pub(super) async fn verify(
         ("extra", "Overtime", "overtime"),
         ("annual", "Annual bonus", "bonus"),
         ("travel", "Travel reimbursement", "excluded"),
-        ("epf", "Old manual contribution", ""),
+        ("EPF_EMPLOYEE", "Old manual contribution", ""),
+        ("EIS_EMPLOYEE", "Manual insurance share", ""),
     ] {
         let item = payroll
             .create_item(
@@ -112,6 +113,22 @@ pub(super) async fn verify(
         items.push(item.id);
     }
 
+    for (item, scheme) in [(items[4], "EPF"), (items[5], "EIS")] {
+        plans.commit(
+            db, manager, authority,
+            &change(json!({"company_id":COMPANY,"choice":scheme,"item_id":item,"setting":"manual_share"})),
+        ).await.map_err(fail)?;
+    }
+    let ordinary = change(json!({"company_id":COMPANY,"choice":"wages","item_id":items[0]}));
+    if plans
+        .preview(db, authority, &ordinary)
+        .await
+        .map_err(fail)?["valid"]
+        != false
+    {
+        return Err(fail("explicit ordinary-wages exception accepted"));
+    }
+
     // Each pair is the employer and employee share in sen. Order is EPF,
     // SOCSO and EIS. Zero shares must not create artificial result rows.
     for (month, group, wage, expected) in [
@@ -126,7 +143,10 @@ pub(super) async fn verify(
         (10, "", 671080, [81600, 74800, 10415, 7440, 1190, 1190]),
         (11, "", 2125000, [255050, 233750, 10415, 7440, 1190, 1190]),
         // December adds 200 overtime, 50 annual bonus and a reimbursement.
-        (12, "", 320000, [42400, 35900, 5865, 4190, 670, 670]),
+        (12, "", 320000, [42400, 35900, 5865, 1675, 670, 670]),
+        (13, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
+        (14, "", 325000, [42400, 35900, 5685, 1625, 650, 650]),
+        (15, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
     ] {
         if matches!(month, 7..=10) {
             plans
@@ -139,7 +159,22 @@ pub(super) async fn verify(
                 .await
                 .map_err(fail)?;
         }
-        let start = date(2026, month, 1);
+        if (13..=15).contains(&month) {
+            let choice = if month == 14 {
+                "other_employer"
+            } else {
+                "this_employer"
+            };
+            plans.commit(
+                db, manager, authority,
+                &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":choice,"setting":"participation","effective_on":format!("2027-{:02}-15", month - 12)})),
+            ).await.map_err(fail)?;
+        }
+        let start = if month <= 12 {
+            date(2026, month, 1)
+        } else {
+            date(2027, month - 12, 1)
+        };
         let end = start.last_of_month();
         let period = payroll
             .create_period(
@@ -147,7 +182,7 @@ pub(super) async fn verify(
                 manager,
                 COMPANY,
                 &NewPeriod {
-                    code: format!("2026-{month:02}"),
+                    code: start.to_string()[..7].to_owned(),
                     starts_on: start,
                     ends_on: end,
                     pay_on: end,
@@ -155,6 +190,27 @@ pub(super) async fn verify(
             )
             .await
             .map_err(fail)?;
+        if month == 12 {
+            let mut create = [PlannedOperation {
+                key: "people.payroll.run.create".into(),
+                input: json!({"company_id":COMPANY,"period_id":period.id,"currency":"MYR"}),
+            }];
+            let preview = plans.preview(db, authority, &create).await.map_err(fail)?;
+            create[0].input["expected"] =
+                preview["results"][0]["preview"]["result"]["expected"].clone();
+            if !create[0].input["expected"].is_string() {
+                return Err(fail("missing schedule review"));
+            }
+            plans.commit(
+                db, manager, authority,
+                &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":"opt_out","setting":"participation","effective_on":"2026-08-20"})),
+            ).await.map_err(fail)?;
+            if plans.preview(db, authority, &create).await.map_err(fail)?["valid"] != false {
+                return Err(fail(
+                    "the reviewed schedule survived an employee election change",
+                ));
+            }
+        }
         let run = payroll
             .freeze_setup(db, manager, COMPANY, period.id, "MYR")
             .await
@@ -175,20 +231,49 @@ pub(super) async fn verify(
             .await
             .map_err(fail)?;
         if month == 2 {
-            let manual = NewContribution {
-                employee_id,
-                item_id: items[4],
-                source_key: "manual".into(),
-                evidence: "Already scheduled".into(),
-                on_date: start,
-                units: Decimal::ONE,
-                direction: "deduction".into(),
-            };
-            if !matches!(
-                payroll.intake(db, manager, COMPANY, run.id, &manual).await,
-                Err(bilibi_people_payroll::PayrollError::ScheduleConflict)
-            ) {
-                return Err(fail("duplicate manual share allowed"));
+            for direction in ["deduction", "employer"] {
+                let manual = NewContribution {
+                    employee_id,
+                    item_id: items[4],
+                    source_key: format!("manual-{direction}"),
+                    evidence: "Already scheduled".into(),
+                    on_date: start,
+                    units: Decimal::ONE,
+                    direction: direction.into(),
+                };
+                let plan = [PlannedOperation {
+                    key: "people.payroll.run.intake".into(),
+                    input: json!({"company_id":COMPANY,"run_id":run.id,"employee_id":employee_id,
+                        "item_id":items[4],"source_key":manual.source_key,"evidence":manual.evidence,
+                        "on_date":start.to_string(),"units":"1","direction":direction}),
+                }];
+                if plans.preview(db, authority, &plan).await.map_err(fail)?["valid"] != false
+                    || !matches!(
+                        payroll.intake(db, manager, COMPANY, run.id, &manual).await,
+                        Err(bilibi_people_payroll::PayrollError::ScheduleConflict)
+                    )
+                {
+                    return Err(fail("duplicate manual share allowed"));
+                }
+            }
+        }
+        if month == 9 {
+            let manual = [PlannedOperation {
+                key: "people.payroll.run.intake".into(),
+                input: json!({"company_id":COMPANY,"run_id":run.id,"employee_id":employee_id,
+                    "item_id":items[5],"source_key":"foreign-manual","evidence":"Unscheduled scheme",
+                    "on_date":start.to_string(),"units":"1","direction":"deduction"}),
+            }];
+            let prohibited = change(json!({"company_id":COMPANY,"employee_id":employee_id,
+                "choice":"opt_out","setting":"participation","effective_on":"2026-08-20"}));
+            if plans.preview(db, authority, &manual).await.map_err(fail)?["valid"] != true
+                || plans
+                    .preview(db, authority, &prohibited)
+                    .await
+                    .map_err(fail)?["valid"]
+                    != false
+            {
+                return Err(fail("incorrect coverage checks for the foreign group"));
             }
         }
         let mut earnings = vec![wage - 100, 100];
@@ -252,6 +337,19 @@ pub(super) async fn verify(
                 Some("EIS") => 4,
                 _ => return Err(fail(row)),
             };
+            let wage_basis = if month == 12 {
+                if k == 0 {
+                    "3250.00".into()
+                } else {
+                    "3400.00".into()
+                }
+            } else {
+                Decimal::new(wage, 2).to_string()
+            };
+            if row["wages"] != wage_basis || row.get("units").is_some() || row.get("rate").is_some()
+            {
+                return Err(fail(format!("incorrect statutory line: {row}")));
+            }
             let i = k + usize::from(row["direction"] == "deduction");
             let amount = Decimal::from_str_exact(row["amount"].as_str().ok_or(Error::Invalid)?)
                 .map_err(fail)?;
@@ -267,6 +365,34 @@ pub(super) async fn verify(
             }
             actual[i] = i64::try_from(amount.mantissa()).map_err(fail)?;
         }
+        let reviewed = preview["results"][0]["preview"]["result"]["statutory"]
+            .as_array()
+            .ok_or_else(|| fail("missing statutory review amounts"))?;
+        for (code, amounts) in ["EPF", "SOCSO", "EIS"]
+            .into_iter()
+            .zip(expected.chunks_exact(2))
+        {
+            let [employer, deduction] = [amounts[0], amounts[1]];
+            let entry = reviewed.iter().find(|row| row["code"] == code);
+            if employer == 0 && deduction == 0 {
+                if entry.is_some() {
+                    return Err(fail(format!("unexpected {code} share in preview")));
+                }
+            } else if !entry.is_some_and(|row| {
+                [("employer", employer), ("deduction", deduction)]
+                    .into_iter()
+                    .all(|(key, amount)| {
+                        row[key]
+                            .as_str()
+                            .and_then(|text| Decimal::from_str_exact(text).ok())
+                            == Some(Decimal::new(amount, 2))
+                    })
+            }) {
+                return Err(fail(format!(
+                    "incorrect {code} shares in preview: {entry:?}"
+                )));
+            }
+        }
         let net = Decimal::new(
             earnings.iter().sum::<i64>() - expected[1] - expected[3] - expected[5],
             2,
@@ -281,7 +407,9 @@ pub(super) async fn verify(
             || calc.digest != replay.digest
             || preview["results"][0]["preview"]["result"]["net"] != net
         {
-            return Err(fail(format!("month {month}: {actual:?} != {expected:?}, totals {results} expected net {net}, employer {employer}")));
+            return Err(fail(format!(
+                "month {month}: {actual:?} != {expected:?}, totals {results} expected net {net}, employer {employer}"
+            )));
         }
         if month == 6 {
             plans
@@ -307,13 +435,58 @@ pub(super) async fn verify(
                     .read_document(db, manager, COMPANY, &document.artifact_id)
                     .await
                     .map_err(fail)?;
-                if !pdf.bytes.starts_with(b"%PDF-") {
-                    return Err(fail("expected a payslip PDF"));
+                let path = out.join("monthly-payslip.pdf");
+                fs::write(&path, pdf.bytes).map_err(fail)?;
+                let text = std::process::Command::new("pdftotext")
+                    .arg(&path)
+                    .arg("-")
+                    .output()
+                    .map_err(fail)?;
+                if !text.status.success() {
+                    return Err(fail(String::from_utf8_lossy(&text.stderr)));
                 }
-                fs::write(out.join("monthly-payslip.pdf"), pdf.bytes).map_err(fail)?;
+                let text = String::from_utf8_lossy(&text.stdout);
+                let text = text.replace([',', '\u{202f}', '\u{a0}'], "");
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for line in [
+                    "EPF / deduction on 3250.00: 359.00",
+                    "EPF / employer on 3250.00: 424.00",
+                    "SOCSO / deduction on 3400.00: 16.75",
+                    "SOCSO / employer on 3400.00: 58.65",
+                    "EIS / deduction on 3400.00: 6.70",
+                    "EIS / employer on 3400.00: 6.70",
+                ] {
+                    if !text.contains(line) {
+                        return Err(fail(format!("missing payslip line {line}: {text}")));
+                    }
+                }
             }
         }
         println!("Published shares proved for {start}: net {net}, employer {employer}");
     }
+    let outside = date(2028, 6, 1);
+    let period = payroll
+        .create_period(
+            db,
+            manager,
+            COMPANY,
+            &NewPeriod {
+                code: "2028-06".into(),
+                starts_on: outside,
+                ends_on: outside.last_of_month(),
+                pay_on: outside.last_of_month(),
+            },
+        )
+        .await
+        .map_err(fail)?;
+    if !matches!(
+        payroll
+            .freeze_setup(db, manager, COMPANY, period.id, "MYR")
+            .await,
+        Err(bilibi_people_payroll::PayrollError::ScheduleDate)
+    ) {
+        return Err(fail("the Phase 1 tables were accepted beyond May 2028"));
+    }
+
     Ok(())
 }

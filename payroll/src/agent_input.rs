@@ -79,6 +79,7 @@ pub(crate) struct FreezeInput {
     pub(crate) company_id: i64,
     pub(crate) period_id: i64,
     pub(crate) currency: String,
+    pub(crate) expected: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,9 +145,11 @@ pub(crate) struct AllowanceInput {
 pub(crate) fn schedule_schema() -> Value {
     json!({"type":"object","required":["company_id","choice"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "choice":{"type":"string","description":"Profile key from payroll setup for the company or employee, or basis key for one item. Empty turns off the company schedule or restores the selected default."},
+        "choice":{"type":"string","description":"Profile key, wage basis, manual share scheme, or recorded participation choice. Empty clears the selected setting."},
         "employee_id":{"type":"integer","minimum":1},
-        "item_id":{"type":"integer","minimum":1}
+        "item_id":{"type":"integer","minimum":1},
+        "setting":{"enum":["manual_share","participation"]},
+        "effective_on":{"type":"string","format":"date","description":"For participation, the recorded filing or effective date. Choices are opt_out, other_employer and this_employer."}
     }})
 }
 pub(crate) fn settings_schema() -> Value {
@@ -219,7 +222,8 @@ pub(crate) fn freeze_schema() -> Value {
     json!({"type":"object","required":["company_id","period_id","currency"],"properties":{
         "company_id":{"type":"integer","minimum":1},
         "period_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
-        "currency":{"type":"string","maxLength":3}
+        "currency":{"type":"string","maxLength":3},
+        "expected":{"type":"string","description":"Use the expected value from the run creation preview when committing."}
     }})
 }
 pub(crate) fn run_schema() -> Value {

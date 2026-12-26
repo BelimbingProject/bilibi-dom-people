@@ -35,6 +35,7 @@ pub(super) const SETUP: Operation = Operation {
         "from": page::date("Only periods, items, classifications and mappings in force on or after this day."),
         "to": page::date("Only periods, items, classifications and mappings in force on or before this day."),
         "currency": page::query("Only pay items in this three-letter currency."),
+        "employee_id": page::id("Only show coverage exceptions for this employee."),
     })),
     output: || page::returns("company_id, country, currencies, schedule, contribution_choices (profiles and pay item bases for people.payroll.schedule.set), periods [{id, code, starts_on, ends_on, pay_on, runs: [{run_id, currency, locked}], currencies_without_run, next}], items [{id, code, name, classification_id, classification, currency, amount, effective_from, effective_to}], classifications, mappings [{id, source_kind, source_key, source, item_id, item, effective_from, effective_to}], sources {leave, claims: [{key, name, active}]} and employees [{id, name}]. Employees' own rates are in people.payroll.employee_rate.list."),
     handler: Handler::Read(&SETUP_READ),
@@ -130,7 +131,10 @@ fn setup<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFut
         let payroll = facade()?;
         let company = PageCompany::of(db, scope, input, VIEW).await?;
         let id = company.id();
-        let setup = payroll.setup(db, scope, id).await.map_err(refusal)?;
+        let mut setup = payroll.setup(db, scope, id).await.map_err(refusal)?;
+        if let Some(id) = input["employee_id"].as_i64() {
+            setup.schedule.retain_employees(|employee| employee == id);
+        }
         let sources = payroll.sources(db, scope, id).await.map_err(refusal)?;
         let manages = payroll.allowed(db, scope, id, MANAGE).await;
         let employees = employees(payroll, db, scope, id).await?;
@@ -288,6 +292,9 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
         page::of_company(&mut head, &company);
         let mut answer = head.remove(0);
         let mut snapshot = output.run.snapshot.clone();
+        if let Some(id) = input["employee_id"].as_i64() {
+            crate::schedule::project_snapshot(&mut snapshot, |employee| employee == id);
+        }
         if let Some(snapshot) = snapshot.as_object_mut() {
             snapshot.remove("employee_rates");
             if let Some(data) = snapshot.get_mut("schedule").and_then(Value::as_object_mut) {
@@ -317,7 +324,16 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
                 .into_iter()
                 .flatten()
                 .filter(|line| line.get("statutory_code").is_some())
-                .cloned()
+                .map(|line| {
+                    json!({
+                        "employee_id":line["employee_id"],
+                        "statutory_code":line["statutory_code"],
+                        "table":line["table"],
+                        "wages":line["wages"],
+                        "direction":line["direction"],
+                        "amount":line["amount"],
+                    })
+                })
                 .collect();
             let lines: BTreeMap<_, _> = result["lines"]
                 .as_array()

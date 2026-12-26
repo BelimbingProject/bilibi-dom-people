@@ -11,11 +11,19 @@ pub(super) fn input(company: i64, event: &str, d: &Draft) -> crate::Result<Value
     };
     let mut value = json!({"company_id":company,"choice":choice});
     let target = match event {
-        "employee_group" => "employee_id",
-        "wage_basis" => "item_id",
+        "employee_group" | "participation" => "employee_id",
+        "wage_basis" | "manual_share" => "item_id",
         _ => return Ok(value),
     };
     value[target] = json!(d.id(target).ok_or(PayrollError::ScheduleChoice)?);
+    match event {
+        "manual_share" => value["setting"] = json!("manual_share"),
+        "participation" => {
+            value["setting"] = json!("participation");
+            value["effective_on"] = json!(d.date("effective_on")?.to_string());
+        }
+        _ => {}
+    }
     Ok(value)
 }
 
@@ -111,6 +119,20 @@ impl State {
                     .slot("choice", Html::text(&basis_label(&BOOK.bases[key]))),
             );
         }
+        for (id, code) in &election.manual_shares {
+            overrides.push(
+                row("manual-share", *id)
+                    .slot("name", Html::text(&setup::item_name(&data.items, *id)))
+                    .slot("choice", Html::text(&format!("Manual share · {code}"))),
+            );
+        }
+        for (index, (id, on, status)) in election.participation_rows().enumerate() {
+            overrides.push(
+                row("participation", index as i64)
+                    .slot("name", Html::text(&self.employee_label(id)))
+                    .slot("choice", Html::text(&format!("{status} · {on}"))),
+            );
+        }
         if !overrides.is_empty() {
             body.push(&self.tables["exceptions"].render(
                 "Exceptions",
@@ -145,18 +167,59 @@ impl State {
                     picker,
                     "Save employee group",
                 )?);
+                let mut picker = self.picker(
+                    "participation",
+                    "employee_id",
+                    "Employee",
+                    self.employees
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id))
+                        .collect(),
+                    "",
+                )?;
+                picker.push(&self.picker(
+                    "participation",
+                    "choice",
+                    &BOOK.supplement.label,
+                    vec![
+                        Choice::new("Opted out", "opt_out"),
+                        Choice::new("Another employer pays", "other_employer"),
+                        Choice::new("This employer pays", "this_employer"),
+                        Choice::new("Remove recorded choice", "default"),
+                    ],
+                    "",
+                )?);
+                body.push(&self.form_with_extra(
+                    "payroll-participation",
+                    "participation",
+                    vec![
+                            self.field(
+                                "participation",
+                                "record",
+                                "effective_on",
+                                "Recorded effective date",
+                            )
+                            .kind(InputKind::Date)
+                            .required(),
+                        ],
+                    picker,
+                    "Save participation",
+                )?);
             }
-            let items: Vec<_> = data
-                .items
-                .iter()
-                .filter(|i| i.currency == BOOK.currency)
-                .map(|i| {
-                    Choice::new(&i.name, i.id.to_string())
-                        .detail(format!("{} · {}", i.code, i.effective_from))
-                })
-                .collect();
-            if !items.is_empty() {
-                let mut picker = self.picker("wage_basis", "item_id", "Pay item", items, "")?;
+            let items = || {
+                data.items
+                    .iter()
+                    .filter(|i| i.currency == BOOK.currency)
+                    .map(|i| {
+                        Choice::new(&i.name, i.id.to_string())
+                            .detail(format!("{} · {}", i.code, i.effective_from))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let wage_items = items();
+            if !wage_items.is_empty() {
+                let mut picker =
+                    self.picker("wage_basis", "item_id", "Pay item", wage_items, "")?;
                 picker.push(
                     &self.picker(
                         "wage_basis",
@@ -185,6 +248,28 @@ impl State {
                     vec![],
                     picker,
                     "Save wage basis",
+                )?);
+                let mut picker = self.picker("manual_share", "item_id", "Pay item", items(), "")?;
+                let mut schemes = vec![Choice::new("Clear scheme mapping", "default")];
+                schemes.extend(
+                    BOOK.bases[&BOOK.ordinary]
+                        .schemes
+                        .iter()
+                        .map(|code| Choice::new(code, code)),
+                );
+                picker.push(&self.picker(
+                    "manual_share",
+                    "choice",
+                    "Manual share scheme",
+                    schemes,
+                    "",
+                )?);
+                body.push(&self.form_with_extra(
+                    "payroll-manual-share",
+                    "manual_share",
+                    vec![],
+                    picker,
+                    "Save scheme mapping",
                 )?);
             }
         }
