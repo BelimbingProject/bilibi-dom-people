@@ -118,6 +118,11 @@ impl Payroll {
             }
             let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
             let units = if hourly {
+                if minutes == 0 {
+                    return Err(problem(&format!(
+                        "Check the time on {date} before adding hourly pay."
+                    )));
+                }
                 // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
                 bilibi_currency::Places::new(6)
                     .line(Decimal::from(minutes) / Decimal::from(60), Decimal::ONE)
@@ -133,7 +138,7 @@ impl Payroll {
             };
             let detail = format!("{origin} #{} · {minutes} min", day.source_id);
             let evidence = if hourly {
-                format!("{detail} · hourly")
+                format!("{origin} · hourly")
             } else {
                 format!("{origin} · daily")
             };

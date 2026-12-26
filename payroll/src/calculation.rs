@@ -7,7 +7,7 @@ use crate::{
 use bilibi_database::{Db, MutationTransaction};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 impl Payroll {
     /// Calculate once; a retry returns the stored calculation without audit writes.
     pub async fn calculate(
@@ -55,59 +55,33 @@ impl Payroll {
         if inputs.is_empty() {
             return Err(PayrollError::NoContributions);
         }
-        let (time, manual): (Vec<_>, Vec<_>) = inputs.iter().partition(|input| {
-            input.hourly_minutes.is_some()
-                || crate::time_pay::daily_time_evidence(
-                    &input.source_key,
-                    &input.evidence,
-                    input.employee_id,
-                    &input.on_date,
-                )
-        });
-        let ids: Vec<_> = manual
-            .into_iter()
-            .map(|i| i.employee_id)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for page in ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
-            let current = self
-                .workforce
-                .working_employee_ids_on(tx.sql(), scope, company, page)
-                .await?
-                .require_current()
-                .map_err(|f| PayrollError::NotCurrent(f.0))?;
-            if current.len() != page.len() {
-                return Err(PayrollError::EmployeeNotFound);
-            }
+        // Previously accepted earnings and reimbursements must remain payable
+        // after the employee leaves, just like their time in the same run.
+        let period = crate::time_pay::run_dates(&run)?;
+        let mut dates_by_employee = BTreeMap::<_, Vec<_>>::new();
+        for input in &inputs {
+            let date = input
+                .on_date
+                .parse::<jiff::civil::Date>()
+                .map_err(|_| Error::Internal)?;
+            dates_by_employee
+                .entry(input.employee_id)
+                .or_default()
+                .push(date);
         }
-        if !time.is_empty() {
-            let period = crate::time_pay::run_dates(&run)?;
-            let mut dates_by_employee = BTreeMap::<_, Vec<_>>::new();
-            for input in time {
-                let date = input
-                    .on_date
-                    .parse::<jiff::civil::Date>()
-                    .map_err(|_| Error::Internal)?;
-                dates_by_employee
-                    .entry(input.employee_id)
-                    .or_default()
-                    .push(date);
-            }
-            let ids: Vec<_> = dates_by_employee.keys().copied().collect();
-            for page in ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
-                let working = self
-                    .workforce
-                    .working_dates(tx.sql(), scope, company, page, period)
-                    .await?;
-                for id in page {
-                    let dates = working.get(id).ok_or(PayrollError::EmployeeNotFound)?;
-                    if dates_by_employee[id]
-                        .iter()
-                        .any(|date| !dates.contains(date))
-                    {
-                        return Err(PayrollError::EmployeeNotFound);
-                    }
+        let ids: Vec<_> = dates_by_employee.keys().copied().collect();
+        for page in ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
+            let working = self
+                .workforce
+                .working_dates(tx.sql(), scope, company, page, period)
+                .await?;
+            for id in page {
+                let dates = working.get(id).ok_or(PayrollError::EmployeeNotFound)?;
+                if dates_by_employee[id]
+                    .iter()
+                    .any(|date| !dates.contains(date))
+                {
+                    return Err(PayrollError::EmployeeNotFound);
                 }
             }
         }

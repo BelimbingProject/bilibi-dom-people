@@ -39,14 +39,9 @@ impl Attendance {
         if working.len() != employees.len() {
             return Err(AttendanceError::NotFound);
         }
-        let (query, templates, max_seconds) = match source {
-            TimeSource::Clock => {
-                let company =
-                    crate::access::current_company(&self.workforce, client, scope, company).await?;
-                let rules = crate::rules::read(client, &self.settings, scope, &company).await?;
-                (CLOCK, vec![], rules.max_shift_hours * 3600)
-            }
-            TimeSource::Roster => (ROSTER, shifts::list(client, scope, company).await?, 0),
+        let (query, templates) = match source {
+            TimeSource::Clock => (CLOCK, vec![]),
+            TimeSource::Roster => (ROSTER, shifts::list(client, scope, company).await?),
         };
         let rows = client
             .query(
@@ -78,7 +73,7 @@ impl Attendance {
                 TimeSource::Clock => worked(
                     &row.get::<_, Vec<String>>(3),
                     &row.get::<_, Vec<i64>>(4),
-                    max_seconds,
+                    row.get(5),
                     day,
                     intervals.entry(employee_id).or_default(),
                 ),
@@ -87,7 +82,7 @@ impl Attendance {
                 employee_id,
                 on_date: row.get(1),
                 source_id: row.get(2),
-                minutes: minutes.filter(|m| *m > 0),
+                minutes,
             });
         }
         for spans in intervals.values_mut() {
@@ -121,7 +116,7 @@ impl Attendance {
 fn worked(
     events: &[String],
     seconds: &[i64],
-    max_seconds: i64,
+    ready: bool,
     day: usize,
     spans: &mut Vec<(i64, i64, usize)>,
 ) -> Option<i32> {
@@ -129,7 +124,7 @@ fn worked(
     let mut work_start = None;
     let mut pause = None;
     let mut total = 0;
-    let mut valid = true;
+    let mut valid = ready;
     for (kind, &at) in events.iter().zip(seconds) {
         match kind.as_str() {
             "in" => {
@@ -141,7 +136,7 @@ fn worked(
             "out" => {
                 if let Some(start) = shift_start.take().filter(|start| at > *start) {
                     spans.push((start, at, day));
-                    valid &= at - start <= max_seconds;
+
                     if let Some(from) = work_start {
                         total += at - from;
                     } else {
@@ -168,7 +163,15 @@ fn worked(
             _ => valid = false,
         }
     }
-    if !valid || shift_start.is_some() {
+    if let Some(start) = shift_start {
+        // Even an unfinished day proves a span up to its last punch.
+        // Include that span in overlap detection across the period boundary.
+        if let Some(&end) = seconds.last().filter(|&&at| at > start) {
+            spans.push((start, end, day));
+        }
+        return None;
+    }
+    if !valid || total <= 0 {
         return None;
     }
     i32::try_from(total / 60).ok()
@@ -181,7 +184,8 @@ const ROSTER: &str =
       AND on_date BETWEEN $4::text::date AND $5::text::date ORDER BY employee_id,on_date";
 const CLOCK: &str = "SELECT d.employee_id, to_char(d.on_date,'YYYY-MM-DD'), d.id,
     array_agg(f.event_type::text ORDER BY f.occurred_at,f.id),
-    array_agg(extract(epoch FROM f.occurred_at)::bigint ORDER BY f.occurred_at,f.id)
+    array_agg(extract(epoch FROM f.occurred_at)::bigint ORDER BY f.occurred_at,f.id),
+    d.status='ready_for_review'
     FROM people_attendance_daily_summaries d JOIN people_attendance_clock_facts f
       ON f.tenant_id=d.tenant_id AND f.company_id=d.company_id AND f.day_id=d.id
     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.employee_id=ANY($3)

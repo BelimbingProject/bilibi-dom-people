@@ -42,6 +42,7 @@ mod employments;
 mod positions;
 mod read_result;
 mod web;
+mod working_dates;
 mod workspace_directory;
 pub use workspace_directory::{
     DirectoryEmployee, EmploymentType, SupervisorChoice, SUPERVISOR_CHOICES,
@@ -236,11 +237,6 @@ pub struct Employee {
     pub display_name: String,
     pub email: Option<String>,
     pub supervisor_reference: Option<Reference>,
-}
-
-struct WorkingEmployment {
-    row: employments::Row_,
-    dates: std::ops::RangeInclusive<Date>,
 }
 
 /// People's employment facts for one employee: the row of
@@ -591,93 +587,6 @@ impl Workforce {
         Ok(ReadResult::current(
             rows.into_iter().map(|row| row.employment.id).collect(),
         ))
-    }
-
-    async fn employments_working_during(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        company_id: i64,
-        ids: Option<&[i64]>,
-        (from, to): (Date, Date),
-    ) -> Result<(CompanySummary, Vec<String>, Vec<WorkingEmployment>)> {
-        let company = live_company(client, scope, company_id).await?;
-        let working = self
-            .company_working_statuses(client, scope, &company)
-            .await?;
-        let statuses = EMPLOYEE_STATUSES
-            .iter()
-            .map(|status| (*status).to_owned())
-            .collect::<Vec<_>>();
-        let rows = match ids {
-            Some(ids) => {
-                employments::by_ids(
-                    client,
-                    scope.tenant(),
-                    company.id,
-                    &lookup_ids(ids)?,
-                    &statuses,
-                )
-                .await?
-            }
-            None => employments::in_statuses(client, scope.tenant(), company.id, &statuses).await?,
-        };
-        let rows = rows
-            .into_iter()
-            .filter_map(|row| {
-                let employment = &row.employment;
-                if !working.contains(&employment.status)
-                    && !(matches!(employment.status.as_str(), "inactive" | "terminated")
-                        && employment.employment_end.is_some())
-                {
-                    return None;
-                }
-                let start = from.max(employment.employment_start.unwrap_or(from));
-                let end = to.min(employment.employment_end.unwrap_or(to));
-                (start <= end).then_some(WorkingEmployment {
-                    row,
-                    dates: start..=end,
-                })
-            })
-            .collect();
-        Ok((company, working, rows))
-    }
-
-    pub async fn working_dates(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        company: i64,
-        ids: &[i64],
-        period: (Date, Date),
-    ) -> Result<std::collections::BTreeMap<i64, std::ops::RangeInclusive<Date>>> {
-        let (_, _, rows) = self
-            .employments_working_during(client, scope, company, Some(ids), period)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|employment| (employment.row.employment.id, employment.dates))
-            .collect())
-    }
-
-    pub async fn employees_working_during(
-        &self,
-        client: &(impl GenericClient + Sync),
-        scope: &Scope,
-        company: i64,
-        period: (Date, Date),
-    ) -> Result<Vec<Employee>> {
-        let (company, statuses, rows) = self
-            .employments_working_during(client, scope, company, None, period)
-            .await?;
-        self.project(
-            client,
-            scope,
-            company.id,
-            &statuses,
-            rows.into_iter().map(|employment| employment.row).collect(),
-        )
-        .await
     }
 
     /// The employee a device that knows only the number credits with work on

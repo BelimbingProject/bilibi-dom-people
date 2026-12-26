@@ -223,21 +223,25 @@ impl RunState {
                             .await;
                     let dates =
                         crate::time_pay::run_dates(&output.run).map_err(|_| Error::Internal)?;
+                    let ids = if self.can_time {
+                        None
+                    } else {
+                        Some(
+                            output
+                                .contributions
+                                .iter()
+                                .map(|line| line.employee_id)
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .into_iter()
+                                .collect::<Vec<_>>(),
+                        )
+                    };
                     self.employees = self
                         .core
                         .workforce
-                        .employees_working_during(&**db.get().await?, scope, company, dates)
+                        .working_labels(&**db.get().await?, scope, company, dates, ids.as_deref())
                         .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|employee| {
-                            let id = employee.reference.stable_id.parse().ok()?;
-                            Some((
-                                id,
-                                format!("{} ({})", employee.display_name, employee.employee_number),
-                            ))
-                        })
-                        .collect();
+                        .map_err(|_| Error::Internal)?;
                 }
                 self.prepared = self
                     .output

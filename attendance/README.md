@@ -32,7 +32,7 @@ Every operator write authorizes its capability on every call through the Workfor
 
 `record_clock` is idempotent by company, source and key: a replay with the same employee, type, instant and actor answers the recorded event, and one with different facts is `EventKeyConflict`. The key is 1 to 160 bytes and the source 1 to 32 (`InvalidEvent` otherwise); the type is `in`, `out`, `break_in` or `break_out`; the instant is kept to the second.
 
-A fact's local date is its instant in the company's attendance time zone. A shift belongs to the day of its clock-in: a clock-in opens its own local date; any other event closes the previous day's open shift instead when it falls within the company's maximum shift length of that shift's clock-in, else it lands on its own date. The day is projected from its ordered events: the first clock-in and the last clock-out give the raw worked span.
+A fact's local date is its instant in the company's attendance time zone. A shift belongs to the day of its clock-in: a clock-in opens its own local date; any other event closes the previous day's open shift instead when it falls within the company's maximum shift length of that shift's clock-in, else it lands on its own date. The day is projected from its ordered events: each shift is checked against the maximum separately. The first clock-in and the last clock-out give the raw worked span.
 
 | Day status | When |
 | --- | --- |
@@ -42,7 +42,7 @@ A fact's local date is its instant in the company's attendance time zone. A shif
 
 The projection records the raw span. It makes no pay decision.
 
-`pay_days_on` reads time for selected working employees over an inclusive period on the caller's connection. It requires `people.attendance.time.view` and returns only the employment, local date, source record ID and minutes. For a published shift it deducts the template break, including a break window across midnight. A pending roster edit does not replace the publication. For a completed attendance day it adds closed clock intervals, excludes gaps and paired breaks, and counts whole minutes once at the end. An incomplete or ambiguous day has no payable duration. The payroll operation refuses that selection until the punches are resolved.
+`pay_days_on` reads time for selected working employees over an inclusive period on the caller's connection. It requires `people.attendance.time.view` and returns only the employment, local date, source record ID and minutes. For a published shift it deducts the template break, including a break window across midnight. A pending roster edit does not replace the publication. For a completed attendance day it uses the recorded status instead of applying a later shift limit. It adds closed clock intervals, excludes gaps and paired breaks, and counts whole minutes once at the end. An incomplete or ambiguous day has no payable duration. The payroll operation refuses that selection until the punches are resolved.
 
 A fact may carry coordinates (both or neither, within ±90 and ±180, kept to six decimals; `InvalidEvent` otherwise). The fact records the nearest active clocking location whose radius contains the point. When the company's `location_required` rule is on, a fact without coordinates is `LocationRequired` and one outside every active location is `OutsideClockingLocation`. Browser coordinates are browser-reported evidence, not proof against spoofing.
 

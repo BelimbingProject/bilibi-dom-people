@@ -149,16 +149,9 @@ impl Table {
                     .iter()
                     .map(|(key, label)| {
                         let column = BuiltinColumn::new(key, label);
-                        if matches!(
-                            *key,
-                            "units"
-                                | "rate"
-                                | "amount"
-                                | "earning"
-                                | "deduction"
-                                | "net"
-                                | "employer"
-                        ) {
+                        if matches!(id, "payroll-run-contributions" | "payroll-run-results")
+                            && matches!(*key, "units" | "rate" | "amount")
+                        {
                             column.right()
                         } else {
                             column
