@@ -36,7 +36,7 @@ pub(super) const SETUP: Operation = Operation {
         "to": page::date("Only periods, items, classifications and mappings in force on or before this day."),
         "currency": page::query("Only pay items in this three-letter currency."),
     })),
-    output: || page::returns("company_id, country, currencies, schedule (managers only), contribution_choices (profiles and pay item bases for people.payroll.schedule.set), periods [{id, code, starts_on, ends_on, pay_on, runs: [{run_id, currency, locked}], currencies_without_run, next}], items [{id, code, name, classification_id, classification, currency, amount, effective_from, effective_to}], classifications, mappings [{id, source_kind, source_key, source, item_id, item, effective_from, effective_to}], sources {leave, claims: [{key, name, active}]} and employees [{id, name}]. Employees' own rates are in people.payroll.employee_rate.list."),
+    output: || page::returns("company_id, country, currencies, schedule (managers only), contribution_choices (profiles, pay item bases and EPF minimum choices for people.payroll.schedule.set), periods [{id, code, starts_on, ends_on, pay_on, runs: [{run_id, currency, locked}], currencies_without_run, next}], items [{id, code, name, classification_id, classification, currency, amount, effective_from, effective_to}], classifications, mappings [{id, source_kind, source_key, source, item_id, item, effective_from, effective_to}], sources {leave, claims: [{key, name, active}]} and employees [{id, name}]. Employees' own rates are in people.payroll.employee_rate.list."),
     handler: Handler::Read(&SETUP_READ),
     channels: Channels::Every,
     step_up: &[],

@@ -113,9 +113,11 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::NoContributions,
         PayrollError::EmployeeNotFound,
         PayrollError::RuleChanged,
+        PayrollError::LegacyReviewRequired,
         PayrollError::NotDecidable,
         PayrollError::DecimalRange,
         PayrollError::ApprovalTooLarge,
+        PayrollError::EpfMinimumBasis,
         PayrollError::InvalidDocument,
         PayrollError::ArtifactPolicy,
     ];

@@ -60,13 +60,17 @@ impl Payroll {
             match store::one_for_run::<Calculation>(sql, scope, company, Kind::Calculation, run.id)
                 .await?
             {
-                Some(calc) => (calc.snapshot, calc.digest, calc.approval_round),
+                Some(calc) => {
+                    Self::require_legacy_policy(&calc, policy)?;
+                    (calc.snapshot, calc.digest, calc.approval_round)
+                }
                 None => {
                     let (snapshot, digest) =
                         self.calculate_snapshot(sql, scope, company, &run).await?;
                     (snapshot, digest, 1)
                 }
             };
+        approved_payload(company, &run, &snapshot["result"])?;
         let net = net_pay(&snapshot["result"]["totals"])?;
         let mut scheduled = BTreeMap::new();
         for line in snapshot["result"]["lines"]
@@ -105,10 +109,38 @@ impl Payroll {
             return Err(PayrollError::NoContributions);
         }
         let places = self.places(sql, scope, &run.currency).await?;
-        let result = replay::calculate(run, &inputs, places)?;
+        let result = replay::calculate(run, &inputs, places, true)?;
         let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});
         let digest = replay::digest(&snapshot);
         Ok((snapshot, digest))
+    }
+
+    pub(super) async fn check_intake_settlement(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+        additions: &[Value],
+    ) -> Result<()> {
+        if additions.is_empty() {
+            return Ok(());
+        }
+        let mut inputs: Vec<Contribution> =
+            store::for_run(sql, scope, company, Kind::Contribution, run.id).await?;
+        for data in additions {
+            let mut data = data.clone();
+            data["id"] = json!(0);
+            data["created_by_actor_id"] = json!(scope.actor().user());
+            data["inserted_at"] = json!("");
+            data["updated_at"] = json!("");
+            inputs.push(store::decode(data)?);
+        }
+        inputs.sort_by(|a, b| a.source_key.cmp(&b.source_key));
+        let places = self.places(sql, scope, &run.currency).await?;
+        let result = replay::calculate(run, &inputs, places, false)?;
+        approved_payload(company, run, &result)?;
+        Ok(())
     }
 
     /// Calculate once, then finish or submit according to the company's approval rule.
@@ -164,6 +196,7 @@ impl Payroll {
             {
                 return Ok(Applied::Unchanged(previous));
             }
+            approved_payload(company, &run, &previous.snapshot["result"])?;
             // A pre-upgrade calculation or a recalled request still needs submission.
             return self
                 .submit_calculation(tx, scope, company, &run, previous, expected)
@@ -172,6 +205,7 @@ impl Payroll {
         let (snapshot, digest) = self
             .calculate_snapshot(tx.sql(), scope, company, &run)
             .await?;
+        approved_payload(company, &run, &snapshot["result"])?;
         // Entries precede Calculation: the database stage trigger closes intake
         // and result lines as soon as the immutable calculation is inserted.
         for line in snapshot["result"]["lines"]
@@ -245,6 +279,16 @@ impl Payroll {
             .await?;
         Ok(policy.map_or(0, |(id, _)| id))
     }
+    fn require_legacy_policy(calculation: &Calculation, policy: i64) -> Result<()> {
+        if calculation.legacy_review_required
+            && calculation.approval_request.is_none()
+            && policy == 0
+        {
+            return Err(PayrollError::LegacyReviewRequired);
+        }
+        Ok(())
+    }
+
     async fn submit_calculation(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -267,6 +311,7 @@ impl Payroll {
         }) {
             return Err(PayrollError::RuleChanged);
         }
+        Self::require_legacy_policy(&calculation, policy)?;
         if policy != 0 {
             let key = format!("payroll:{}:{}", run.id, calculation.approval_round);
             let request = self
@@ -359,7 +404,7 @@ impl Payroll {
         )
         .await?;
         if outcome != "rejected" {
-            let payload = approved_payload(company, run, calculation)?;
+            let payload = approved_payload(company, run, &calculation.snapshot["result"])?;
             self.events
                 .record(
                     tx,
@@ -398,14 +443,11 @@ async fn link(
     calc.approval_round = round;
     Ok(())
 }
-fn approved_payload(company: i64, run: &Run, calculation: &Calculation) -> Result<Value> {
+fn approved_payload(company: i64, run: &Run, result: &Value) -> Result<Value> {
     let mut components: BTreeMap<(String, String), Decimal> = BTreeMap::new();
-    for line in calculation.snapshot["result"]["lines"]
-        .as_array()
-        .ok_or(Error::Internal)?
-    {
+    for line in result["lines"].as_array().ok_or(Error::Internal)? {
         let code = match line["statutory_code"].as_str() {
-            Some(scheme) => format!("{}{scheme}", crate::input::STATUTORY_PREFIX),
+            Some(scheme) => crate::input::statutory_code(scheme),
             None => line["item_code"]
                 .as_str()
                 .ok_or(Error::Internal)?

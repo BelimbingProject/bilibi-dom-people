@@ -11,15 +11,15 @@ pub(super) fn input(company: i64, event: &str, d: &Draft) -> crate::Result<Value
     };
     let mut value = json!({"company_id":company,"choice":choice});
     let target = match event {
-        "employee_group" | "participation" => "employee_id",
+        "employee_group" | "participation" | "epf_floor" => "employee_id",
         "wage_basis" | "manual_share" => "item_id",
         _ => return Ok(value),
     };
     value[target] = json!(d.id(target).ok_or(PayrollError::ScheduleChoice)?);
     match event {
         "manual_share" => value["setting"] = json!("manual_share"),
-        "participation" => {
-            value["setting"] = json!("participation");
+        "participation" | "epf_floor" => {
+            value["setting"] = json!(event);
             value["effective_on"] = json!(d.date("effective_on")?.to_string());
         }
         _ => {}
@@ -144,6 +144,13 @@ impl State {
                     ),
             );
         }
+        for (index, (id, month, basis)) in election.floor_rows().enumerate() {
+            overrides.push(
+                row("epf-floor", index as i64)
+                    .slot("name", Html::text(&label(&id)))
+                    .slot("choice", Html::text(&format!("EPF · {basis} · {month}"))),
+            );
+        }
         if !overrides.is_empty() {
             body.push(&self.tables["exceptions"].render(
                 "Exceptions",
@@ -216,6 +223,46 @@ impl State {
                     picker,
                     "Save participation",
                 )?);
+                let mut picker = self.picker(
+                    "epf_floor",
+                    "employee_id",
+                    "Employee",
+                    people
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
+                        .collect(),
+                    "",
+                )?;
+                let mut choices = vec![Choice::new("Remove recorded basis", "default")];
+                choices.extend(
+                    crate::schedule::FLOOR_CHOICES
+                        .map(|(key, choice)| Choice::new(choice.label(), key)),
+                );
+                picker.push(&self.picker(
+                    "epf_floor",
+                    "choice",
+                    "EPF contribution basis",
+                    choices,
+                    "",
+                )?);
+                body.push(
+                    &self.form_with_extra(
+                        "payroll-epf-floor",
+                        "epf_floor",
+                        vec![
+                            self.field(
+                                "epf_floor",
+                                "record",
+                                "effective_on",
+                                "First day of wage month",
+                            )
+                            .kind(InputKind::Date)
+                            .required(),
+                        ],
+                        picker,
+                        "Save EPF basis",
+                    )?,
+                );
             }
             let items = || {
                 data.items

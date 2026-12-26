@@ -54,10 +54,7 @@ impl Payroll {
                 // Legacy item codes and historical settlements must retain
                 // their original identity, even after a version has expired.
                 let items: Vec<Item> = store::list(c, scope, company, Kind::Item).await?;
-                if items
-                    .iter()
-                    .any(|i| i.code.starts_with(input::STATUTORY_PREFIX))
-                {
+                if items.iter().any(|i| input::reserved_code(&i.code)) {
                     return Err(PayrollError::ReservedCode);
                 }
                 if data["minor_units"].as_u64() != Some(u64::from(places.get())) {
@@ -75,6 +72,12 @@ impl Payroll {
                         "participation exceptions",
                     ),
                     (election.items.len(), "wage bases"),
+                    (
+                        data["epf_floor_choices"]
+                            .as_object()
+                            .map_or(0, |choices| choices.len()),
+                        "EPF minimum choices",
+                    ),
                     (election.manual_shares.len(), "manual shares"),
                 ] {
                     if count > 0 {

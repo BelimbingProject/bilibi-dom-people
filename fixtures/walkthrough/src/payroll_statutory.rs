@@ -83,6 +83,7 @@ pub(super) async fn verify(
         ("EIS_EMPLOYEE", "Manual insurance share", ""),
         ("EIS", "Loan repayment", ""),
         ("item:loan", "Second loan", ""),
+        ("statutory:travel", "Travel loan", ""),
     ] {
         let item = payroll
             .create_item(
@@ -145,7 +146,7 @@ pub(super) async fn verify(
             Err(bilibi_people_payroll::PayrollError::Invalid(_))
         )
     {
-        return Err(fail("reserved settlement prefix accepted"));
+        return Err(fail("generated settlement code accepted"));
     }
     successor.code = "EPF_EMPLOYEE".into();
     let successor = payroll
@@ -185,6 +186,7 @@ pub(super) async fn verify(
         (16, "", 500000, [78000, 66000, 8665, 6190, 990, 990]),
         (17, "pr60", 500000, [39000, 33000, 6190, 3715, 0, 0]),
         (18, "", 500000, [65100, 56100, 8665, 6190, 990, 990]),
+        (19, "", 100000, [22100, 18700, 1665, 1190, 190, 190]),
     ] {
         if matches!(month, 7..=10 | 17..=18) {
             plans
@@ -213,6 +215,38 @@ pub(super) async fn verify(
         } else {
             date(2027, month - 12, 1)
         };
+        if matches!(month, 2 | 19) {
+            let choice = if month == 19 { "monthly" } else { "actual" };
+            plans.commit(
+                db, manager, authority,
+                &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":choice,"setting":"epf_floor","effective_on":start.to_string()})),
+            ).await.map_err(fail)?;
+        }
+        let mut bound_items = Vec::new();
+        if month == 19 {
+            for i in 0..94 {
+                bound_items.push(
+                    payroll
+                        .create_item(
+                            db,
+                            manager,
+                            COMPANY,
+                            &NewItem {
+                                code: format!("bound-{i:02}"),
+                                name: format!("Settlement bound {i}"),
+                                classification_id,
+                                currency: "MYR".into(),
+                                amount: Decimal::ZERO,
+                                effective_from: start,
+                                effective_to: None,
+                            },
+                        )
+                        .await
+                        .map_err(fail)?
+                        .id,
+                );
+            }
+        }
         let end = start.last_of_month();
         let period = payroll
             .create_period(
@@ -388,10 +422,41 @@ pub(super) async fn verify(
                     .await
                     .map_err(fail)?;
             }
-            200
+            300
         } else {
             0
         };
+        for (i, item_id) in bound_items.into_iter().enumerate() {
+            let accepted = payroll
+                .intake(
+                    db,
+                    manager,
+                    COMPANY,
+                    run.id,
+                    &NewContribution {
+                        employee_id,
+                        item_id,
+                        source_key: format!("bound-{i:02}"),
+                        evidence: "Settlement component bound".into(),
+                        on_date: start,
+                        units: Decimal::ONE,
+                        direction: "earning".into(),
+                    },
+                )
+                .await;
+            if i == 93 {
+                if !matches!(
+                    accepted,
+                    Err(bilibi_people_payroll::PayrollError::ApprovalTooLarge)
+                ) {
+                    return Err(fail(
+                        "95 earning components and six shares must refuse intake",
+                    ));
+                }
+            } else {
+                accepted.map_err(fail)?;
+            }
+        }
         let input = json!({"company_id":COMPANY,"run_id":run.id});
         let preview = plans
             .preview(
@@ -421,8 +486,11 @@ pub(super) async fn verify(
             .ok_or(Error::Invalid)?;
         let event:Value=db.get().await?.query_one("SELECT payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved' AND (payload->>'run_id')::bigint=$2",&[&manager.tenant(),&run.id]).await?.get(0);
         let components = event["components"].as_array().ok_or(Error::Invalid)?;
+        if month == 19 && components.len() != 100 {
+            return Err(fail("94 earning components and six shares must settle"));
+        }
         if month == 2 {
-            for code in ["EIS", "item:loan"] {
+            for code in ["EIS", "item:loan", "statutory:travel"] {
                 if !components.iter().any(|c| {
                     c["code"] == code
                         && c["direction"] == "deduction"
@@ -446,6 +514,8 @@ pub(super) async fn verify(
                 } else {
                     "3400.00".into()
                 }
+            } else if month == 19 && k == 0 {
+                "1700.00".into()
             } else {
                 Decimal::new(if k == 0 { wage + bonus } else { wage }, 2).to_string()
             };
@@ -525,6 +595,27 @@ pub(super) async fn verify(
                 .map_err(fail)?;
         }
         if month == 12 {
+            let client = db.get().await?;
+            let retained: bool = client.query_one(
+                "SELECT snapshot->'setup'->'schedule'->'without_supplement' @> jsonb_build_array($2::bigint)
+                 FROM people_payroll_calculations WHERE tenant_id=$1 AND run_id=$3",
+                &[&manager.tenant(), &employee_id, &run.id],
+            ).await?.get(0);
+            let exposed: bool = client.query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM base_audit_mutations a WHERE tenant_id=$1 AND
+                      (strpos(to_jsonb(a)::text, 'opt_out') > 0 OR
+                       (auditable_type IN ('people_payroll_calculations','people_payroll_setup_snapshots')
+                        AND jsonb_path_exists(to_jsonb(a), '$.**.schedule.election')))
+                )",
+                &[&manager.tenant()],
+            ).await?.get(0);
+            if !retained || exposed {
+                return Err(fail(
+                    "coverage is required for replay and must be absent from audit",
+                ));
+            }
+            drop(client);
             if let Some(out) = std::env::var_os("BILIBI_PAYROLL_PROOF_OUT") {
                 use crate::payroll_documents::setting;
                 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};

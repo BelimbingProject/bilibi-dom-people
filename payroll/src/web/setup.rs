@@ -54,12 +54,11 @@ impl State {
         let (contract, value) = {
             let d = &self.drafts[event];
             match event {
-                "schedule" | "employee_group" | "wage_basis" | "manual_share" | "participation" => {
-                    (
-                        "people.payroll.schedule.set",
-                        statutory::input(company, event, d)?,
-                    )
-                }
+                "schedule" | "employee_group" | "wage_basis" | "manual_share" | "participation"
+                | "epf_floor" => (
+                    "people.payroll.schedule.set",
+                    statutory::input(company, event, d)?,
+                ),
                 "save_settings" => (
                     "people.payroll.settings.replace",
                     serde_json::json!({

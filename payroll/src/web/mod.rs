@@ -190,14 +190,13 @@ impl Table {
             "payroll-run-contributions" => table
                 .phone_table()
                 .phone_columns(&["employee", "date", "item", "units"]),
-            "payroll-run-totals" => table
-                .phone_table()
-                .phone_columns(&["employee", "net", "actions"]),
-            "payroll-run-results" => {
-                table
-                    .phone_table()
-                    .phone_columns(&["employee", "item", "direction", "amount"])
-            }
+            "payroll-run-results" => table.phone_table().phone_columns(&[
+                "employee",
+                "item",
+                "units",
+                "direction",
+                "amount",
+            ]),
             _ => table,
         };
         table.event = &self.event;
@@ -570,6 +569,7 @@ impl State {
                 "schedule",
                 "manual_share",
                 "participation",
+                "epf_floor",
                 "employee_group",
                 "wage_basis",
                 "save_settings",

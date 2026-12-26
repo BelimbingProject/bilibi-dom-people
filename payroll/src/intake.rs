@@ -194,7 +194,10 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let contribution=store::insert(tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
+        let data = json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction});
+        self.check_intake_settlement(tx.sql(), scope, company, &run, std::slice::from_ref(&data))
+            .await?;
+        let contribution = store::insert(tx, scope, company, Kind::Contribution, data).await?;
         Ok(Applied::Wrote(contribution))
     }
     pub(crate) async fn intake_in(

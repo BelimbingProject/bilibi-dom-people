@@ -36,7 +36,7 @@ impl RunState {
         let mut view = View {
             flash: self.flash.map(),
             has_companies: !self.companies.is_empty(),
-            available: self.setup.is_some(),
+            available: self.runs.is_some(),
             selected: self.output.is_some(),
             read_only: !self.can_manage,
             unlocked: false,
@@ -76,7 +76,7 @@ impl RunState {
                 self.company_id.unwrap_or_default()
             ),
         };
-        if let Some(setup) = &self.setup {
+        if let Some(runs) = &self.runs {
             let company = self.company_id.unwrap_or_default();
             let mut select = Field::named("run_id")
                 .id("runs-run-id")
@@ -85,9 +85,7 @@ impl RunState {
                 .wrapper_class("mb-0")
                 .value(self.run_id.map_or_else(String::new, |id| id.to_string()))
                 .options(
-                    setup
-                        .runs
-                        .iter()
+                    runs.iter()
                         .map(|r| {
                             Choice::new(
                                 format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
@@ -107,9 +105,7 @@ impl RunState {
             })?;
             view.runs = self.tables["runs"].render(
                 "Runs",
-                setup
-                    .runs
-                    .iter()
+                runs.iter()
                     .map(|r| {
                         Ok(row("payroll-run", r.id)
                             .slot(

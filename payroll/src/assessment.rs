@@ -1,14 +1,15 @@
 //! One assessment per employee and scheme over already rounded earnings.
 //! No live catalogue, setting or employee read enters a calculation.
 use crate::{
+    PayrollError, Result,
     replay::{add, decimal},
-    schedule::{Basis, Election, Profile, Table},
-    store, PayrollError, Result,
+    schedule::{Basis, Election, EpfFloor, FloorChoice, Profile, Table},
+    store,
 };
 use bilibi_database::Error;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
@@ -23,6 +24,9 @@ struct Frozen {
     base_tables: BTreeMap<String, String>,
     #[serde(default)]
     without_supplement: BTreeSet<i64>,
+    epf_floor: Option<EpfFloor>,
+    #[serde(default)]
+    epf_floor_choices: BTreeMap<i64, FloorChoice>,
 }
 
 impl Frozen {
@@ -110,6 +114,7 @@ pub(super) fn apply(
     places: bilibi_currency::Places,
     lines: &mut Vec<Value>,
     totals: &mut BTreeMap<i64, [Decimal; 3]>,
+    finishing: bool,
 ) -> Result<()> {
     let frozen: Frozen = store::decode(data.clone())?;
     if frozen.minor_units != places.get() {
@@ -119,6 +124,9 @@ pub(super) fn apply(
     let mut bases = BTreeMap::new();
     for line in lines.iter().filter(|l| l["direction"] == "earning") {
         let employee = line["employee_id"].as_i64().ok_or(Error::Internal)?;
+        if let Some(floor) = &frozen.epf_floor {
+            bases.entry((employee, &floor.scheme)).or_default();
+        }
         let item = line["item_id"].as_i64().ok_or(Error::Internal)?;
         let basis = policy.items.get(&item).unwrap_or(&frozen.ordinary);
         let amount = decimal(line["amount"].as_str().ok_or(Error::Internal)?)?;
@@ -133,13 +141,34 @@ pub(super) fn apply(
             }
         }
     }
-    for ((employee, code), (wages, bonus)) in bases {
-        if wages.is_zero() {
-            continue;
+    if let Some(floor) = &frozen.epf_floor {
+        for (&employee, choice) in &frozen.epf_floor_choices {
+            if matches!(choice, FloorChoice::Monthly) && totals.contains_key(&employee) {
+                bases.entry((employee, &floor.scheme)).or_default();
+            }
         }
+    }
+    for ((employee, code), (wages, bonus)) in bases {
         let Some(table) = frozen.table_for(employee, code)? else {
             continue;
         };
+        let wages = if let Some(floor) = frozen
+            .epf_floor
+            .as_ref()
+            .filter(|floor| floor.scheme == *code)
+        {
+            let minimum = Decimal::new(floor.monthly_minor, places.get());
+            match frozen.epf_floor_choices.get(&employee) {
+                Some(FloorChoice::Monthly) => wages.max(minimum),
+                None if finishing && wages < minimum => return Err(PayrollError::EpfMinimumBasis),
+                _ => wages,
+            }
+        } else {
+            wages
+        };
+        if wages.is_zero() {
+            continue;
+        }
         let [employer, employee_share] =
             frozen
                 .tables

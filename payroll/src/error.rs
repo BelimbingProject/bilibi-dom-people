@@ -27,7 +27,9 @@ pub enum PayrollError {
     ScheduleDate,
     #[error("Choose a different item because payroll already calculates this contribution.")]
     ScheduleConflict,
-    #[error("Use manual contributions because a pay item already uses the statutory: prefix.")]
+    #[error(
+        "Use manual contributions because a pay item already uses a generated statutory share code."
+    )]
     ReservedCode,
     #[error("Contribution rules changed. Review the run setup again.")]
     ScheduleChanged,
@@ -63,6 +65,10 @@ pub enum PayrollError {
     EmployeeNotFound,
     #[error("Review the pay amounts and approval rule again.")]
     RuleChanged,
+    #[error(
+        "This legacy calculation still requires independent approval. Enable the payroll approval rule to submit it."
+    )]
+    LegacyReviewRequired,
     #[error("Open the latest payroll run to check its status.")]
     NotDecidable,
     #[error("The amount exceeds the exact decimal range. Reduce the units or rate.")]
@@ -71,6 +77,10 @@ pub enum PayrollError {
         "The approved components exceed the event limit of 100 components or 64 KiB. Use fewer pay items or directions in one run."
     )]
     ApprovalTooLarge,
+    #[error(
+        "EPF wages are below the monthly minimum and no applicable basis was recorded before freezing this run."
+    )]
+    EpfMinimumBasis,
     #[error("Payroll action refused: :invalid_document")]
     InvalidDocument,
     #[error("To make documents, set up file storage and how long to keep them.")]

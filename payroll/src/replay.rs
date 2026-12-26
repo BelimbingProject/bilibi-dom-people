@@ -65,7 +65,12 @@ pub(crate) fn line_amount(
     }
     .ok_or(PayrollError::DecimalRange)
 }
-pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> Result<Value> {
+pub(crate) fn calculate(
+    run: &Run,
+    inputs: &[Contribution],
+    places: Places,
+    finishing: bool,
+) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
     let rates = frozen_rates(&run.snapshot)?;
     let mut lines = Vec::new();
@@ -95,7 +100,7 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
         sums[index] = add(sums[index], paid)?;
     }
     if let Some(schedule) = run.snapshot.get("schedule") {
-        crate::assessment::apply(schedule, places, &mut lines, &mut totals)?;
+        crate::assessment::apply(schedule, places, &mut lines, &mut totals, finishing)?;
     }
     // Sums of rounded lines, written with the currency's decimals.
     let total = |sum: Decimal| {

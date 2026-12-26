@@ -145,11 +145,11 @@ pub(crate) struct AllowanceInput {
 pub(crate) fn schedule_schema() -> Value {
     json!({"type":"object","required":["company_id","choice"],"properties":{
         "company_id":{"type":"integer","minimum":1},
-        "choice":{"type":"string","description":"Profile key, wage basis, manual share scheme, or recorded participation choice. Empty clears the selected setting."},
+        "choice":{"type":"string","description":"Profile key, wage basis, manual share scheme, EPF minimum basis, or recorded participation choice. Empty clears the selected setting."},
         "employee_id":{"type":"integer","minimum":1},
         "item_id":{"type":"integer","minimum":1},
-        "setting":{"type":"string","enum":["manual_share","participation"]},
-        "effective_on":{"type":"string","format":"date","description":"For participation, the recorded filing or effective date. Choices are opt_out, other_employer and this_employer."}
+        "setting":{"type":"string","enum":["manual_share","participation","epf_floor"]},
+        "effective_on":{"type":"string","format":"date","description":"For participation, the recorded filing or effective date. Choices are opt_out, other_employer and this_employer. For epf_floor, use the first day of the wage month and choose monthly or actual."}
     }})
 }
 pub(crate) fn settings_schema() -> Value {

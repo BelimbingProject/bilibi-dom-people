@@ -201,6 +201,8 @@ pub struct Contribution {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Calculation {
+    #[serde(default, skip_serializing)]
+    pub(super) legacy_review_required: bool,
     pub approval_request: Option<i64>,
     pub approval_pending: bool,
     pub approval_round: i64,

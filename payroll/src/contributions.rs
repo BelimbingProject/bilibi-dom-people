@@ -50,7 +50,7 @@ macro_rules! provenance {
 inventory::submit! { Module {
     id: MODULE, layer: Layer::Domains,
     dependencies: &["base/agent_api", "base/workflow", "base/principal_directory", "base/artifacts", "base/authz", "base/database", "base/events", "base/menu", "base/ui", "base/datetime", "base/locale", "base/module_registry", "base/party_ids", "base/settings", "base/step_up", "base/tenancy", "core/company", "core/currency", bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE, bilibi_people_attendance::MODULE, bilibi_people_leave::MODULE, bilibi_people_claims::MODULE],
-    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql")), ("people-payroll-005-prepare-time-checks", include_str!("../migrations/005-prepare-time-checks.sql")), ("people-payroll-006-hourly-minutes", include_str!("../migrations/006-hourly-minutes.sql")), ("people-payroll-007-payable-shift-minutes", include_str!("../migrations/007-payable-shift-minutes.sql")), ("people-payroll-008-paid-time-spans", include_str!("../migrations/008-paid-time-spans.sql")), ("people-payroll-009-time-checks", include_str!("../migrations/009-time-checks.sql")), ("people-payroll-010-workflow", include_str!("../migrations/010-workflow.sql")), ("people-payroll-011-scheduled-entries", include_str!("../migrations/011-scheduled-entries.sql"))],
+    migrations: &[("people-payroll-001-foundation", include_str!("../migrations/001-foundation.sql")), ("people-payroll-002-attendance-allowance-mappings", include_str!("../migrations/002-attendance-allowance-mappings.sql")), ("people-payroll-003-outputs", include_str!("../migrations/003-outputs.sql")), ("people-payroll-005-employee-rates", include_str!("../migrations/005-employee-rates.sql")), ("people-payroll-005-prepare-time-checks", include_str!("../migrations/005-prepare-time-checks.sql")), ("people-payroll-006-hourly-minutes", include_str!("../migrations/006-hourly-minutes.sql")), ("people-payroll-007-payable-shift-minutes", include_str!("../migrations/007-payable-shift-minutes.sql")), ("people-payroll-008-paid-time-spans", include_str!("../migrations/008-paid-time-spans.sql")), ("people-payroll-009-time-checks", include_str!("../migrations/009-time-checks.sql")), ("people-payroll-010-workflow", include_str!("../migrations/010-workflow.sql")), ("people-payroll-011-scheduled-entries", include_str!("../migrations/011-scheduled-entries.sql")), ("people-payroll-012-legacy-review", include_str!("../migrations/012-legacy-review.sql"))],
     services: &[Service { id: SERVICE, factory: |s| {
         let facade = Arc::new(Payroll {
             workflow: s.get(bilibi_workflow::SERVICE)?,
@@ -108,7 +108,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, CURRENCIES_KEY, provenance!(
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, crate::schedule::KEY, provenance!(), &Setting::Definition(Definition {
-    value_type: ValueType::Mixed, scopes: &[ScopeKind::Company], default: || json!({}), nullable: false, encrypted: false, minimum: None, maximum: None,
+    value_type: ValueType::Mixed, scopes: &[ScopeKind::Company], default: || json!({}), nullable: false, encrypted: true, minimum: None, maximum: None,
     validator: Some(Validator { accepts: crate::schedule::valid, message: "Choose a listed contribution group and wage basis" }),
     editor: Some(Editor { group: "People", label: "Statutory contributions", help: "Choose employee groups and pay items in Payroll setup.", capability: Some(MANAGE), reveal_duration_ms: 5_000 }),
 })) }
@@ -126,6 +126,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("wage_basis", "people.payroll.schedule.set"),
         ("manual_share", "people.payroll.schedule.set"),
         ("participation", "people.payroll.schedule.set"),
+        ("epf_floor", "people.payroll.schedule.set"),
         ("save_settings", "people.payroll.settings.replace"),
         ("create_classification", "people.payroll.classification.create"),
         ("create_item", "people.payroll.item.create"),

@@ -25,6 +25,7 @@ pub(super) struct Book {
     countries: Vec<String>,
     covered_through: String,
     pub supplement: Supplement,
+    epf_floor: EpfFloor,
     sources: Vec<String>,
     pub profiles: BTreeMap<String, Profile>,
     pub bases: BTreeMap<String, Basis>,
@@ -64,6 +65,33 @@ pub(super) struct Supplement {
     opt_out_through: String,
     payer_from: String,
 }
+#[derive(Deserialize, Serialize)]
+pub(super) struct EpfFloor {
+    pub scheme: String,
+    pub monthly_minor: i64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FloorChoice {
+    Monthly,
+    Actual,
+}
+
+impl FloorChoice {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Monthly => "Apply full monthly minimum",
+            Self::Actual => "Use eligible wages (full monthly minimum does not apply)",
+        }
+    }
+}
+
+pub(super) const FLOOR_CHOICES: [(&str, FloorChoice); 2] = [
+    ("monthly", FloorChoice::Monthly),
+    ("actual", FloorChoice::Actual),
+];
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Participation {
@@ -86,6 +114,7 @@ pub struct Election {
     /// The company's pay item code identifies all dated versions.
     pub manual_shares: BTreeMap<String, String>,
     participation: BTreeMap<i64, BTreeMap<String, Participation>>,
+    epf_floors: BTreeMap<i64, BTreeMap<String, FloorChoice>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +137,13 @@ pub(super) fn valid(value: &Value) -> bool {
                 .all(|(k, v)| *k > 0 && v != &BOOK.ordinary && BOOK.bases.contains_key(v))
             && e.manual_shares.iter().all(|(item, code)| {
                 !item.trim().is_empty() && BOOK.bases[&BOOK.ordinary].schemes.contains(code)
+            })
+            && e.epf_floors.iter().all(|(id, months)| {
+                *id > 0
+                    && months.keys().all(|on| {
+                        on.parse::<Date>()
+                            .is_ok_and(|date| date.day() == 1 && date.to_string() == *on)
+                    })
             })
             && e.participation.iter().all(|(id, dates)| {
                 *id > 0
@@ -142,7 +178,7 @@ impl Book {
             .as_object_mut()
             .expect("wage bases")
             .remove(&self.ordinary);
-        json!({"title":self.title,"currency":self.currency,"countries":self.countries,"profiles":self.profiles,"bases":bases,"schemes":self.bases[&self.ordinary].schemes,"supplement":self.supplement,"from":self.revisions.keys().collect::<Vec<_>>(),"through":self.covered_through,"sources":self.sources})
+        json!({"title":self.title,"currency":self.currency,"countries":self.countries,"profiles":self.profiles,"bases":bases,"schemes":self.bases[&self.ordinary].schemes,"supplement":self.supplement,"epf_floor":self.epf_floor,"epf_floor_choices":FLOOR_CHOICES.map(|(key, choice)| (key, choice.label())),"from":self.revisions.keys().collect::<Vec<_>>(),"through":self.covered_through,"sources":self.sources})
     }
 }
 fn target(company: i64) -> Result<Target> {
@@ -211,6 +247,32 @@ impl Payroll {
                     set_choice(&mut election.items, id, choice);
                 }
             }
+            (Some("epf_floor"), Some(id), None, Some(on)) => {
+                self.workforce.prove_employee(c, scope, company, id).await?;
+                let month = on
+                    .parse::<Date>()
+                    .map_err(|_| PayrollError::ScheduleChoice)?;
+                if month.day() != 1 {
+                    return Err(PayrollError::ScheduleChoice);
+                }
+                let month = month.to_string();
+                if choice.is_empty() {
+                    if let Some(months) = election.epf_floors.get_mut(&id) {
+                        months.remove(&month);
+                        if months.is_empty() {
+                            election.epf_floors.remove(&id);
+                        }
+                    }
+                } else {
+                    let basis = serde_json::from_value(json!(choice))
+                        .map_err(|_| PayrollError::ScheduleChoice)?;
+                    election
+                        .epf_floors
+                        .entry(id)
+                        .or_default()
+                        .insert(month, basis);
+                }
+            }
             (Some("participation"), Some(id), None, Some(on)) => {
                 self.workforce.prove_employee(c, scope, company, id).await?;
                 let on = on
@@ -275,6 +337,14 @@ fn set_choice<T: Ord>(map: &mut BTreeMap<T, String>, id: T, choice: &str) {
 }
 
 impl Election {
+    pub(super) fn floor_rows(&self) -> impl Iterator<Item = (i64, &str, &str)> {
+        self.epf_floors.iter().flat_map(|(&id, months)| {
+            months
+                .iter()
+                .map(move |(month, choice)| (id, month.as_str(), choice.label()))
+        })
+    }
+
     pub(super) fn participation_rows(&self) -> impl Iterator<Item = (i64, &str, &str)> {
         self.participation.iter().flat_map(|(&id, dates)| {
             dates.iter().map(move |(on, status)| {
@@ -366,8 +436,14 @@ impl Election {
             .collect();
         let mut election = self.clone();
         election.participation.clear();
+        election.epf_floors.clear();
+        let floor_choices: BTreeMap<_, _> = self
+            .epf_floors
+            .iter()
+            .filter_map(|(id, months)| Some((id, months.get(&period.starts_on)?)))
+            .collect();
         Ok(Some(
-            json!({"title":BOOK.title,"minor_units":BOOK.minor_units,"from":from,"election":election,"profiles":profiles,"tables":tables,"base_tables":base_tables,"without_supplement":without_supplement,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
+            json!({"title":BOOK.title,"minor_units":BOOK.minor_units,"from":from,"election":election,"profiles":profiles,"tables":tables,"base_tables":base_tables,"without_supplement":without_supplement,"epf_floor":BOOK.epf_floor,"epf_floor_choices":floor_choices,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
         ))
     }
 }

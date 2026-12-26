@@ -8,6 +8,7 @@
   "currency": "MYR",
   "minor_units": 2,
   "covered_through": "2028-05-31",
+  "epf_floor": {"scheme": "EPF", "monthly_minor": 170000},
   "supplement": {
     "label": "LINDUNG 24 Jam",
     "opt_out_from": "2026-07-13",
@@ -116,6 +117,8 @@
   },
   "ordinary": "wages",
   "sources": [
+    "https://www.kwsp.gov.my/en/others/resource-centre/references/epf-act-1991",
+    "https://www.mohr.gov.my/images/mpgn/FAQ%202024.pdf#page=4",
     "https://www.kwsp.gov.my/en/epf-act-1991-third-schedule",
     "https://www.kwsp.gov.my/documents/d/guest/third_schedule_from_-1-october-2025",
     "https://www.kwsp.gov.my/en/employer/responsibilities/mandatory-contribution",
