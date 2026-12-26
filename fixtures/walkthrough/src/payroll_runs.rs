@@ -725,11 +725,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
             daily.contains("payroll-time-confirm") && daily.contains(daily_total),
         )?;
     }
-    must(
-        attendance
-            .publish_roster(db, &manager, 1, date(2040, 5, 31), date(2040, 6, 1))
-            .await,
-    )?;
+    attendance
+        .publish_roster(db, &manager, 1, date(2040, 5, 31), date(2040, 6, 1))
+        .await
+        .map_err(|_| Error::Internal)?;
     let mut final_earning = bilibi_people_payroll::NewContribution {
         employee_id: employee,
         item_id: item.id,
