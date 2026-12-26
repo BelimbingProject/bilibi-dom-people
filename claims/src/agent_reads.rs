@@ -43,7 +43,7 @@ pub(super) const MY: Operation = Operation {
         }))
     },
     output: || {
-        page::returns("company_id, requires_approval, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, approval_request, approval_pending, next}] and approvers (names of people who can approve claims when approval is on). people.claims.request.submit records an approved expense directly when requires_approval is false, or submits to Workflow when true.")
+        page::returns("company_id, requires_approval, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, reimbursed_by_name, self_paid, approval_request, approval_pending, next}]. people.claims.request.submit records an approved expense directly when requires_approval is false, or submits to Workflow when true.")
     },
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
@@ -63,7 +63,7 @@ pub(crate) const TEAM: Operation = Operation {
         "to": page::date("Only claims incurred on or before this day."),
         "query": page::query("Part of an employee's name or number, a receipt number or a description."),
     })),
-    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decided_by_name, decision_reason, handoff_batch_id, approval_request, approval, next}. When next offers people.claims.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats, reason_required and final_vote (only on the final vote, optional input.approved_amount approves a lower amount when paired with reason)."),
+    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, reimbursed_by_name, self_paid, handoff_batch_id, approval_request, approval, next}. When next offers people.claims.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats, reason_required and final_vote (only on the final vote, optional input.approved_amount approves a lower amount when paired with reason)."),
     handler: Handler::Read(&TEAM_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -84,7 +84,7 @@ pub(super) const HANDOFF: Operation = Operation {
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
     output: || {
-        page::returns("company_id, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at, reimbursed}]. Use a batch with reimbursed=false for people.claims.handoff.reimburse. people.claims.request.list has the claims in them.")
+        page::returns("company_id, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Use people.claims.handoff.reimburse to record payment. people.claims.request.list has the claims in them.")
     },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,
@@ -123,23 +123,6 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             ))
         };
         let (employee, open, requests, requires_approval) = read.await.map_err(refusal)?;
-        let approvers = if requires_approval {
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            claims
-                .workforce
-                .approvers(
-                    &**client,
-                    scope,
-                    id,
-                    APPROVE,
-                    Some(scope.user()),
-                    Some(employee.id),
-                )
-                .await
-                .map_err(|error| refusal(error.into()))?
-        } else {
-            Vec::new()
-        };
         let pays = {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             authorization::allowed(&**client, scope, id, REIMBURSE).await
@@ -148,9 +131,8 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             if claim.request.status == "submitted" {
                 vec!["people.claims.request.withdraw"]
             } else if pays
-                && !requires_approval
                 && claim.request.status == "approved"
-                && claim.request.recorded_directly()
+                && claim.request.allows_self_payment(requires_approval)
                 && scope.impersonator().is_none()
             {
                 vec!["people.claims.request.reimburse"]
@@ -165,7 +147,6 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             "employee": employee,
             "claim_types": open,
             "claims": rows,
-            "approvers": approvers,
         })))
     })
 }
@@ -195,47 +176,41 @@ fn team<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
                 .requires_approval(db, scope, company.id)
                 .await
                 .map_err(refusal)?;
-            let (own, pays) = {
+            let (own, pays, payment_employee) = {
                 let client = db.get().await.map_err(bilibi_database::Error::from)?;
                 let own = claims
                     .workforce
                     .linked_employee(&**client, scope, company.id)
                     .await
                     .map_err(|error| refusal(error.into()))?;
-                let pays = authorization::allowed(&**client, scope, company.id, REIMBURSE).await;
-                (own, pays)
+                let pays = scope.impersonator().is_none()
+                    && authorization::allowed(&**client, scope, company.id, REIMBURSE).await;
+                let payment_employee = if pays && own.is_some() && !requires_approval {
+                    claims
+                        .workforce
+                        .self_employee(&**client, scope, company.id)
+                        .await
+                        .ok()
+                        .map(|employee| employee.employee_id)
+                } else {
+                    None
+                };
+                (own, pays, payment_employee)
             };
             let mut rows = claim_rows(&requests, |_| vec![]);
             for (row, claim) in rows.iter_mut().zip(&requests) {
-                let is_own = claim.request.submitted_by_actor_id == scope.user()
-                    || own == Some(claim.request.employee_id);
+                let is_own = claim.request.is_own(scope.user(), own);
                 row["approval"] = Value::Null;
+                if !is_own && claim.request.status == "submitted" && claim.request.approval_pending
+                {
+                    row["approval_candidate"] = json!(claim.request.approval_request);
+                }
                 row["next"] = match claim.request.status.as_str() {
-                    "submitted" if claim.request.approval_pending => {
-                        if let (false, Some(wf_id)) = (is_own, claim.request.approval_request) {
-                            if let Some(target) =
-                                claims.approval_vote_target(db, scope, wf_id).await
-                            {
-                                row["approval"] = json!({
-                                    "request": target.request,
-                                    "version": target.version,
-                                    "subject_version": target.subject_version,
-                                    "routing_version": target.routing_version,
-                                    "stage": target.stage,
-                                    "seat": target.seat,
-                                    "seats": target.seats,
-                                    "reason_required": target.reason_required,
-                                    "final_vote": target.final_vote,
-                                });
-                                json!(["people.claims.request.decide"])
-                            } else {
-                                json!([])
-                            }
-                        } else {
-                            json!([])
-                        }
-                    }
-                    "submitted" if claim.request.approval_request.is_none() && !is_own => {
+                    "submitted"
+                        if !claim.request.approval_pending
+                            && claim.request.approval_request.is_none()
+                            && !is_own =>
+                    {
                         json!([
                             "people.claims.request.approve",
                             "people.claims.request.reject",
@@ -244,9 +219,8 @@ fn team<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
                     "approved"
                         if pays
                             && (!is_own
-                                || (!requires_approval
-                                    && claim.request.recorded_directly()
-                                    && scope.impersonator().is_none())) =>
+                                || (payment_employee == Some(claim.request.employee_id)
+                                    && claim.request.allows_self_payment(requires_approval))) =>
                     {
                         json!(["people.claims.request.reimburse"])
                     }
@@ -272,7 +246,30 @@ fn team<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
         if status != "submitted" {
             all.reverse();
         }
-        Ok(page::paged(all, input))
+        let total = all.len();
+        let mut rows = page::window(all, input);
+        for row in &mut rows {
+            let candidate = row
+                .as_object_mut()
+                .and_then(|fields| fields.remove("approval_candidate"));
+            if let Some(id) = candidate.and_then(|id| id.as_i64()) {
+                if let Some(target) = claims.approval_vote_target(db, scope, id).await {
+                    row["approval"] = json!({
+                        "request": target.request,
+                        "version": target.version,
+                        "subject_version": target.subject_version,
+                        "routing_version": target.routing_version,
+                        "stage": target.stage,
+                        "seat": target.seat,
+                        "seats": target.seats,
+                        "reason_required": target.reason_required,
+                        "final_vote": target.final_vote,
+                    });
+                    row["next"] = json!(["people.claims.request.decide"]);
+                }
+            }
+        }
+        Ok(page::shown(rows, total, input))
     })
 }
 

@@ -387,15 +387,20 @@ impl Claims {
         if legacy_review && (unlocked.approval_pending || unlocked.approval_request.is_some()) {
             return Err(ClaimsError::NotDecidable);
         }
-        let enforce_own = legacy_review
-            || !unlocked.recorded_directly()
-            || self
-                .requires_approval_on(tx.sql(), scope, company_id)
-                .await?;
-        if enforce_own {
+        let payment = if legacy_review {
             self.refuse_own(tx, scope, company_id, &unlocked, capability)
                 .await?;
-        }
+            None
+        } else {
+            let requires_approval = self
+                .requires_approval_on(tx.sql(), scope, company_id)
+                .await?;
+            let self_paid = self
+                .prove_payer(tx, scope, company_id, &unlocked, requires_approval)
+                .await?;
+            let payer = self.account_name(tx.sql(), scope, scope.user()).await?;
+            Some((payer, self_paid))
+        };
         let old = requests::find(tx.sql(), scope.tenant(), company_id, id, true).await?;
         if old.status != from
             || (legacy_review && (old.approval_pending || old.approval_request.is_some()))
@@ -404,7 +409,10 @@ impl Claims {
         }
         let places = self.places(tx.sql(), scope, &old.currency).await?;
         let mut new = decision.apply(&old, scope.user(), places)?;
-        if legacy_review {
+        if let Some((payer, self_paid)) = payment {
+            new.reimbursed_by_name = Some(payer);
+            new.self_paid = Some(self_paid);
+        } else {
             new.decided_by_name = Some(self.account_name(tx.sql(), scope, scope.user()).await?);
         }
         let saved =
@@ -414,6 +422,34 @@ impl Claims {
         }
         Ok(saved)
     }
+    pub(super) async fn prove_payer(
+        &self,
+        tx: &Tx<'_>,
+        scope: &Scope,
+        company: i64,
+        request: &Request,
+        requires_approval: bool,
+    ) -> Result<bool> {
+        let linked = self
+            .workforce
+            .owns_employee(tx, scope, company, request.employee_id, REIMBURSE)
+            .await?;
+        let self_paid = request.is_own(scope.user(), linked.then_some(request.employee_id));
+        if self_paid {
+            if !request.allows_self_payment(requires_approval) {
+                return Err(ClaimsError::OwnClaim);
+            }
+            let me = self
+                .workforce
+                .lock_self_employee(tx, scope, company, REIMBURSE)
+                .await?;
+            if me.employee_id != request.employee_id {
+                return Err(ClaimsError::OwnClaim);
+            }
+        }
+        Ok(self_paid)
+    }
+
     pub(crate) async fn refuse_own(
         &self,
         tx: &Tx<'_>,

@@ -4,7 +4,6 @@ use super::{action, money, render, Operations, FORBIDDEN_ACTION, SERVICE};
 use crate::{ClaimsError, HandoffBatch, QueueClaim, APPROVE, REIMBURSE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
-use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     params, Badge, BadgeKind, Button, ButtonVariant, ConfirmDialog, EmptyState, Field, FlexRow,
@@ -103,15 +102,14 @@ pub(super) fn selection_refusal(event: &str) -> String {
 
 impl Operations {
     pub(super) fn can_decide(&self, row: &QueueClaim) -> bool {
-        self.can_review
-            && Some(row.request.employee_id) != self.submission.own_id()
-            && row.request.submitted_by_actor_id != self.actor_id
+        self.can_review && !row.request.is_own(self.actor_id, self.linked_employee)
     }
 
     pub(super) fn can_reimburse_row(&self, row: &QueueClaim) -> bool {
         self.can_reimburse
-            && (self.can_decide(row)
-                || (!self.requires_approval && row.request.recorded_directly()))
+            && (!row.request.is_own(self.actor_id, self.linked_employee)
+                || (self.payment_employee == Some(row.request.employee_id)
+                    && row.request.allows_self_payment(self.requires_approval)))
     }
 
     pub(super) fn dialog(&self) -> Result<Html> {
@@ -210,7 +208,7 @@ impl Operations {
                 }
                 (Action::Approve, Subject::Claim(row)) => (
                     format!(
-                        "Claim #{} of {} will be approved for {} {}.",
+                        "Claim {} of {} will be approved for {} {}.",
                         row.request.id,
                         row.employee_name.as_deref().unwrap_or("—"),
                         p.values
@@ -220,28 +218,28 @@ impl Operations {
                             .unwrap_or_else(|| row.request.amount.to_string()),
                         row.request.currency
                     ),
-                    "You cannot undo this decision.",
+                    "The decision is recorded with your name and cannot be undone.",
                     "Approve",
                     "Approving…",
                 ),
                 (Action::Reject, Subject::Claim(row)) => (
                     format!(
-                        "Claim #{} of {} will be rejected.",
+                        "Claim {} of {} will be rejected.",
                         row.request.id,
                         row.employee_name.as_deref().unwrap_or("—")
                     ),
-                    "The employee will see your reason.",
+                    "The employee sees your reason. This cannot be undone.",
                     "Reject",
                     "Rejecting…",
                 ),
                 (Action::Reimburse, Subject::Claim(row)) => (
                     format!(
-                        "Claim #{} will be marked reimbursed for {} {}.",
+                        "Claim {} will be marked reimbursed for {} {}.",
                         row.request.id,
                         money(row.request.approved_amount),
                         row.request.currency
                     ),
-                    "Confirm only after payment.",
+                    "Record this only after payment. This cannot be undone.",
                     "Mark reimbursed",
                     "Saving…",
                 ),
@@ -249,16 +247,16 @@ impl Operations {
                     format!(
                         "All approved {currency} claims not yet handed off will join one batch."
                     ),
-                    "You cannot undo this hand-off.",
+                    "The batch is a permanent record of who handed them off and when.",
                     "Create batch",
                     "Creating…",
                 ),
                 (_, Subject::Batch(batch)) => (
                     format!(
-                        "Approved claims in batch #{} will be marked reimbursed.",
+                        "Approved claims in batch {} will be marked reimbursed.",
                         batch.id
                     ),
-                    "Confirm only after payment.",
+                    "Record this only after payment. This cannot be undone.",
                     "Mark reimbursed",
                     "Saving…",
                 ),
@@ -281,7 +279,7 @@ impl Operations {
         if r.status == "submitted" {
             if r.approval_pending {
                 if let Some(wf_id) = r.approval_request {
-                    if self.can_decide(row) && self.votable.contains_key(&wf_id) {
+                    if self.can_decide(row) {
                         parts.push(action("approve", "Approve", &r.id.to_string())?);
                         parts.push(action("reject", "Reject", &r.id.to_string())?);
                     }
@@ -364,13 +362,6 @@ impl Operations {
             value: status_badge(&r.status)?,
             ..Default::default()
         });
-        if r.status == "submitted" && !self.can_decide(row) {
-            facts.push(bilibi_ui::Fact {
-                title: "Can approve",
-                value: Html::text(&authorization::approver_list(&self.approvers)),
-                ..Default::default()
-            });
-        }
         if let Some(name) = r.decided_by_name.as_deref().filter(|s| !s.is_empty()) {
             facts.push(bilibi_ui::Fact {
                 title: if r.recorded_directly() {
@@ -395,6 +386,17 @@ impl Operations {
                     ..Default::default()
                 });
             }
+        }
+        if let Some(name) = &r.reimbursed_by_name {
+            facts.push(bilibi_ui::Fact {
+                title: if r.self_paid == Some(true) {
+                    "Self-paid by"
+                } else {
+                    "Paid by"
+                },
+                value: Html::text(name),
+                ..Default::default()
+            });
         }
         if r.reimbursed_at.is_some() {
             facts.push(bilibi_ui::Fact {
@@ -429,15 +431,11 @@ impl Operations {
                     body: Html::text("Download CSV"),
                     ..Button::default()
                 })?;
-                if batch.reimbursed {
-                    actions.push(&status_badge("reimbursed")?);
-                } else {
-                    actions.push(&action(
-                        "reimburse_batch",
-                        "Mark reimbursed",
-                        &batch.id.to_string(),
-                    )?);
-                }
+                actions.push(&action(
+                    "reimburse_batch",
+                    "Mark reimbursed",
+                    &batch.id.to_string(),
+                )?);
                 let mut row = FlexRow::new(format!("claim-batch-{}", batch.id))
                     .slot("batch", Html::text(&format!("Batch #{}", batch.id)))
                     .slot("count", Html::text(&batch.request_count.to_string()))

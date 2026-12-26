@@ -392,6 +392,58 @@ pub(crate) async fn run(
             .await,
     )?;
     let assigned_wf = assigned.approval_request.ok_or(Error::Internal)?;
+    let working_statuses = workforce
+        .working_statuses(client, admin, COMPANY)
+        .await
+        .map_err(|_| Error::Internal)?
+        .require_current()
+        .map_err(|_| Error::Internal)?;
+    let other_statuses: Vec<_> = working_statuses
+        .iter()
+        .filter(|status| status.as_str() != staff_employment.status.as_str())
+        .cloned()
+        .collect();
+    saved(
+        "exclude staff employment status from working statuses",
+        workforce
+            .put_working_statuses(db, admin, COMPANY, &other_statuses)
+            .await,
+    )?;
+    {
+        let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+        let mutations =
+            services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+        let mut tx = mutations
+            .begin(
+                db.get_mut().await?,
+                staff.mutation_context("people.claims.recall_proof"),
+            )
+            .await?;
+        let history = workflow
+            .approval_history_on(tx.sql(), &staff, assigned_wf, 0, 1)
+            .await?;
+        ensure(
+            "Workflow recall refuses the submitter after their employment stops working",
+            matches!(
+                workflow
+                    .recall_approval_in(
+                        &mut tx,
+                        &staff,
+                        assigned_wf,
+                        history.request.version,
+                        "Claim withdrawn."
+                    )
+                    .await,
+                Err(Error::Forbidden)
+            ),
+        )?;
+    }
+    saved(
+        "restore working statuses for staff",
+        workforce
+            .put_working_statuses(db, admin, COMPANY, &working_statuses)
+            .await,
+    )?;
     saved(
         "withdraw assignment proof",
         claims

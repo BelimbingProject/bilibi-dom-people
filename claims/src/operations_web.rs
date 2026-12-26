@@ -143,9 +143,9 @@ struct Operations {
     can_review: bool,
     can_view_workflow: bool,
     can_open_rules: bool,
-    votable: HashMap<i64, crate::requests::ApprovalVoteTarget>,
     actor_id: i64,
-    approvers: Vec<String>,
+    linked_employee: Option<i64>,
+    payment_employee: Option<i64>,
     submission: crate::submission::Submission,
     record: Option<i64>,
     workspace: bool,
@@ -176,7 +176,8 @@ impl Operations {
             core,
             can_review: false,
             actor_id: 0,
-            approvers: vec![],
+            linked_employee: None,
+            payment_employee: None,
             record: params::positive_id(query.get("id").map(String::as_str)),
             workspace: false,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -204,7 +205,6 @@ impl Operations {
             can_reimburse: false,
             can_view_workflow: false,
             can_open_rules: false,
-            votable: HashMap::new(),
             rows: vec![],
             employees: vec![],
             batches: vec![],
@@ -248,8 +248,8 @@ impl Operations {
     }
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.actor_id = scope.user();
-        self.approvers.clear();
-        self.votable.clear();
+        self.linked_employee = None;
+        self.payment_employee = None;
         let current = scope.current_company().map(|id| id.get());
         {
             let client = db.get().await?;
@@ -283,8 +283,30 @@ impl Operations {
                 .cloned();
             if let Some(c) = &self.company {
                 self.can_review = authorization::allowed(&**client, scope, c.id, APPROVE).await;
-                self.can_reimburse =
-                    authorization::allowed(&**client, scope, c.id, REIMBURSE).await;
+                self.can_reimburse = scope.impersonator().is_none()
+                    && authorization::allowed(&**client, scope, c.id, REIMBURSE).await;
+                if !c.archived && (self.can_review || self.can_reimburse) {
+                    self.linked_employee = self
+                        .core
+                        .claims
+                        .workforce
+                        .linked_employee(&**client, scope, c.id)
+                        .await
+                        .map_err(|error| match error {
+                            bilibi_people_workforce::WorkforceError::Failed(error) => error,
+                            _ => Error::Internal,
+                        })?;
+                }
+                if self.can_reimburse && self.linked_employee.is_some() {
+                    self.payment_employee = self
+                        .core
+                        .claims
+                        .workforce
+                        .self_employee(&**client, scope, c.id)
+                        .await
+                        .ok()
+                        .map(|employee| employee.employee_id);
+                }
                 self.can_view_workflow =
                     authorization::allowed(&**client, scope, c.id, "workflow.approvals.view").await;
                 self.can_open_rules = self.can_view_workflow
@@ -363,26 +385,6 @@ impl Operations {
                 Err(ClaimsError::Failed(e)) => return Err(e),
                 Err(e) => self.refused(e),
             }
-            let pending_wf_ids: Vec<i64> = self
-                .rows
-                .iter()
-                .filter(|row| {
-                    row.request.status == "submitted"
-                        && row.request.approval_pending
-                        && self.can_decide(row)
-                })
-                .filter_map(|row| row.request.approval_request)
-                .collect();
-            for wf_id in pending_wf_ids {
-                if let Some(target) = self
-                    .core
-                    .claims
-                    .approval_vote_target(db, scope, wf_id)
-                    .await
-                {
-                    self.votable.insert(wf_id, target);
-                }
-            }
             if team && self.record.is_none() {
                 match self
                     .core
@@ -406,43 +408,6 @@ impl Operations {
                     .core
                     .claims
                     .handoff_batches(db, scope, company)
-                    .await
-                    .unwrap_or_default();
-            }
-            if self.record.is_some() {
-                if let Some(row) = self.rows.first() {
-                    if row.request.status == "submitted" && !self.can_decide(row) {
-                        let client = db.get().await?;
-                        self.approvers = self
-                            .core
-                            .claims
-                            .workforce
-                            .approvers(
-                                &**client,
-                                scope,
-                                company,
-                                APPROVE,
-                                Some(row.request.submitted_by_actor_id),
-                                Some(row.request.employee_id),
-                            )
-                            .await
-                            .unwrap_or_default();
-                    }
-                }
-            } else if self.requires_approval && !self.can_review {
-                let client = db.get().await?;
-                self.approvers = self
-                    .core
-                    .claims
-                    .workforce
-                    .approvers(
-                        &**client,
-                        scope,
-                        company,
-                        APPROVE,
-                        Some(scope.user()),
-                        self.submission.own_id(),
-                    )
                     .await
                     .unwrap_or_default();
             }
@@ -618,7 +583,7 @@ impl Operations {
                 let subject = if event == "reimburse_batch" {
                     self.batches
                         .iter()
-                        .find(|b| Some(b.id) == id && !b.reimbursed)
+                        .find(|b| Some(b.id) == id)
                         .cloned()
                         .map(Subject::Batch)
                 } else {
@@ -636,17 +601,42 @@ impl Operations {
                         .cloned()
                         .map(|row| Subject::Claim(Box::new(row)))
                 };
-                if let (Some(subject), Some(c), Some(action)) = (subject, &self.company, action) {
+                if let (Some(subject), Some(c), Some(action)) =
+                    (subject, self.company.as_ref().map(|c| c.id), action)
+                {
                     let vote = match &subject {
-                        Subject::Claim(row) if row.request.approval_pending => row
-                            .request
-                            .approval_request
-                            .and_then(|id| self.votable.get(&id))
-                            .cloned(),
+                        Subject::Claim(row)
+                            if matches!(action, Action::Approve | Action::Reject) =>
+                        {
+                            if !self.can_decide(row) {
+                                self.message(StatusKind::Error, &selection_refusal(event));
+                                return Ok(());
+                            }
+                            match row.request.approval_request {
+                                Some(id) if row.request.approval_pending => {
+                                    let Some(target) =
+                                        self.core.claims.approval_vote_target(db, scope, id).await
+                                    else {
+                                        self.message(StatusKind::Error, "No approval decision is available to you for this claim.");
+                                        return Ok(());
+                                    };
+                                    Some(target)
+                                }
+                                None if !row.request.approval_pending => None,
+                                _ => {
+                                    self.message(StatusKind::Error, &selection_refusal(event));
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        Subject::Claim(row) if !self.can_reimburse_row(row) => {
+                            self.message(StatusKind::Error, &selection_refusal(event));
+                            return Ok(());
+                        }
                         _ => None,
                     };
                     self.selection = Some(Selection {
-                        company: c.id,
+                        company: c,
                         action,
                         subject,
                         vote,
@@ -826,15 +816,6 @@ impl Operations {
         };
         View {
             flash: self.flash(),
-            subtitle: if self.company.is_some()
-                && self.record.is_none()
-                && self.requires_approval
-                && !self.can_review
-            {
-                authorization::approver_sentence(&self.approvers, "claims")
-            } else {
-                String::new()
-            },
             header_actions,
             available: self.company.is_some(),
             filters: render(&FilterToolbar::new("claims-filters", controls))?,
@@ -957,7 +938,6 @@ struct QueueValue(String);
 #[template(path = "operations.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    subtitle: String,
     header_actions: Html,
     available: bool,
     filters: Html,

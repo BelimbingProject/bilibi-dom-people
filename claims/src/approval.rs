@@ -5,10 +5,9 @@ use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
 use bilibi_workflow::{
-    ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
-    ApprovalFactKind, ApprovalIdentities, ApprovalMode, ApprovalOutcome, ApprovalPolicy,
-    ApprovalSeat, ApprovalSelector, ApprovalStage, ApprovalSubject, Load, Operation, OwnerFuture,
-    Request, Subject, SubjectAdapter,
+    ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalIdentities,
+    ApprovalMode, ApprovalOutcome, ApprovalPolicy, ApprovalSeat, ApprovalSelector, ApprovalStage,
+    ApprovalSubject, Load, Operation, OwnerFuture, Request, Subject, SubjectAdapter,
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
@@ -37,12 +36,7 @@ const CLAIMS_CASE: ApprovalCase = ApprovalCase {
     delegation_contract: "people.claims.request.delegate",
     revoke_contract: "people.claims.request.revoke",
     review_contract: "people.claims.request.review",
-    facts: &[
-        ("amount", ApprovalFactKind::Money),
-        ("currency", ApprovalFactKind::Code),
-        ("claim_type", ApprovalFactKind::Code),
-        ("category", ApprovalFactKind::Code),
-    ],
+    facts: &[],
     relationships: &[],
     required_capabilities: &[APPROVE],
     distinct_stages: false,
@@ -85,8 +79,6 @@ bilibi_people_workforce::declare_approval_case_with_reads!(
     CLAIMS_CASE,
     policy: "people.claims.request.rules",
     recall: "people.claims.request.recall",
-    delegation: "people.claims.request.delegate",
-    revoke: "people.claims.request.revoke",
     review: "people.claims.request.review",
     step_up: &[],
     decision_input: || json!({
@@ -145,9 +137,10 @@ fn fact_i64(subject: &Subject, key: &str) -> Result<i64> {
 
 pub(crate) fn refusal(error: ClaimsError) -> Error {
     match error {
-        ClaimsError::Unauthorized | ClaimsError::CompanyArchived | ClaimsError::OwnClaim => {
-            Error::Forbidden
-        }
+        ClaimsError::Unauthorized
+        | ClaimsError::CompanyArchived
+        | ClaimsError::OwnClaim
+        | ClaimsError::NotLinked => Error::Forbidden,
         ClaimsError::NotFound => Error::NotFound,
         ClaimsError::Invalid(_) => Error::Invalid,
         ClaimsError::Failed(error) => error,
@@ -329,22 +322,6 @@ impl Reviews {
         let company = fact_i64(subject, "company")?;
         let employee_id = fact_i64(subject, "employee_id")?;
         let submitted_by = fact_i64(subject, "submitted_by")?;
-        let row = sql
-            .query_one(
-                "SELECT r.currency, r.amount::text, t.code, c.code
-                   FROM people_claim_submissions r
-                   JOIN people_claim_catalog_types t
-                     ON t.tenant_id = r.tenant_id AND t.company_id = r.company_id AND t.id = r.claim_type_id
-                   JOIN people_claim_catalog_groups c
-                     ON c.tenant_id = t.tenant_id AND c.company_id = t.company_id AND c.id = t.category_id
-                  WHERE r.tenant_id = $1 AND r.company_id = $2 AND r.id = $3",
-                &[&subject.tenant, &company, &subject.id],
-            )
-            .await?;
-        let currency: String = row.get(0);
-        let amount: String = row.get(1);
-        let claim_type: String = row.get(2);
-        let category: String = row.get(3);
         let person = self
             .claims
             .workforce
@@ -359,21 +336,7 @@ impl Reviews {
         Ok(ApprovalSubject {
             company,
             revision: subject.version.to_string(),
-            facts: BTreeMap::from([
-                (
-                    "amount".into(),
-                    ApprovalFact::Money {
-                        currency: currency.clone(),
-                        value: amount,
-                    },
-                ),
-                ("currency".into(), ApprovalFact::Code { value: currency }),
-                (
-                    "claim_type".into(),
-                    ApprovalFact::Code { value: claim_type },
-                ),
-                ("category".into(), ApprovalFact::Code { value: category }),
-            ]),
+            facts: BTreeMap::new(),
             preparers,
             beneficiaries,
             label: format!("Claim #{}", subject.id),

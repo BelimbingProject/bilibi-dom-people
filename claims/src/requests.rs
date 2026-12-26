@@ -63,6 +63,8 @@ pub struct Request {
     pub decided_at: Option<String>,
     pub decision_reason: Option<String>,
     pub reimbursed_by_actor_id: Option<i64>,
+    pub reimbursed_by_name: Option<String>,
+    pub self_paid: Option<bool>,
     pub reimbursed_at: Option<String>,
     pub payment_reference: Option<String>,
     pub handoff_batch_id: Option<i64>,
@@ -71,6 +73,14 @@ pub struct Request {
     pub approval_round: i64,
 }
 impl Request {
+    pub(crate) fn is_own(&self, actor: i64, linked_employee: Option<i64>) -> bool {
+        self.submitted_by_actor_id == actor || linked_employee == Some(self.employee_id)
+    }
+
+    pub(crate) fn allows_self_payment(&self, requires_approval: bool) -> bool {
+        !requires_approval && self.recorded_directly()
+    }
+
     // A pre-Workflow decision also has round zero, but had a separate reviewer.
     pub(crate) fn recorded_directly(&self) -> bool {
         self.approval_round == 0
@@ -105,7 +115,7 @@ pub(crate) const COLUMNS: &str = "r.id,r.employee_id,r.claim_type_id,r.claim_pol
  to_char(r.submitted_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS submission_time, \
  r.withdrawn_by_actor_id,to_char(r.withdrawn_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS withdrawal_time, \
  r.approved_amount,r.decided_by_actor_id,r.decided_by_name,to_char(r.decided_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS decision_time, \
- r.decision_reason,r.reimbursed_by_actor_id,to_char(r.reimbursed_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS reimbursement_time, \
+ r.decision_reason,r.reimbursed_by_actor_id,r.reimbursed_by_name,r.self_paid,to_char(r.reimbursed_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS reimbursement_time, \
  r.payment_reference,r.handoff_batch_id,r.approval_request,r.approval_pending,r.approval_round";
 pub(crate) fn read(row: &Row) -> bilibi_database::Result<Request> {
     Ok(Request {
@@ -133,6 +143,8 @@ pub(crate) fn read(row: &Row) -> bilibi_database::Result<Request> {
         decided_at: row.get("decision_time"),
         decision_reason: row.get("decision_reason"),
         reimbursed_by_actor_id: row.get("reimbursed_by_actor_id"),
+        reimbursed_by_name: row.get("reimbursed_by_name"),
+        self_paid: row.get("self_paid"),
         reimbursed_at: row.get("reimbursement_time"),
         payment_reference: row.get("payment_reference"),
         handoff_batch_id: row.get("handoff_batch_id"),
@@ -288,7 +300,7 @@ pub(crate) async fn transition(
     actor: i64,
 ) -> Result<Request> {
     Ok(tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_one(&format!("UPDATE people_claim_submissions AS r SET status=$4::text,withdrawn_by_actor_id=$5,withdrawn_at=CASE WHEN $4::text='withdrawn' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE withdrawn_at END,approved_amount=$6,decided_by_actor_id=$7,decided_at=CASE WHEN $4::text IN ('approved','rejected') THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE decided_at END,decision_reason=$8,reimbursed_by_actor_id=$9,reimbursed_at=CASE WHEN $4::text='reimbursed' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE reimbursed_at END,payment_reference=$10,decided_by_name=$11,approval_pending=$12,updated_at=date_trunc('second',now() AT TIME ZONE 'UTC') WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {COLUMNS}"), &[&tenant,&company,&old.id,&new.status,&new.withdrawn_by_actor_id,&new.approved_amount,&new.decided_by_actor_id,&new.decision_reason,&new.reimbursed_by_actor_id,&new.payment_reference,&new.decided_by_name,&new.approval_pending]).await?;
+        let row = sql.query_one(&format!("UPDATE people_claim_submissions AS r SET status=$4::text,withdrawn_by_actor_id=$5,withdrawn_at=CASE WHEN $4::text='withdrawn' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE withdrawn_at END,approved_amount=$6,decided_by_actor_id=$7,decided_at=CASE WHEN $4::text IN ('approved','rejected') THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE decided_at END,decision_reason=$8,reimbursed_by_actor_id=$9,reimbursed_at=CASE WHEN $4::text='reimbursed' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE reimbursed_at END,payment_reference=$10,decided_by_name=$11,approval_pending=$12,reimbursed_by_name=$13,self_paid=$14,updated_at=date_trunc('second',now() AT TIME ZONE 'UTC') WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {COLUMNS}"), &[&tenant,&company,&old.id,&new.status,&new.withdrawn_by_actor_id,&new.approved_amount,&new.decided_by_actor_id,&new.decision_reason,&new.reimbursed_by_actor_id,&new.payment_reference,&new.decided_by_name,&new.approval_pending,&new.reimbursed_by_name,&new.self_paid]).await?;
         let updated = read(&row)?;
         let mut changes = vec![Change{kind:"people_claim_submission".into(),id:updated.id,old:json!(old),new:json!(updated)}];
         changes.push(history(sql,tenant,company,&updated,Some(old.status),actor).await?);
@@ -506,8 +518,15 @@ impl Claims {
         writable(tx.sql(), scope, company_id).await?;
         match outcome {
             ApprovalOutcome::Recalled => {
+                let me = self
+                    .workforce
+                    .lock_self_employee(tx, scope, company_id, crate::SUBMIT)
+                    .await?;
                 let old = find(tx.sql(), scope.tenant(), company_id, id, true).await?;
-                if old.status != "submitted" {
+                if old.employee_id != me.employee_id || old.submitted_by_actor_id != scope.user() {
+                    return Err(ClaimsError::NotFound);
+                }
+                if old.status != "submitted" || !old.approval_pending {
                     return Err(ClaimsError::NotWithdrawable);
                 }
                 let mut new = old.clone();

@@ -308,8 +308,32 @@ pub async fn prove_direct_mode(
             Error::Internal
         })?;
     ensure(
-        "authorized payer reimburses own direct expense when approval is off",
-        self_paid.status == "reimbursed",
+        "authorized payer records their name and self-payment on their own direct expense",
+        self_paid.status == "reimbursed"
+            && self_paid.self_paid == Some(true)
+            && self_paid.reimbursed_by_name.as_deref() == Some("Sam Staff"),
+    )?;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let my_claims = registry
+        .read(
+            db,
+            staff,
+            "people.claims.my.get",
+            &json!({"company_id": company, "status": "reimbursed"}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    ensure(
+        "agent reads attribute self-payment on the reimbursed claim",
+        my_claims["result"]["claims"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["id"] == direct.id
+                        && row["reimbursed_by_name"] == "Sam Staff"
+                        && row["self_paid"] == true
+                })
+            }),
     )?;
 
     // Mixed batch containing manager's own direct expense and staff's direct expense
@@ -376,6 +400,48 @@ pub async fn prove_direct_mode(
             Err(bilibi_people_claims::ClaimsError::Unauthorized)
         ),
     )?;
+    publish(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        company,
+    )
+    .await?;
+    ensure(
+        "published rule refuses self-payment on a direct claim and its batch",
+        matches!(
+            claims
+                .reimburse_request(
+                    db,
+                    manager,
+                    company,
+                    mgr_direct.id,
+                    &bilibi_people_claims::Reimbursement::default(),
+                )
+                .await,
+            Err(bilibi_people_claims::ClaimsError::OwnClaim)
+        ) && matches!(
+            claims
+                .reimburse_batch(
+                    db,
+                    manager,
+                    company,
+                    direct_batch.id,
+                    &bilibi_people_claims::Reimbursement::default(),
+                )
+                .await,
+            Err(bilibi_people_claims::ClaimsError::OwnClaim)
+        ),
+    )?;
+    withdraw(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        company,
+    )
+    .await?;
     let batch_paid = claims
         .reimburse_batch(
             db,
@@ -393,18 +459,23 @@ pub async fn prove_direct_mode(
         })?;
     ensure(
         "authorized payer reimburses mixed batch with own direct expense when approval is off",
-        batch_paid.len() == 2 && batch_paid.iter().all(|r| r.status == "reimbursed"),
+        batch_paid.len() == 2
+            && batch_paid.iter().all(|r| {
+                r.status == "reimbursed"
+                    && r.reimbursed_by_name.as_deref() == Some("Ada Manager")
+                    && r.self_paid == Some(r.id == mgr_direct.id)
+            }),
     )?;
-    ensure(
-        "completed hand-off no longer offers another payment",
-        !direct_batch.reimbursed
-            && claims
-                .handoff_batches(db, manager, company)
-                .await
-                .map_err(|_| Error::Internal)?
-                .iter()
-                .any(|batch| batch.id == direct_batch.id && batch.reimbursed),
-    )?;
+    for id in [direct.id, mgr_direct.id, staff_direct.id] {
+        let outbox_count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM base_events WHERE publisher='people/claims' AND subject=$1 AND name=$2",
+                &[&format!("claim:{id}"), &bilibi_people_claims::REQUEST_REIMBURSED],
+            )
+            .await?
+            .get(0);
+        ensure("one reimbursement event per claim", outbox_count == 1)?;
+    }
     Ok(())
 }
 

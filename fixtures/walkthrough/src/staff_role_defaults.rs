@@ -711,17 +711,13 @@ async fn run_proof(url: &str) -> Result<()> {
         .await
         .map_err(fail)?["result"]
         .clone();
-    let claim_approvers: Vec<&str> = my_claims["approvers"]
-        .as_array()
-        .ok_or_else(|| fail("people.claims.my.get missing approvers"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
     check(
-        claim_approvers.first() == Some(&"Ada Manager") && !claim_approvers.contains(&"Sam Staff"),
-        format!(
-            "people.claims.my.get ranks supervisor first and excludes self: {claim_approvers:?}"
-        ),
+        my_claims["claims"].as_array().is_some_and(|claims| {
+            claims
+                .iter()
+                .any(|claim| claim["id"] == sam_claim.id && claim["status"] == "submitted")
+        }) && my_claims.get("approvers").is_none(),
+        "Claims Mine shows the pending claim without a company-wide reviewer list",
     )?;
 
     // Rendered HTML of Leave and Claims pages shows who can approve and hides dead controls.
@@ -772,10 +768,9 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        claims_list_html.contains("Ada Manager")
-            && claims_list_html.contains("can approve claims.")
+        !claims_list_html.contains("can approve claims.")
             && !claims_list_html.contains("claims-audience"),
-        "Claims list HTML shows who can approve claims and omits 1-option Audience filter",
+        "Claims list omits the company-wide reviewer list and the single-option Audience filter",
     )?;
 
     let claim_record_path = HashMap::from([("id".into(), sam_claim.id.to_string())]);
@@ -790,10 +785,9 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        sam_claim_record_html.contains("Can approve")
-            && sam_claim_record_html.contains("Ada Manager")
+        !sam_claim_record_html.contains("Can approve")
             && !sam_claim_record_html.contains("event=\"approve\""),
-        "Submitted claim record HTML shows Can approve fact without decision buttons for Staff",
+        "Pending claim record omits unverified reviewer names and decision controls for Staff",
     )?;
 
     // 3. Staff cannot approve leave/claims or read others' claims through any door.

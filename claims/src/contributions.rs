@@ -81,6 +81,7 @@ inventory::submit! {
         ("people-claims-004-rule-revision", include_str!("../migrations/004-rule-revision.sql")),
         ("people-claims-005-currency-decimals", include_str!("../migrations/005-currency-decimals.sql")),
         ("people-claims-006-workflow", include_str!("../migrations/006-workflow.sql")),
+        ("people-claims-007-payment-attribution", include_str!("../migrations/007-payment-attribution.sql")),
 ],
         services: &[Service {
             id: SERVICE,

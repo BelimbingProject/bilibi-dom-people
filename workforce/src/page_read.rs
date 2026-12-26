@@ -378,8 +378,8 @@ pub fn returns_rows(description: &str) -> Value {
 #[macro_export]
 macro_rules! declare_approval_case_with_reads {
     ($module:ident, $owner:literal, $case:expr,
-     policy: $policy:literal, recall: $recall:literal, delegation: $delegation:literal,
-     revoke: $revoke:literal, review: $review:literal, step_up: $step_up:expr,
+     policy: $policy:literal, recall: $recall:literal,
+     $(delegation: $delegation:literal, revoke: $revoke:literal,)? review: $review:literal, step_up: $step_up:expr,
      decision_input: $input_schema:expr,
      reads: [$($read:expr),* $(,)?],
      decisions: [$(($handler:ident, $contract:literal, $action:literal, $capability:literal)),+ $(,)?]) => {
@@ -390,10 +390,11 @@ macro_rules! declare_approval_case_with_reads {
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Policy);
             static RECALL: bilibi_workflow::ApprovalContract =
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Recall);
+            $(const COVER_KEY: &str = $delegation;
             static DELEGATE: bilibi_workflow::ApprovalContract =
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Delegate);
             static REVOKE: bilibi_workflow::ApprovalContract =
-                bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::RevokeDelegation);
+                bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::RevokeDelegation);)?
             static REVIEW: bilibi_workflow::ApprovalContract =
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Review);
             $(static $handler: bilibi_workflow::ApprovalContract =
@@ -403,8 +404,8 @@ macro_rules! declare_approval_case_with_reads {
                 let step_up: &[&str] = $step_up;
                 if CASE.policy_contract != $policy
                     || CASE.recall_contract != $recall
-                    || CASE.delegation_contract != $delegation
-                    || CASE.revoke_contract != $revoke
+                    $(|| CASE.delegation_contract != $delegation
+                    || CASE.revoke_contract != $revoke)?
                     || CASE.review_contract != $review
                     || CASE.decisions.len() != decisions.len()
                     || decisions.iter().any(|(contract, action, capability)| {
@@ -416,7 +417,10 @@ macro_rules! declare_approval_case_with_reads {
                         "approval operation declaration disagrees with case".into(),
                     ));
                 }
-                for contract in [&POLICY, &RECALL, &DELEGATE, &REVOKE, &REVIEW, $(&$handler),+] {
+                $(for contract in [($delegation, &DELEGATE), ($revoke, &REVOKE)] {
+                    contract.1.bind(engine.clone())?;
+                })?
+                for contract in [&POLICY, &RECALL, &REVIEW, $(&$handler),+] {
                     contract.bind(engine.clone())?;
                 }
                 Ok(())
@@ -471,8 +475,8 @@ macro_rules! declare_approval_case_with_reads {
                     channels: bilibi_agent_api::Channels::Every,
                     step_up: &[],
                 },
-                bilibi_agent_api::Operation {
-                    key: $delegation,
+                $(bilibi_agent_api::Operation {
+                    key: COVER_KEY,
                     title: "Approval cover",
                     summary: "Arrange temporary cover by another permitted person.",
                     keywords: &["approval", "cover"],
@@ -494,7 +498,7 @@ macro_rules! declare_approval_case_with_reads {
                     handler: bilibi_agent_api::Handler::SafeWrite(&REVOKE),
                     channels: bilibi_agent_api::Channels::Every,
                     step_up: &[],
-                },
+                },)?
                 bilibi_agent_api::Operation {
                     key: $review,
                     title: "Approval exception review",
@@ -554,7 +558,7 @@ macro_rules! declare_approval_case_with_reads {
                     },
                 )
             }
-            inventory::submit! {
+            $(inventory::submit! {
                 bilibi_module_registry::Contribution::new(
                     bilibi_agent_api::page::PAGE_BINDINGS,
                     $delegation,
@@ -577,7 +581,7 @@ macro_rules! declare_approval_case_with_reads {
                         contract: $revoke,
                     },
                 )
-            }
+            })?
             inventory::submit! {
                 bilibi_module_registry::Contribution::new(
                     bilibi_agent_api::page::PAGE_BINDINGS,

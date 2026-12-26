@@ -466,10 +466,6 @@ impl Submission {
                 .attr("maxlength", "500"),
         ];
         for field in &mut fields {
-            if field.kind == InputKind::Select && field.options.len() == 1 {
-                field.kind = InputKind::Hidden;
-                field.value.clone_from(&field.options[0].value);
-            }
             field.wrapper_class = "mb-0".into();
             field.errors = self
                 .errors

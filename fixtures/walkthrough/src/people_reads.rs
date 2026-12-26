@@ -598,7 +598,7 @@ async fn claims(
         .read(db, staff, "people.claims.my.get", json!({}))
         .await?;
     check(
-        my["requires_approval"] == false && my["approvers"] == json!([]),
+        my["requires_approval"] == false,
         "claims: approval is off when no rule is published",
     )?;
     // The claim-workflow proof left this type: any employee, no receipt.

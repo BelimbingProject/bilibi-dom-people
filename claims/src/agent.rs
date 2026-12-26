@@ -219,9 +219,6 @@ impl WriteHandler for Write {
                         .into_iter()
                         .find(|b| Some(b.id) == input.batch_id)
                         .ok_or(Error::NotFound)?);
-                    if batch["reimbursed"] == true {
-                        return Err(refusal(ClaimsError::NothingToReimburse));
-                    }
                     if let Some(map) = batch.as_object_mut() {
                         map.remove("created_by_actor_id");
                     }
@@ -267,28 +264,37 @@ impl WriteHandler for Write {
                     {
                         return Err(refusal(ClaimsError::NotDecidable));
                     }
-                    if matches!(self.0, Action::Approve | Action::Reject)
-                        || (matches!(self.0, Action::Reimburse)
-                            && (!row.request.recorded_directly()
-                                || claims
-                                    .requires_approval_on(
-                                        client.transaction().ok_or(Error::Internal)?,
-                                        scope,
-                                        input.company_id,
-                                    )
-                                    .await
-                                    .map_err(refusal)?))
-                    {
-                        let own = claims
+                    if matches!(self.0, Action::Approve | Action::Reject | Action::Reimburse) {
+                        let linked = claims
                             .workforce
                             .linked_employee(connection, scope, input.company_id)
                             .await
                             .map_err(ClaimsError::from)
                             .map_err(refusal)?;
-                        if row.request.submitted_by_actor_id == scope.user()
-                            || own == Some(row.request.employee_id)
-                        {
-                            return Err(refusal(ClaimsError::OwnClaim));
+                        if row.request.is_own(scope.user(), linked) {
+                            if !matches!(self.0, Action::Reimburse)
+                                || !row.request.allows_self_payment(
+                                    claims
+                                        .requires_approval_on(
+                                            client.transaction().ok_or(Error::Internal)?,
+                                            scope,
+                                            input.company_id,
+                                        )
+                                        .await
+                                        .map_err(refusal)?,
+                                )
+                            {
+                                return Err(refusal(ClaimsError::OwnClaim));
+                            }
+                            let me = claims
+                                .workforce
+                                .self_employee(connection, scope, input.company_id)
+                                .await
+                                .map_err(ClaimsError::from)
+                                .map_err(refusal)?;
+                            if me.employee_id != row.request.employee_id {
+                                return Err(refusal(ClaimsError::OwnClaim));
+                            }
                         }
                     }
                     match self.0 {

@@ -15,8 +15,6 @@ pub struct HandoffBatch {
     pub currency: String,
     pub request_count: i32,
     pub total_amount: Decimal,
-    /// All claims in this batch have been paid, including individual payments.
-    pub reimbursed: bool,
     pub created_by_actor_id: i64,
     pub created_at: String,
 }
@@ -38,7 +36,6 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         currency: row.get("currency"),
         request_count: row.get("request_count"),
         total_amount: row.get("total_amount"),
-        reimbursed: row.get("reimbursed"),
         created_by_actor_id: row.get("created_by_actor_id"),
         created_at: row.get("created_at"),
     }
@@ -132,7 +129,7 @@ impl Claims {
         let count = i32::try_from(claims.len()).map_err(|_| total_too_large())?;
         let (tenant, actor) = (scope.tenant(), scope.user());
         let batch=tx.mutate(move |sql|Box::pin(async move {
-            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING {BATCH_COLUMNS}, false AS reimbursed"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
+            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING {BATCH_COLUMNS}"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
             let batch=read_batch(&row);
             let mut changes=vec![Change{kind:"people_claim_handoff_batch".into(),id:batch.id,old:json!({}),new:json!(batch)}];
             for old in claims {
@@ -164,12 +161,7 @@ impl Claims {
         Ok(client
             .query(
                 &format!(
-                    "SELECT {BATCH_COLUMNS},
-            NOT EXISTS (
-                SELECT 1 FROM people_claim_submissions r
-                 WHERE r.tenant_id = b.tenant_id AND r.company_id = b.company_id
-                   AND r.handoff_batch_id = b.id AND r.status = 'approved'
-            ) AS reimbursed
+                    "SELECT {BATCH_COLUMNS}
             FROM people_claim_handoff_batches b
             WHERE b.tenant_id=$1 AND b.company_id=$2 ORDER BY b.id DESC LIMIT 500"
                 ),
@@ -254,18 +246,20 @@ impl Claims {
         let requires_approval = self
             .requires_approval_on(tx.sql(), scope, company_id)
             .await?;
-        let mut prepared = Vec::with_capacity(claims.len());
-        // Prove every employment before taking any Claims row locks.
-        for claim in &claims {
-            if requires_approval || !claim.recorded_directly() {
-                self.refuse_own(tx, scope, company_id, claim, REIMBURSE)
-                    .await?;
-            }
-        }
+        let mut payments = Vec::with_capacity(claims.len());
         for claim in claims {
-            let locked =
-                requests::find(tx.sql(), scope.tenant(), company_id, claim.id, true).await?;
-            let new = workflow::reimbursement(&locked, scope.user(), input)?;
+            let self_paid = self
+                .prove_payer(tx, scope, company_id, &claim, requires_approval)
+                .await?;
+            payments.push((claim.id, self_paid));
+        }
+        let payer = self.account_name(tx.sql(), scope, scope.user()).await?;
+        let mut prepared = Vec::with_capacity(payments.len());
+        for (id, self_paid) in payments {
+            let locked = requests::find(tx.sql(), scope.tenant(), company_id, id, true).await?;
+            let mut new = workflow::reimbursement(&locked, scope.user(), input)?;
+            new.reimbursed_by_name = Some(payer.clone());
+            new.self_paid = Some(self_paid);
             prepared.push((locked, new));
         }
         let mut done = Vec::with_capacity(prepared.len());

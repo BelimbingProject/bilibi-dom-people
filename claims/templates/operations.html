@@ -10,7 +10,7 @@
 {% call ui::back_link(href="/people/claims") %}Claims{% endcall %}
 {% call ui::header() %}Claim #{{ record_id }}{% endcall %}
 {% else %}
-{% call ui::header(subtitle=subtitle, actions=header_actions) %}Claims{% endcall %}
+{% call ui::header(actions=header_actions) %}Claims{% endcall %}
 {% endif %}
 {% if available %}
 {% if mine %}{{ submission }}{% endif %}
