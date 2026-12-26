@@ -59,17 +59,17 @@ A run freezes the rate versions effective in its period. Calculation prices each
 
 ## Pay for hours or days
 
-In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Select **Review pay** to check who is included, the pay item, the quantity and the total before choosing **Add permanently**.
+In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Each selected employee must have at least one eligible day from the chosen source. Select **Review pay** to check the employee name or count, the pay item, the quantity and the total before choosing **Add permanently**.
 
 - **Clocked hours** and **Clocked days** use complete attendance days. Resolve incomplete or overlapping clock records before importing.
 - **Published shifts by hour** and **Published shifts by day** use shift entries from the published roster. Publish any outstanding roster changes before reviewing pay. Resolve overlapping shifts before importing by hour.
 - Daily pay counts one unit per local day. Hourly pay multiplies the rate by the [payable whole minutes](../attendance/README.md#time-for-payroll), divides by 60 and rounds once per day to currency precision. The page shows hours and minutes. Stored contribution units keep decimal hours to six places. Employee rates override the item rate on the dates they cover. Hours use the regular rate throughout.
 
-`people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. AI Connect commits require the preview's revision. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
+Importing time from the run page or through `people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. AI Connect commits require the preview's `expected` revision. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
 
 A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
 
-Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The preview includes the source record ID and minutes.
+Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total, per-day lines with source record IDs and minutes, and the revision.
 
 ## Accept contributions and calculate
 
@@ -146,7 +146,7 @@ Document provenance and audit evidence remain after the bytes expire or are purg
 
 ## Agent operations
 
-AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses the write's inputs. Existing run operations check the company and show period, currency and lock state. The [time import](#pay-for-hours-or-days) instead shows the earnings to be added and the revision needed at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses the write's inputs. The intake, lock, calculate and decision previews check the company and show period, currency and lock state. See [Pay for hours or days](#pay-for-hours-or-days) for the time import preview. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
 
 ## What AI Connect reads
 

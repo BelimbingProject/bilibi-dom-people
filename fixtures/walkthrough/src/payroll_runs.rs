@@ -845,7 +845,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
     prove(
         "new contributions after the employee's last day are refused",
         matches!(
-            payroll.intake(db, &manager, 1, run_ids[5], &final_earning).await,
+            payroll
+                .intake(db, &manager, 1, run_ids[5], &final_earning)
+                .await,
             Err(bilibi_people_payroll::PayrollError::IntakeUnavailable)
         ),
     )?;
