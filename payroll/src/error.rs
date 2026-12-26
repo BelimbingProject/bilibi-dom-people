@@ -3,6 +3,8 @@ use bilibi_database::Error;
 use bilibi_people_workforce::{FieldError, Freshness, WorkforceError};
 #[derive(Debug, thiserror::Error)]
 pub enum PayrollError {
+    #[error("{0}")]
+    Time(String),
     #[error("{}", bilibi_ui::forbidden("change this company's payroll setup"))]
     Unauthorized,
     #[error("Not found")]

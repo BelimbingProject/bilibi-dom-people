@@ -1,5 +1,4 @@
 //! Shared UI presentation for Bilimbi Payroll.Web.RunsLive.
-use super::super::setup::{card, heading};
 use super::*;
 use askama::Template;
 use bilibi_ui::{ActionLink, ConfirmDialog, Fact, Facts};
@@ -170,7 +169,7 @@ impl RunState {
                     .map(|c| {
                         row("payroll-contribution", c.id)
                             .slot("key", Html::text(&c.source_key))
-                            .slot("employee", Html::text(&c.employee_id.to_string()))
+                            .slot("employee", Html::text(&self.employee_label(c.employee_id)))
                             .slot("item", Html::text(&item_code(run, c.item_id)))
                             .slot("date", Html::text(&c.on_date))
                             .slot("direction", Html::text(&c.direction))
@@ -216,7 +215,11 @@ impl RunState {
                                 ("amount", "amount"),
                             ] {
                                 let raw = scalar(line, key);
-                                let text = if matches!(column, "units" | "rate" | "amount") {
+                                let text = if column == "employee" {
+                                    self.employee_label(
+                                        line["employee_id"].as_i64().unwrap_or_default(),
+                                    )
+                                } else if matches!(column, "units" | "rate" | "amount") {
                                     crate::web::group_decimal(&raw)
                                 } else {
                                     raw
@@ -245,7 +248,7 @@ impl RunState {
                             ] {
                                 let raw = scalar(total, key);
                                 let text = if column == "employee" {
-                                    raw
+                                    self.employee_label(employee)
                                 } else {
                                     crate::web::group_decimal(&raw)
                                 };
@@ -340,8 +343,22 @@ impl RunState {
         }
         view.render().map_err(|_| Error::Internal)
     }
+    fn employee_label(&self, id: i64) -> String {
+        self.employees
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("Employee {id}"))
+    }
     fn intake_forms(&self, output: &RunOutput) -> Result<Html> {
         let mut body = Html::EMPTY;
+        if self.can_time {
+            body.push(&render(&bilibi_ui::Card {
+                id: "pay-from-time",
+                title: "Pay from attendance or shifts",
+                body: self.time_form(output)?,
+                ..Default::default()
+            })?);
+        }
         for (event, id, title) in [
             ("intake", "contribution-form", "Direct pay item"),
             (
@@ -355,7 +372,6 @@ impl RunState {
                 "Attendance allowance",
             ),
         ] {
-            let mut section = heading("", title, "")?;
             let mut fields = vec![
                 self.field(event, "input", "source_key", "Unique contribution key")
                     .required(),
@@ -427,8 +443,13 @@ impl RunState {
                 self.field(event, "input", "evidence", "Source evidence reference")
                     .required(),
             );
-            section.push(&self.form(id, event, fields, "Accept contribution")?);
-            body.push(&card(&format!("{id}-section"), section)?);
+            body.push(&render(&bilibi_ui::ExpandableCard {
+                id: &format!("{id}-section"),
+                title,
+                body: self.form(id, event, fields, "Accept contribution")?,
+                open: self.drafts.contains_key(event),
+                ..Default::default()
+            })?);
         }
         Ok(body)
     }
@@ -437,9 +458,42 @@ impl RunState {
             return Ok(Html::EMPTY);
         };
         let (consequence, detail, confirm, id) = match &pending.action {
-            Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
-            Action::Calculate => (format!("Calculate run #{} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
-            Action::Decide { outcome, reason } => (format!("{} run #{} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
+            Action::Time { total, detail, .. } => (
+                format!("Add {total} to run #{}?", pending.run),
+                format!("{detail}. These earnings cannot be removed."),
+                "Add earnings",
+                "payroll-time-confirm",
+            ),
+            Action::Lock => (
+                format!("Lock setup for run #{}?", pending.run),
+                "You cannot unlock the setup.".into(),
+                "Lock permanently",
+                "payroll-lock-confirm",
+            ),
+            Action::Calculate => (
+                format!("Calculate run #{} permanently?", pending.run),
+                "Contributions and result lines cannot be changed after calculation.".into(),
+                "Calculate permanently",
+                "payroll-calculate-confirm",
+            ),
+            Action::Decide { outcome, reason } => (
+                format!(
+                    "{} run #{} permanently?",
+                    if outcome == "approved" {
+                        "Approve"
+                    } else {
+                        "Reject"
+                    },
+                    pending.run
+                ),
+                format!("Decision reason: {reason}"),
+                if outcome == "approved" {
+                    "Approve"
+                } else {
+                    "Reject"
+                },
+                "payroll-decision-confirm",
+            ),
         };
         render(&ConfirmDialog {
             id,

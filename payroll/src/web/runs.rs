@@ -1,4 +1,5 @@
 //! Bilimbi Payroll.Web.RunsLive: frozen inputs, exact results and final decisions.
+mod time;
 mod view;
 use super::*;
 use crate::{RunOutput, APPROVE};
@@ -75,7 +76,15 @@ struct Confirmation {
 enum Action {
     Lock,
     Calculate,
-    Decide { outcome: String, reason: String },
+    Time {
+        value: Value,
+        total: String,
+        detail: String,
+    },
+    Decide {
+        outcome: String,
+        reason: String,
+    },
 }
 struct RunState {
     core: Arc<Core>,
@@ -86,6 +95,8 @@ struct RunState {
     output: Option<RunOutput>,
     can_manage: bool,
     can_approve: bool,
+    can_time: bool,
+    employees: std::collections::BTreeMap<i64, String>,
     prepared: bool,
     flash: Flash,
     drafts: HashMap<String, Draft>,
@@ -158,6 +169,8 @@ impl RunState {
             setup: None,
             output: None,
             can_manage: false,
+            can_time: false,
+            employees: Default::default(),
             can_approve: false,
             prepared: false,
             flash: Flash::default(),
@@ -180,6 +193,8 @@ impl RunState {
         self.setup = None;
         self.output = None;
         self.can_manage = false;
+        self.can_time = false;
+        self.employees.clear();
         self.can_approve = false;
         self.prepared = false;
         if let Some(company) = self
@@ -197,6 +212,21 @@ impl RunState {
                         .run_output(db, scope, company, run)
                         .await
                         .ok();
+                }
+                if let Some(output) = &self.output {
+                    self.can_time = self.can_manage
+                        && output.calculation.is_none()
+                        && self
+                            .core
+                            .payroll
+                            .allowed(db, scope, company, bilibi_people_attendance::TIME_VIEW)
+                            .await;
+                    self.employees = self
+                        .core
+                        .workforce
+                        .employee_labels(&**db.get().await?, scope, company)
+                        .await
+                        .unwrap_or_default();
                 }
                 self.prepared = self
                     .output
@@ -320,14 +350,21 @@ impl RunState {
                 self.pending.as_ref().map(|p| &p.action),
                 Some(Action::Decide { .. })
             ),
-            "intake" | "intake_mapped" | "intake_attendance" | "prepare_lock" | "calculate"
-            | "generate_report" | "generate_payslip" => false,
+            "add_time" | "intake" | "intake_mapped" | "intake_attendance" | "prepare_lock"
+            | "calculate" | "generate_report" | "generate_payslip" => false,
             _ => return Err(Error::Invalid),
         };
         let Some((company, run)) = self.authorized(db, scope, approve).await else {
             return Ok(());
         };
         match event.as_str() {
+            "add_time" => {
+                self.pending = None;
+                match self.review_time(db, scope, company, run, payload).await {
+                    Ok(confirmation) => self.pending = Some(confirmation),
+                    Err(e) => self.outcome("add_time", Err(e)),
+                }
+            }
             "prepare_lock" | "calculate" | "decide" => {
                 self.load(db, scope).await?;
                 let action = match event.as_str() {
@@ -378,9 +415,16 @@ impl RunState {
                 });
             }
             "confirm_action" => {
+                let adding_time = matches!(
+                    self.pending.as_ref().map(|p| &p.action),
+                    Some(Action::Time { .. })
+                );
                 let result = match self.pending.take() {
                     Some(selected) if selected.company == company && selected.run == run => {
                         let (contract, value) = match &selected.action {
+                            Action::Time { value, .. } => {
+                                ("people.payroll.run.add_time", value.clone())
+                            }
                             Action::Lock => (
                                 "people.payroll.run.lock",
                                 serde_json::json!({"company_id": company, "run_id": run}),
@@ -424,7 +468,12 @@ impl RunState {
                     }
                     _ => Err(PayrollError::RunUnavailable),
                 };
-                self.outcome(if approve { "decide" } else { &event }, result);
+                if adding_time && result.is_ok() {
+                    self.drafts.remove("add_time");
+                    self.flash.success("Time added to payroll.");
+                } else {
+                    self.outcome(if approve { "decide" } else { &event }, result);
+                }
             }
             "intake" | "intake_mapped" | "intake_attendance" => {
                 self.drafts

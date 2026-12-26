@@ -72,6 +72,7 @@ impl Kind {
                 "evidence",
                 "on_date",
                 "units",
+                "hourly_minutes",
                 "direction",
             ],
             Self::Calculation => &["run_id", "snapshot", "digest"],
@@ -166,6 +167,7 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                 | "contribution_id" => "::bigint",
                 "amount" | "units" | "rate" => "::numeric",
                 "artifact_id" => "::uuid",
+                "hourly_minutes" => "::integer",
                 _ => "",
             };
             if *field == "snapshot" {
@@ -298,4 +300,17 @@ pub(crate) async fn run_for_update(
 ) -> Result<crate::Run> {
     let row=client.query_opt(&format!("SELECT {} FROM people_payroll_setup_snapshots t WHERE tenant_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE",Kind::Run.projection()), &[&scope.tenant(),&company,&run]).await?.ok_or(PayrollError::NotFound)?;
     decode(row.get(0))
+}
+
+pub(crate) async fn by_source_keys(
+    client: &(impl GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    keys: &[String],
+) -> Result<std::collections::BTreeMap<String, crate::Contribution>> {
+    client.query(&format!("SELECT {} FROM people_payroll_contributions t WHERE tenant_id=$1 AND company_id=$2 AND source_key=ANY($3)", Kind::Contribution.projection()),
+        &[&scope.tenant(),&company,&keys]).await?.into_iter().map(|row| {
+            let record:crate::Contribution = decode(row.get(0))?;
+            Ok((record.source_key.clone(),record))
+        }).collect()
 }

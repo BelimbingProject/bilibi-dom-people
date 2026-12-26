@@ -21,6 +21,8 @@ pub const SELF_VIEW: &str = "people.attendance.self.view";
 pub const RULES_MANAGE: &str = "people.attendance.rules.manage";
 /// Plans and publishes rosters.
 pub const ROSTER_MANAGE: &str = "people.attendance.roster.manage";
+/// Reads worked minutes and published shifts without editing attendance.
+pub const TIME_VIEW: &str = "people.attendance.time.view";
 /// Decides adjustment requests.
 pub const ADJUSTMENTS_APPROVE: &str = "people.attendance.adjustments.approve";
 /// Edits a company's allowance rules.
@@ -31,13 +33,14 @@ pub const CLOCKS_MANAGE: &str = "people.attendance.clocks.manage";
 /// uses it (`time_clocks.rs`); no role holds it.
 pub const CLOCK_RECORD: &str = "people.attendance.clock.record";
 /// Every Attendance capability a person uses.
-pub const CAPABILITIES: [&str; 6] = [
+pub const CAPABILITIES: [&str; 7] = [
     SELF_VIEW,
     RULES_MANAGE,
     ROSTER_MANAGE,
     ADJUSTMENTS_APPROVE,
     ALLOWANCES_MANAGE,
     CLOCKS_MANAGE,
+    TIME_VIEW,
 ];
 
 /// The company's attendance time zone (IANA). Until one is saved, attendance
@@ -138,6 +141,7 @@ inventory::submit! {
         capabilities: &[
             C::tenant(SELF_VIEW), C::tenant(RULES_MANAGE), C::tenant(ROSTER_MANAGE),
             C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCKS_MANAGE).describe("Set up time clocks"),
+            C::tenant(TIME_VIEW).describe("Read hours for payroll"),
             C::tenant(CLOCK_RECORD).describe("Record punches sent by time clocks"),
         ],
         roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, RULES_MANAGE, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE])],

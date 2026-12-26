@@ -47,6 +47,24 @@ pub(crate) fn amount(text: &str) -> Result<Decimal> {
 pub(crate) fn decimal(text: &str) -> Result<Decimal> {
     Decimal::from_str_exact(text).map_err(|_| PayrollError::DecimalRange)
 }
+/// Multiply before dividing. Rounding 1/60 to six decimal hours first can
+/// change a half-cent into a smaller amount.
+pub(crate) fn line_amount(
+    places: Places,
+    price: Decimal,
+    units: Decimal,
+    minutes: Option<i32>,
+) -> Result<Decimal> {
+    multiply(price, units)?;
+    match minutes {
+        Some(minutes) => price
+            .checked_mul(Decimal::from(minutes))
+            .and_then(|v| v.checked_div(Decimal::from(60)))
+            .and_then(|v| places.line(Decimal::ONE, v)),
+        None => places.line(units, price),
+    }
+    .ok_or(PayrollError::DecimalRange)
+}
 pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
     // Runs frozen before employee rates existed carry no key; they keep the item rate.
@@ -69,11 +87,7 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
             .find(|r| in_force(r, input.employee_id, input.item_id, &input.on_date))
             .map(|r| r.rate.as_str())
             .unwrap_or(&item.amount);
-        let price = decimal(rate)?;
-        multiply(price, units)?;
-        let paid = places
-            .line(units, price)
-            .ok_or(PayrollError::DecimalRange)?;
+        let paid = line_amount(places, decimal(rate)?, units, input.hourly_minutes)?;
         let mut line = serde_json::to_value(input).map_err(|_| bilibi_database::Error::Internal)?;
         line["item_code"] = json!(item.code);
         line["rate"] = json!(rate);
@@ -106,7 +120,7 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
     Ok(json!({"version":VERSION,"lines":lines,"totals":totals}))
 }
 /// A rate version covers this employee, item and date.
-fn in_force(rate: &EmployeeRate, employee_id: i64, item_id: i64, on_date: &str) -> bool {
+pub(crate) fn in_force(rate: &EmployeeRate, employee_id: i64, item_id: i64, on_date: &str) -> bool {
     rate.employee_id == employee_id
         && rate.item_id == item_id
         && rate.effective_from.as_str() <= on_date

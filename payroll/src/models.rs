@@ -193,6 +193,8 @@ pub struct Contribution {
     pub evidence: String,
     pub on_date: String,
     pub units: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hourly_minutes: Option<i32>,
     pub direction: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
