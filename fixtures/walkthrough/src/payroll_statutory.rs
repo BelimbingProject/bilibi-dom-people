@@ -430,7 +430,7 @@ pub(super) async fn verify(
             .ok_or_else(|| fail("missing statutory review amounts"))?;
         for (code, amounts) in ["EPF", "SOCSO", "EIS"]
             .into_iter()
-            .zip(expected.chunks_exact(2))
+            .zip(expected.as_chunks::<2>().0)
         {
             let [employer, deduction] = [amounts[0], amounts[1]];
             let entry = reviewed.iter().find(|row| row["code"] == code);
