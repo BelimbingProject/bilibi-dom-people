@@ -15,6 +15,8 @@ pub struct HandoffBatch {
     pub currency: String,
     pub request_count: i32,
     pub total_amount: Decimal,
+    /// All claims in this batch have been paid, including individual payments.
+    pub reimbursed: bool,
     pub created_by_actor_id: i64,
     pub created_at: String,
 }
@@ -36,6 +38,7 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         currency: row.get("currency"),
         request_count: row.get("request_count"),
         total_amount: row.get("total_amount"),
+        reimbursed: row.get("reimbursed"),
         created_by_actor_id: row.get("created_by_actor_id"),
         created_at: row.get("created_at"),
     }
@@ -129,7 +132,7 @@ impl Claims {
         let count = i32::try_from(claims.len()).map_err(|_| total_too_large())?;
         let (tenant, actor) = (scope.tenant(), scope.user());
         let batch=tx.mutate(move |sql|Box::pin(async move {
-            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING {BATCH_COLUMNS}"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
+            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING {BATCH_COLUMNS}, false AS reimbursed"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
             let batch=read_batch(&row);
             let mut changes=vec![Change{kind:"people_claim_handoff_batch".into(),id:batch.id,old:json!({}),new:json!(batch)}];
             for old in claims {
@@ -158,7 +161,25 @@ impl Claims {
         company_id: i64,
     ) -> Result<Vec<HandoffBatch>> {
         authorization::authorize(client, scope, company_id, APPROVE).await?;
-        Ok(client.query(&format!("SELECT {BATCH_COLUMNS} FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 500"), &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(read_batch).collect())
+        Ok(client
+            .query(
+                &format!(
+                    "SELECT {BATCH_COLUMNS},
+            NOT EXISTS (
+                SELECT 1 FROM people_claim_submissions r
+                 WHERE r.tenant_id = b.tenant_id AND r.company_id = b.company_id
+                   AND r.handoff_batch_id = b.id AND r.status = 'approved'
+            ) AS reimbursed
+            FROM people_claim_handoff_batches b
+            WHERE b.tenant_id=$1 AND b.company_id=$2 ORDER BY b.id DESC LIMIT 500"
+                ),
+                &[&scope.tenant(), &company_id],
+            )
+            .await
+            .map_err(Error::from)?
+            .iter()
+            .map(read_batch)
+            .collect())
     }
     /// Re-read stored facts and current statuses; owner reauthorizes each export.
     pub async fn handoff_export(
@@ -216,6 +237,9 @@ impl Claims {
         batch_id: i64,
         input: &Reimbursement,
     ) -> Result<Vec<Request>> {
+        if scope.impersonator().is_some() {
+            return Err(ClaimsError::Unauthorized);
+        }
         writable(tx.sql(), scope, company_id).await?;
         authorization::authorize(tx.sql(), scope, company_id, REIMBURSE).await?;
         if tx.sql().query_opt("SELECT id FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?.is_none() {return Err(ClaimsError::NotFound);}
@@ -227,11 +251,16 @@ impl Claims {
         if claims.is_empty() {
             return Err(ClaimsError::NothingToReimburse);
         }
+        let requires_approval = self
+            .requires_approval_on(tx.sql(), scope, company_id)
+            .await?;
         let mut prepared = Vec::with_capacity(claims.len());
         // Prove every employment before taking any Claims row locks.
         for claim in &claims {
-            self.refuse_own(tx, scope, company_id, claim, REIMBURSE)
-                .await?;
+            if requires_approval || !claim.recorded_directly() {
+                self.refuse_own(tx, scope, company_id, claim, REIMBURSE)
+                    .await?;
+            }
         }
         for claim in claims {
             let locked =

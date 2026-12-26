@@ -2,8 +2,8 @@
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_claims::{
-    Approval, Claims, ClaimsError, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement,
-    Rejection, SUBMIT,
+    Claims, ClaimsError, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement,
+    APPROVAL_MANAGE, SUBMIT,
 };
 use bilibi_tenancy::Authentication;
 use jiff::civil::date;
@@ -106,6 +106,27 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
             .map_err(|_| Error::Invalid)?;
         }
         "prepare" => {
+            for key in [APPROVAL_MANAGE, "workflow.approvals.view"] {
+                grants
+                    .set_direct(
+                        db,
+                        &admin,
+                        1,
+                        key,
+                        Some(bilibi_authz::grants::Direct::Allow(
+                            bilibi_authz::Reach::All,
+                        )),
+                    )
+                    .await?;
+            }
+            crate::claim_review::publish(
+                db,
+                &services,
+                "manager@example.test",
+                bilibi_walkthrough_fixture::PASSWORD,
+                1,
+            )
+            .await?;
             let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
             let category = saved(
                 claims
@@ -194,22 +215,18 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                 )?;
                 match state {
                     "approved" | "reimbursed" => {
-                        saved(
-                            claims
-                                .approve_request(
-                                    db,
-                                    &manager,
-                                    1,
-                                    request.id,
-                                    &Approval {
-                                        approved_amount: Some(Decimal::from(amount - 5)),
-                                        decision_reason: Some(
-                                            "Adjusted to eligible expense".into(),
-                                        ),
-                                    },
-                                )
-                                .await,
-                        )?;
+                        let partial = (amount - 5).to_string();
+                        crate::claim_review::vote(
+                            db,
+                            &services,
+                            &manager,
+                            1,
+                            request.id,
+                            true,
+                            "Adjusted to eligible expense",
+                            Some(&partial),
+                        )
+                        .await?;
                         if state == "reimbursed" {
                             saved(
                                 claims
@@ -225,19 +242,17 @@ pub(crate) async fn run(url: &str, action: &str) -> Result<()> {
                         }
                     }
                     "rejected" => {
-                        saved(
-                            claims
-                                .reject_request(
-                                    db,
-                                    &manager,
-                                    1,
-                                    request.id,
-                                    &Rejection {
-                                        decision_reason: "Outside the claim policy".into(),
-                                    },
-                                )
-                                .await,
-                        )?;
+                        crate::claim_review::vote(
+                            db,
+                            &services,
+                            &manager,
+                            1,
+                            request.id,
+                            false,
+                            "Outside the claim policy",
+                            None,
+                        )
+                        .await?;
                     }
                     _ => {}
                 }

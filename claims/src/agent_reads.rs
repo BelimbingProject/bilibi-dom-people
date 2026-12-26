@@ -13,7 +13,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 
 static MY_READ: PageRead = PageRead::opened_by(MODULE, "people.claims.request.submit", my);
-static TEAM_READ: PageRead = PageRead::opened_by(MODULE, "people.claims.request.approve", team);
+static TEAM_READ: PageRead = PageRead::opened_by(MODULE, "people.claims.request.decide", team);
 static HANDOFF_READ: PageRead =
     PageRead::opened_by(MODULE, "people.claims.handoff.create", handoff);
 static SETUP_READ: PageRead = PageRead::opened_by(MODULE, "people.claims.category.create", setup);
@@ -21,24 +21,38 @@ static SETUP_READ: PageRead = PageRead::opened_by(MODULE, "people.claims.categor
 pub(super) const MY: Operation = Operation {
     key: "people.claims.my.get",
     title: "My expense claims and what I can claim",
-    summary: "The claim types open to the signed-in person today, with their currency, limits and receipt rule, and the person's own claims. Read it before submitting or withdrawing a claim.",
-    keywords: &["claim", "expense", "receipt", "reimburse", "my", "claim type", "limit", "travel", "meal"],
+    summary: "Your open claim types, limits, receipt rules, approval mode and submitted expenses.",
+    keywords: &[
+        "claim",
+        "expense",
+        "receipt",
+        "reimburse",
+        "my",
+        "claim type",
+        "limit",
+        "travel",
+        "meal",
+    ],
     capability: SUBMIT,
-    input: || page::input(json!({
-        "status": page::one_of(&REQUEST_STATUSES),
-        "claim_type_id": page::id("Only this claim type."),
-        "from": page::date("Only claims incurred on or after this day."),
-        "to": page::date("Only claims incurred on or before this day."),
-    })),
-    output: || page::returns("company_id, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decision_reason, reimbursed_at, next}] and approvers (names of people who can approve claims in this company). people.claims.request.submit takes a claim type's id and its policy currency. next lists the operations open on a claim now."),
+    input: || {
+        page::input(json!({
+            "status": page::one_of(&REQUEST_STATUSES),
+            "claim_type_id": page::id("Only this claim type."),
+            "from": page::date("Only claims incurred on or after this day."),
+            "to": page::date("Only claims incurred on or before this day."),
+        }))
+    },
+    output: || {
+        page::returns("company_id, requires_approval, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, approval_request, approval_pending, next}] and approvers (names of people who can approve claims when approval is on). people.claims.request.submit records an approved expense directly when requires_approval is false, or submits to Workflow when true.")
+    },
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
 };
-pub(super) const TEAM: Operation = Operation {
+pub(crate) const TEAM: Operation = Operation {
     key: "people.claims.request.list",
     title: "Team expense claims, waiting for approval or decided",
-    summary: "Employees' claims in every company the signed-in person approves for. Use status submitted for what waits for approval and approved for what waits to be paid.",
+    summary: "Team expense claims across companies you review, with pending approvals and items ready for reimbursement.",
     keywords: &["claim", "expense", "pending", "waiting", "approval", "approve", "team", "reimburse"],
     capability: APPROVE,
     input: || page::paged_input(json!({
@@ -49,7 +63,7 @@ pub(super) const TEAM: Operation = Operation {
         "to": page::date("Only claims incurred on or before this day."),
         "query": page::query("Part of an employee's name or number, a receipt number or a description."),
     })),
-    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decision_reason, handoff_batch_id, next}. id is the request_id to decide on. next is empty on the person's own claim, which someone else decides. With status submitted the oldest claim is first, otherwise the newest, across companies. Covers the latest 500 claims of a company, or the oldest 500 that are submitted."),
+    output: || page::returns_rows("Claims: {id, company_id, company, employee_id, employee_name, employee_number, claim_type_id, claim_type_name, category_name, incurred_on, amount, currency, description, receipt_number, duplicate_confirmed, status, approved_amount, decided_by_name, decision_reason, handoff_batch_id, approval_request, approval, next}. When next offers people.claims.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats, reason_required and final_vote (only on the final vote, optional input.approved_amount approves a lower amount when paired with reason)."),
     handler: Handler::Read(&TEAM_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -57,11 +71,21 @@ pub(super) const TEAM: Operation = Operation {
 pub(super) const HANDOFF: Operation = Operation {
     key: "people.claims.handoff.list",
     title: "Claims waiting for payment and payment batches",
-    summary: "Approved claims not yet handed off, totalled by currency, and the hand-off batches already made. Needs both the approval and the reimbursement permission.",
-    keywords: &["claim", "batch", "hand-off", "payment", "reimburse", "approved", "finance"],
+    summary: "Approved claims waiting for hand-off by currency and recorded payment batches.",
+    keywords: &[
+        "claim",
+        "batch",
+        "hand-off",
+        "payment",
+        "reimburse",
+        "approved",
+        "finance",
+    ],
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
-    output: || page::returns("company_id, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}] whose id is the batch_id of people.claims.handoff.reimburse. people.claims.request.list has the claims in them."),
+    output: || {
+        page::returns("company_id, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at, reimbursed}]. Use a batch with reimbursed=false for people.claims.handoff.reimburse. people.claims.request.list has the claims in them.")
+    },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -69,7 +93,7 @@ pub(super) const HANDOFF: Operation = Operation {
 pub(super) const SETUP: Operation = Operation {
     key: "people.claims.setup.get",
     title: "Claim setup: types, policies and assignments",
-    summary: "A company's claim currencies, categories, claim types, dated policies, and the assignments that open a type to chosen employees.",
+    summary: "Claim currencies, categories, types, dated policies and employee assignments for a company.",
     keywords: &["claim", "setup", "category", "type", "policy", "limit", "assignment", "currency"],
     capability: MANAGE,
     input: || page::input(json!({"claim_type_id": page::id("Only this claim type, its policies and its assignments.")})),
@@ -95,10 +119,11 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
                 claims
                     .requests(db, scope, id, false, status, None, None)
                     .await?,
+                claims.requires_approval(db, scope, id).await?,
             ))
         };
-        let (employee, open, requests) = read.await.map_err(refusal)?;
-        let approvers = {
+        let (employee, open, requests, requires_approval) = read.await.map_err(refusal)?;
+        let approvers = if requires_approval {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             claims
                 .workforce
@@ -112,10 +137,23 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
                 )
                 .await
                 .map_err(|error| refusal(error.into()))?
+        } else {
+            Vec::new()
+        };
+        let pays = {
+            let client = db.get().await.map_err(bilibi_database::Error::from)?;
+            authorization::allowed(&**client, scope, id, REIMBURSE).await
         };
         let mut rows = claim_rows(&requests, |claim| {
             if claim.request.status == "submitted" {
                 vec!["people.claims.request.withdraw"]
+            } else if pays
+                && !requires_approval
+                && claim.request.status == "approved"
+                && claim.request.recorded_directly()
+                && scope.impersonator().is_none()
+            {
+                vec!["people.claims.request.reimburse"]
             } else {
                 vec![]
             }
@@ -123,6 +161,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
         page::keep(&mut rows, input, &["claim_type_id"]);
         page::during(&mut rows, input, "incurred_on", "incurred_on");
         Ok(company.head(json!({
+            "requires_approval": requires_approval,
             "employee": employee,
             "claim_types": open,
             "claims": rows,
@@ -152,28 +191,68 @@ fn team<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutu
             if requests.is_empty() {
                 continue;
             }
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let own = claims
-                .workforce
-                .linked_employee(&**client, scope, company.id)
+            let requires_approval = claims
+                .requires_approval(db, scope, company.id)
                 .await
-                .map_err(|error| refusal(error.into()))?;
-            let pays = authorization::allowed(&**client, scope, company.id, REIMBURSE).await;
-            let mut rows = claim_rows(&requests, |claim| {
-                if claim.request.submitted_by_actor_id == scope.user()
-                    || own == Some(claim.request.employee_id)
-                {
-                    return vec![];
-                }
-                match claim.request.status.as_str() {
-                    "submitted" => vec![
-                        "people.claims.request.approve",
-                        "people.claims.request.reject",
-                    ],
-                    "approved" if pays => vec!["people.claims.request.reimburse"],
-                    _ => vec![],
-                }
-            });
+                .map_err(refusal)?;
+            let (own, pays) = {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                let own = claims
+                    .workforce
+                    .linked_employee(&**client, scope, company.id)
+                    .await
+                    .map_err(|error| refusal(error.into()))?;
+                let pays = authorization::allowed(&**client, scope, company.id, REIMBURSE).await;
+                (own, pays)
+            };
+            let mut rows = claim_rows(&requests, |_| vec![]);
+            for (row, claim) in rows.iter_mut().zip(&requests) {
+                let is_own = claim.request.submitted_by_actor_id == scope.user()
+                    || own == Some(claim.request.employee_id);
+                row["approval"] = Value::Null;
+                row["next"] = match claim.request.status.as_str() {
+                    "submitted" if claim.request.approval_pending => {
+                        if let (false, Some(wf_id)) = (is_own, claim.request.approval_request) {
+                            if let Some(target) =
+                                claims.approval_vote_target(db, scope, wf_id).await
+                            {
+                                row["approval"] = json!({
+                                    "request": target.request,
+                                    "version": target.version,
+                                    "subject_version": target.subject_version,
+                                    "routing_version": target.routing_version,
+                                    "stage": target.stage,
+                                    "seat": target.seat,
+                                    "seats": target.seats,
+                                    "reason_required": target.reason_required,
+                                    "final_vote": target.final_vote,
+                                });
+                                json!(["people.claims.request.decide"])
+                            } else {
+                                json!([])
+                            }
+                        } else {
+                            json!([])
+                        }
+                    }
+                    "submitted" if claim.request.approval_request.is_none() && !is_own => {
+                        json!([
+                            "people.claims.request.approve",
+                            "people.claims.request.reject",
+                        ])
+                    }
+                    "approved"
+                        if pays
+                            && (!is_own
+                                || (!requires_approval
+                                    && claim.request.recorded_directly()
+                                    && scope.impersonator().is_none())) =>
+                    {
+                        json!(["people.claims.request.reimburse"])
+                    }
+                    _ => json!([]),
+                };
+            }
             page::of_company(&mut rows, &company);
             all.extend(rows);
         }

@@ -25,8 +25,9 @@ struct View<'a> {
     flash: FlashMap<'a>,
     available: bool,
     has_types: bool,
-    open_types: Html,
+    open_types: [Html; 1],
     fields: Vec<Field>,
+    choices: Vec<bilibi_ui::Combobox>,
     possible_duplicate: bool,
     duplicate_field: Field,
     submit: Html,
@@ -37,10 +38,10 @@ pub(super) struct Submission {
     claims: Arc<Claims>,
     contracts: Arc<bilibi_agent_api::page::PageContracts>,
     company: Option<i64>,
+    requires_approval: bool,
     employee: Option<SelfEmployee>,
     open: Vec<OpenClaimType>,
     requests: Vec<Request>,
-    names: HashMap<i64, String>,
     form: HashMap<String, String>,
     errors: Vec<FieldError>,
     possible_duplicate: bool,
@@ -60,10 +61,10 @@ impl Submission {
             claims,
             contracts,
             company: None,
+            requires_approval: false,
             employee: None,
             open: vec![],
             requests: vec![],
-            names: HashMap::new(),
             form: HashMap::new(),
             errors: vec![],
             possible_duplicate: false,
@@ -83,16 +84,21 @@ impl Submission {
         })
     }
     fn clear_private(&mut self) {
+        self.requires_approval = false;
         self.employee = None;
         self.open.clear();
         self.requests.clear();
-        self.names.clear();
         self.pending_withdraw = None;
         self.form.clear();
         self.errors.clear();
         self.possible_duplicate = false;
     }
-    pub(super) async fn load(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Result<()> {
+    pub(super) async fn load(
+        &mut self,
+        db: &Db,
+        scope: &Scope,
+        requires_approval: bool,
+    ) -> Result<()> {
         // This company comes only from the signed-in account, never from an event.
         self.company = scope.current_company().map(|id| id.get());
         let Some(company) = self.company else {
@@ -108,13 +114,12 @@ impl Submission {
                 .claims
                 .self_open_claim_types(db, scope, company)
                 .await?;
-            let types = self.claims.claim_types(db, scope, company).await?;
             let requests = self.claims.self_requests(db, scope, company).await?;
-            Ok::<_, ClaimsError>((employee, open, types, requests))
+            Ok::<_, ClaimsError>((employee, open, requests))
         }
         .await;
         match result {
-            Ok((employee, open, types, requests)) => {
+            Ok((employee, open, requests)) => {
                 if self
                     .employee
                     .as_ref()
@@ -126,10 +131,10 @@ impl Submission {
                     self.open_columns
                         .load(&open, |t| t.claim_type.id.to_string());
                 }
+                self.requires_approval = requires_approval;
                 self.employee = Some(employee);
                 self.open = open;
                 self.requests = requests;
-                self.names = types.into_iter().map(|t| (t.id, t.name)).collect();
             }
             Err(ClaimsError::Failed(error)) => return Err(error),
             Err(_) => self.clear_private(),
@@ -207,10 +212,17 @@ impl Submission {
                     Err(error) => Err(error),
                 };
                 match result {
-                    Ok(_) => {
+                    Ok(saved) => {
                         self.form.clear();
                         self.possible_duplicate = false;
-                        self.flash(StatusKind::Success, "Claim submitted.");
+                        self.flash(
+                            StatusKind::Success,
+                            if saved["result"]["status"] == "submitted" {
+                                "Claim submitted."
+                            } else {
+                                "Claim recorded."
+                            },
+                        );
                     }
                     Err(error) => {
                         self.possible_duplicate = matches!(error, ClaimsError::PossibleDuplicate);
@@ -306,6 +318,21 @@ impl Submission {
                 );
             }
         }
+        let (choices, fields): (Vec<_>, Vec<_>) = fields
+            .into_iter()
+            .partition(|f| f.kind == InputKind::Select);
+        let choices = choices
+            .into_iter()
+            .map(|field| {
+                bilibi_ui::Combobox::new(field.id, field.name)
+                    .label(field.label)
+                    .options(field.options)
+                    .value(field.value)
+                    .attrs(field.attrs)
+                    .errors(field.errors)
+                    .wrapper_class("mb-0")
+            })
+            .collect();
         let confirmation = if let Some(id) = self.pending_withdraw {
             render(&ConfirmDialog {
                 id: "my-claims-withdraw-confirm",
@@ -323,7 +350,7 @@ impl Submission {
             flash,
             available: self.employee.is_some(),
             has_types: !self.open.is_empty(),
-            open_types: table(
+            open_types: [table(
                 &self.open_columns,
                 "open_types_grid",
                 "Open claim types",
@@ -331,8 +358,9 @@ impl Submission {
                 "No claim types are open for claims yet.",
                 "my-claims-no-types",
                 &self.list,
-            )?,
+            )?],
             fields,
+            choices,
             possible_duplicate: self.possible_duplicate,
             duplicate_field: Field::in_form("claim", "confirm_duplicate")
                 .kind(InputKind::Checkbox)
@@ -346,7 +374,11 @@ impl Submission {
                 id: "my-claims-submit",
                 button_type: "submit",
                 variant: ButtonVariant::Primary,
-                body: Html::text("Submit claim"),
+                body: Html::text(if self.requires_approval {
+                    "Submit claim"
+                } else {
+                    "Record claim"
+                }),
                 ..Button::default()
             })?,
             errors: render(&summary)?,
@@ -379,11 +411,6 @@ impl Submission {
     }
     fn fields(&self) -> Vec<Field> {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let types: Vec<_> = self
-            .open
-            .iter()
-            .map(|t| (t.claim_type.name.clone(), t.claim_type.id.to_string()))
-            .collect();
         let mut currencies = Vec::new();
         for t in &self.open {
             let c = (t.policy.currency.clone(), t.policy.currency.clone());
@@ -396,13 +423,21 @@ impl Submission {
                 .label("Claim type")
                 .kind(InputKind::Select)
                 .required()
-                .options(choices(&types))
-                .value(
-                    self.form
-                        .get("claim_type_id")
-                        .cloned()
-                        .unwrap_or_else(|| types.first().map(|t| t.1.clone()).unwrap_or_default()),
-                ),
+                .options(
+                    self.open
+                        .iter()
+                        .map(|t| {
+                            bilibi_ui::Choice::new(&t.claim_type.name, t.claim_type.id.to_string())
+                                .detail(&t.claim_type.code)
+                        })
+                        .collect(),
+                )
+                .value(self.form.get("claim_type_id").cloned().unwrap_or_else(|| {
+                    self.open
+                        .first()
+                        .map(|t| t.claim_type.id.to_string())
+                        .unwrap_or_default()
+                })),
             Field::in_form("claim", "incurred_on")
                 .label("Expense date")
                 .kind(InputKind::Date)
@@ -431,6 +466,10 @@ impl Submission {
                 .attr("maxlength", "500"),
         ];
         for field in &mut fields {
+            if field.kind == InputKind::Select && field.options.len() == 1 {
+                field.kind = InputKind::Hidden;
+                field.value.clone_from(&field.options[0].value);
+            }
             field.wrapper_class = "mb-0".into();
             field.errors = self
                 .errors
@@ -481,7 +520,8 @@ fn table(
 ) -> Result<Html> {
     let is_empty = rows.is_empty();
     let mut table = FlexTable::new(&columns.id, columns.flex_columns(), rows)
-        .sorted(state.sort_by.as_deref(), state.sort_dir);
+        .sorted(state.sort_by.as_deref(), state.sort_dir)
+        .phone_columns(&["type", "currency", "receipt", "limits"]);
     table.event = event;
     table.caption = caption;
     table.zoom = columns.zoom;
@@ -567,7 +607,7 @@ fn refusal(error: &ClaimsError) -> String {
             "This receipt number is already on one of your claims.".into()
         }
         ClaimsError::PossibleDuplicate => {
-            "You already claimed this type, date, and amount. Confirm it is a separate expense to submit.".into()
+            "Confirm this is a separate expense from the matching claim.".into()
         }
         ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
         _ => "Check the claim details.".into(),

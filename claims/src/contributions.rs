@@ -27,12 +27,15 @@ pub const MANAGE: &str = "people.claims.manage";
 pub const APPROVE: &str = "people.claims.approve";
 /// Pays claims, hands them off and exports a batch.
 pub const REIMBURSE: &str = "people.claims.reimburse";
-/// Every Claims capability; Bilimbi grants all four to the Tenant Owner role.
-pub const CAPABILITIES: [&str; 6] = [
+/// Configures optional Base Workflow approval rules for claims.
+pub const APPROVAL_MANAGE: &str = "people.claims.approval.manage";
+/// Every Claims capability; Bilimbi grants all of them to the Tenant Owner role.
+pub const CAPABILITIES: [&str; 7] = [
     SUBMIT,
     MANAGE,
     APPROVE,
     REIMBURSE,
+    APPROVAL_MANAGE,
     crate::follow_up::MANAGE,
     "people.claims.followup.view",
 ];
@@ -57,7 +60,7 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &["base/records","base/watchers","base/grid","core/activity",
             "base/agent_api", "base/authz", "base/menu", "base/database", "base/datetime", "base/events", "base/ui", "base/module_registry",
-            "base/party_ids", "base/settings", "base/tenancy", "core/company", "core/currency",
+            "base/party_ids", "base/principal_directory", "base/settings", "base/tenancy", "base/workflow", "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
         ],
         migrations: &[
@@ -77,6 +80,7 @@ inventory::submit! {
             ),
         ("people-claims-004-rule-revision", include_str!("../migrations/004-rule-revision.sql")),
         ("people-claims-005-currency-decimals", include_str!("../migrations/005-currency-decimals.sql")),
+        ("people-claims-006-workflow", include_str!("../migrations/006-workflow.sql")),
 ],
         services: &[Service {
             id: SERVICE,
@@ -87,8 +91,11 @@ inventory::submit! {
                     events: services.get(bilibi_events::SERVICE)?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                     currencies: services.get(bilibi_currency::SERVICE)?,
+                    principals: services.get("base/principal_directory.directory")?,
+                    workflow: services.get(bilibi_workflow::SERVICE)?,
                 });
                 crate::agent::bind(facade.clone())?;
+                crate::approval::bind(facade.clone(), services.get("base/tenancy.authentication")?)?;
                 Ok(facade)
             },
         }, crate::downloads::SERVICE_DEFINITION, Service {
@@ -113,11 +120,34 @@ inventory::submit! {
     Contribution::new(VOCABULARY, "people/claims.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
         verbs: &["submit", "approve", "reimburse"],
-        capabilities: &[C::tenant(SUBMIT), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(REIMBURSE), C::tenant(crate::follow_up::MANAGE), C::tenant("people.claims.followup.view")],
+        capabilities: &[C::tenant(SUBMIT), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(REIMBURSE), C::tenant(APPROVAL_MANAGE), C::tenant(crate::follow_up::MANAGE), C::tenant("people.claims.followup.view")],
         roles: &[
             RoleDefinition::extension("tenant_owner", &CAPABILITIES),
-            RoleDefinition::extension("tenant_admin", &CAPABILITIES),
-            RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &CAPABILITIES),
+            RoleDefinition::extension(
+                "tenant_admin",
+                &[
+                    SUBMIT,
+                    MANAGE,
+                    APPROVE,
+                    REIMBURSE,
+                    APPROVAL_MANAGE,
+                    crate::follow_up::MANAGE,
+                    "people.claims.followup.view",
+                    "workflow.approvals.view",
+                ],
+            ),
+            RoleDefinition::extension(
+                bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
+                &[
+                    SUBMIT,
+                    MANAGE,
+                    APPROVE,
+                    REIMBURSE,
+                    crate::follow_up::MANAGE,
+                    "people.claims.followup.view",
+                    "workflow.approvals.view",
+                ],
+            ),
             RoleDefinition::staff(&[SUBMIT, MANAGE]),
         ],
         system_principals: &[],
@@ -157,6 +187,7 @@ inventory::submit! { Contribution::new(ROUTES, "people/claims.record", provenanc
 inventory::submit! { Contribution::new(PAGE_WRITES, crate::operations_web::SERVICE, provenance!(), &PageWrites {
     service: crate::operations_web::SERVICE, contracts: &[
         ("submit_claim","people.claims.request.submit"), ("confirm_withdraw","people.claims.request.withdraw"),
+        ("confirm","people.claims.request.decide"),
         ("confirm","people.claims.request.approve"), ("confirm","people.claims.request.reject"), ("confirm","people.claims.request.reimburse"),
         ("confirm","people.claims.handoff.create"), ("confirm","people.claims.handoff.reimburse"),
     ], pending: Pending::None,

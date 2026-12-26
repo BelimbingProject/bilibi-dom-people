@@ -1,7 +1,7 @@
 //! A real approved claim for the mounted follow-up rule proof, never a payment.
 use bilibi_authz::grants::{Direct, Grants};
 use bilibi_database::{Error, Result};
-use bilibi_people_claims::{Approval, Claims, NewCategory, NewClaimType, NewPolicy, NewRequest};
+use bilibi_people_claims::{Claims, NewCategory, NewClaimType, NewPolicy, NewRequest};
 use bilibi_tenancy::Authentication;
 use jiff::civil::date;
 use rust_decimal::Decimal;
@@ -96,20 +96,9 @@ async fn prepare(ctx: &mut crate::Context) -> Result<()> {
             )
             .await,
     )?;
-    kept(
-        claims
-            .approve_request(
-                db,
-                &ctx.manager,
-                1,
-                claim.id,
-                &Approval {
-                    approved_amount: Some(Decimal::from(10)),
-                    decision_reason: Some("Follow-up proof".into()),
-                },
-            )
-            .await,
-    )?;
+    if claim.status != "approved" {
+        return Err(Error::Invalid);
+    }
     Ok(())
 }
 walkthrough_command!("rules-source", |url, _argument| async move {

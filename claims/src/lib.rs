@@ -31,6 +31,7 @@
 //! See `README.md`.
 mod agent;
 mod agent_reads;
+mod approval;
 mod assignments;
 mod catalog;
 mod contributions;
@@ -54,7 +55,9 @@ pub use requests::{
 pub use workflow::{REQUEST_APPROVED, REQUEST_REIMBURSED};
 
 pub use bilibi_people_workforce::FieldError;
-pub use contributions::{APPROVE, CAPABILITIES, CURRENCIES_KEY, MANAGE, REIMBURSE, SUBMIT};
+pub use contributions::{
+    APPROVAL_MANAGE, APPROVE, CAPABILITIES, CURRENCIES_KEY, MANAGE, REIMBURSE, SUBMIT,
+};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
@@ -345,6 +348,8 @@ pub struct Claims {
     events: Arc<bilibi_events::Events>,
     workforce: Arc<Workforce>,
     currencies: Arc<bilibi_currency::Currencies>,
+    principals: Arc<bilibi_principal_directory::PrincipalDirectory>,
+    workflow: Arc<bilibi_workflow::Engine>,
 }
 
 impl Claims {
@@ -670,66 +675,6 @@ impl Claims {
         .await
     }
 
-    // Self-service
-
-    /// The working employee the scope's signed-in actor is linked to in the
-    /// company, resolved now, once the actor holds `people.claims.submit`
-    /// there (Bilimbi `self_service_employee/2`). A login actor is not an
-    /// employee: only an account linked to an affiliation that is a working
-    /// employment of this very company resolves; anything else is
-    /// `NotLinked`.
-    pub async fn self_service_employee(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<SelfEmployee> {
-        let client = db.get().await.map_err(Error::from)?;
-        self.self_service_employee_on(&**client, scope, company_id)
-            .await
-    }
-
-    async fn self_service_employee_on(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<SelfEmployee> {
-        self.self_employee(client, scope, company_id).await
-    }
-
-    /// Claim types open today for the actor's own linked employee
-    /// (`people.claims.submit`); see [`Claims::open_claim_types`].
-    pub async fn self_open_claim_types(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<Vec<OpenClaimType>> {
-        let client = db.get().await.map_err(Error::from)?;
-        self.self_open_claim_types_on(&**client, scope, company_id)
-            .await
-    }
-
-    async fn self_open_claim_types_on(
-        &self,
-        client: &(impl tokio_postgres::GenericClient + Sync),
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<Vec<OpenClaimType>> {
-        let employee = self.self_employee(client, scope, company_id).await?;
-        let on_date = self.company_today(client, scope, company_id).await?;
-        let assigned = assignments::assigned_type_ids(
-            client,
-            scope.tenant(),
-            company_id,
-            employee.id,
-            on_date,
-        )
-        .await?;
-        policies::open_types(client, scope.tenant(), company_id, on_date, Some(&assigned)).await
-    }
-
     // Assignments
 
     /// The company's assignments, by name, each with the claim types it
@@ -922,7 +867,7 @@ impl Claims {
 
     /// Today in the company's time zone (`localization.timezone`; UTC when
     /// unset or unknown), as Bilimbi's `company_today/1`.
-    async fn company_today(
+    pub(crate) async fn company_today(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,
@@ -941,7 +886,7 @@ impl Claims {
 
     /// Authorizes `people.claims.submit` for the company and resolves the
     /// actor's own working employee there, now.
-    async fn self_employee(
+    pub(crate) async fn self_employee(
         &self,
         client: &(impl GenericClient + Sync),
         scope: &Scope,

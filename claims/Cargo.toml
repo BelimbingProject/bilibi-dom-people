@@ -28,8 +28,10 @@ bilibi-module-registry.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-people-settings = { path = "../settings" }
 bilibi-people-workforce = { path = "../workforce" }
+bilibi-principal-directory.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
+bilibi-workflow.workspace = true
 inventory.workspace = true
 jiff = "0.2.38"
 rust_decimal.workspace = true

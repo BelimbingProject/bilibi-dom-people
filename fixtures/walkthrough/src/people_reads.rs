@@ -597,6 +597,10 @@ async fn claims(
     let my = door
         .read(db, staff, "people.claims.my.get", json!({}))
         .await?;
+    check(
+        my["requires_approval"] == false && my["approvers"] == json!([]),
+        "claims: approval is off when no rule is published",
+    )?;
     // The claim-workflow proof left this type: any employee, no receipt.
     let kind = my["claim_types"]
         .as_array()
@@ -605,6 +609,31 @@ async fn claims(
         .find(|kind| kind["code"] == "other-currency" || kind["name"] == "other-currency")
         .ok_or_else(|| fail(format!("no open claim type in {}", my["claim_types"])))?;
     let kind = kind.get("claim_type_id").unwrap_or(&kind["id"]);
+    let direct = door
+        .write(
+            db,
+            staff,
+            staff_session,
+            "people.claims.request.submit",
+            json!({
+                "company_id": my["company_id"], "claim_type_id": kind, "incurred_on": "2025-06-09",
+                "amount": "9.25", "currency": "EUR", "description": "Direct taxi without rule",
+            }),
+        )
+        .await?;
+    check(
+        direct["status"] == "approved" && direct["decided_by_name"].is_string(),
+        format!("claims: records approved in one step when no rule is published: {direct}"),
+    )?;
+
+    crate::claim_review::publish(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        crate::COMPANY,
+    )
+    .await?;
     let saved = door
         .write(
             db,
@@ -623,15 +652,27 @@ async fn claims(
         .await?;
     let claim = row(&waiting, "id", &saved["id"])?;
     check(
-        claim["employee_name"].is_string() && offers(claim, "people.claims.request.approve"),
+        claim["employee_name"].is_string() && offers(claim, "people.claims.request.decide"),
         format!("claims: the waiting claim names who and what: {claim}"),
     )?;
+    let approval = &claim["approval"];
     door.write(
         db,
         manager,
         manager_session,
-        "people.claims.request.approve",
-        json!({"company_id": claim["company_id"], "request_id": claim["id"]}),
+        "people.claims.request.decide",
+        json!({
+            "request": approval["request"],
+            "stage": approval["stage"],
+            "seat": approval["seat"],
+            "version": approval["version"],
+            "subject_version": approval["subject_version"],
+            "routing_version": approval["routing_version"],
+            "key": "ai-reads-claim-approve",
+            "approve": true,
+            "reason": "Capped to standard fare",
+            "input": {"approved_amount": "10.00"},
+        }),
     )
     .await?;
     let handoff = door
@@ -654,9 +695,10 @@ async fn claims(
             json!({"status": "approved"}),
         )
         .await?;
+    let approved = row(&my["claims"], "id", &saved["id"])?;
     check(
-        row(&my["claims"], "id", &saved["id"]).is_ok(),
-        "claims: the employee sees the claim approved",
+        approved["approved_amount"] == "10.00" && approved["decided_by_name"].is_string(),
+        "claims: the employee sees the claim partially approved with reviewer name",
     )
 }
 

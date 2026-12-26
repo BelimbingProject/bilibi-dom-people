@@ -3,18 +3,20 @@
 {% import "feedback.html" as feedback %}
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% if available %}
-{% call ui::card(id="my-claims-new", class="mt-5") %}
+{% call ui::card(id="my-claims-new") %}
 {% call ui::section_heading(id="new-claim-heading", title="New claim") %}{% endcall %}
-{{ open_types }}
+{% call ui::stack(parts=open_types) %}
 {% if has_types %}
 {{ errors }}
-{% call forms::form(id="my-claims-form", event="submit_claim", class="mt-4", actions=submit) %}
+{% call forms::form(id="my-claims-form", event="submit_claim", actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
+{% for choice in choices %}{% call forms::combobox(combo=choice) %}{% endcall %}{% endfor %}
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
 {% if possible_duplicate %}{% call forms::input(field=duplicate_field) %}{% endcall %}{% endif %}
 {% endcall %}
 {% endif %}
+{% endcall %}
 {% endcall %}
 {% endif %}
 {{ confirmation }}
