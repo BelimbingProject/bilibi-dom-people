@@ -185,6 +185,22 @@ impl Payroll {
             .iter()
             .find(|i| i.id == input.item_id)
             .ok_or(PayrollError::IntakeUnavailable)?;
+        // Existing manual pay items remain available to legacy runs. In a
+        // scheduled run an assessment already supplies both sides of the code.
+        if input.direction != "earning"
+            && run.snapshot["schedule"]["profiles"]
+                .as_object()
+                .is_some_and(|profiles| {
+                    profiles.values().any(|p| {
+                        p["schemes"].as_object().is_some_and(|s| {
+                            s.keys()
+                                .any(|code| code.eq_ignore_ascii_case(item.code.trim()))
+                        })
+                    })
+                })
+        {
+            return Err(PayrollError::ScheduleConflict);
+        }
         if date < period.starts_on
             || date > period.ends_on
             || !input::covers(

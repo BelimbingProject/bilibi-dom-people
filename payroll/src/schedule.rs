@@ -214,7 +214,7 @@ impl Election {
             profiles.insert(key, profile);
         }
         Ok(Some(
-            json!({"from":from,"election":self,"profiles":profiles,"tables":tables,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
+            json!({"title":BOOK.title,"from":from,"election":self,"profiles":profiles,"tables":tables,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
         ))
     }
 }

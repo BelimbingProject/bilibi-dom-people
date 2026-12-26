@@ -144,18 +144,22 @@ impl RunState {
                 .decision
                 .as_ref()
                 .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"));
+            let mut facts = vec![
+                fact("Run", format!("#{}", run.id)),
+                fact("Period", text(period, "code")),
+                fact("From", text(period, "starts_on")),
+                fact("To", text(period, "ends_on")),
+                fact("Pay on", text(period, "pay_on")),
+                fact("Country", run.country.clone()),
+                fact("Currency", run.currency.clone()),
+                fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
+            ];
+            if let Some(schedule) = run.snapshot.get("schedule") {
+                facts.push(fact("Monthly contributions", text(schedule, "title")));
+            }
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
-                items: vec![
-                    fact("Run", format!("#{}", run.id)),
-                    fact("Period", text(period, "code")),
-                    fact("From", text(period, "starts_on")),
-                    fact("To", text(period, "ends_on")),
-                    fact("Pay on", text(period, "pay_on")),
-                    fact("Country", run.country.clone()),
-                    fact("Currency", run.currency.clone()),
-                    fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
-                ],
+                items: facts,
             })?;
             view.contributions = self.tables["contributions"].render(
                 "Contributions",
@@ -259,7 +263,7 @@ impl RunState {
                             ] {
                                 let raw = scalar(total, key);
                                 let text = if column == "employee" {
-                                    raw
+                                    self.employee_label(employee)
                                 } else {
                                     crate::web::group_decimal(&raw)
                                 };
@@ -269,7 +273,7 @@ impl RunState {
                                 r = r.slot(
                                     "actions",
                                     action(
-                                        &format!("Payslip for employee {employee}"),
+                                        "Generate payslip",
                                         "generate_payslip",
                                         "employee",
                                         &employee.to_string(),
@@ -315,38 +319,37 @@ impl RunState {
                     view.report = action("Generate report PDF", "generate_report", "", "")?;
                 }
             }
-            view.documents =
-                self.tables["documents"].render(
-                    "Documents",
-                    output
-                        .documents
-                        .iter()
-                        .map(|d| {
-                            Ok(row("payroll-document", d.id)
-                                .slot("kind", Html::text(&d.kind))
-                                .slot(
-                                    "employee",
-                                    Html::text(&d.employee_id.map_or_else(
-                                        || "all employees".into(),
-                                        |id| id.to_string(),
-                                    )),
-                                )
-                                .slot(
-                                    "download",
-                                    link(
-                                        &format!(
-                                            "/people/payroll/documents/{}?company_id={}",
-                                            d.artifact_id,
-                                            self.company_id.unwrap_or_default()
-                                        ),
-                                        "Download PDF",
-                                    )?,
-                                ))
-                        })
-                        .collect::<Result<_>>()?,
-                    "No documents generated.",
-                    "payroll-no-documents",
-                )?;
+            view.documents = self.tables["documents"].render(
+                "Documents",
+                output
+                    .documents
+                    .iter()
+                    .map(|d| {
+                        Ok(row("payroll-document", d.id)
+                            .slot("kind", Html::text(&d.kind))
+                            .slot(
+                                "employee",
+                                Html::text(&d.employee_id.map_or_else(
+                                    || "all employees".into(),
+                                    |id| self.employee_label(id),
+                                )),
+                            )
+                            .slot(
+                                "download",
+                                link(
+                                    &format!(
+                                        "/people/payroll/documents/{}?company_id={}",
+                                        d.artifact_id,
+                                        self.company_id.unwrap_or_default()
+                                    ),
+                                    "Download PDF",
+                                )?,
+                            ))
+                    })
+                    .collect::<Result<_>>()?,
+                "No documents generated.",
+                "payroll-no-documents",
+            )?;
         }
         view.render().map_err(|_| Error::Internal)
     }

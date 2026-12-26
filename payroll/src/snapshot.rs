@@ -179,17 +179,6 @@ impl Payroll {
             .await?
             .freeze(&country, currency, &period)?
         {
-            if items.iter().any(|i| {
-                schedule["profiles"].as_object().is_some_and(|profiles| {
-                    profiles.values().any(|p| {
-                        p["schemes"].as_object().is_some_and(|s| {
-                            s.keys().any(|code| code.eq_ignore_ascii_case(&i.code))
-                        })
-                    })
-                })
-            }) {
-                return Err(PayrollError::ScheduleConflict);
-            }
             snapshot["schedule"] = schedule;
         }
         store::insert(tx,scope,company,Kind::Run,json!({"period_id":period_id,"country":country,"currency":currency,"snapshot":snapshot})).await

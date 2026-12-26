@@ -150,8 +150,10 @@ impl Table {
                     .iter()
                     .map(|(key, label)| {
                         let column = BuiltinColumn::new(key, label);
-                        if matches!(id, "payroll-run-contributions" | "payroll-run-results")
-                            && matches!(*key, "units" | "rate" | "amount")
+                        if (id == "payroll-run-totals"
+                            && matches!(*key, "earning" | "deduction" | "net" | "employer"))
+                            || matches!(id, "payroll-run-contributions" | "payroll-run-results")
+                                && matches!(*key, "units" | "rate" | "amount")
                         {
                             column.right()
                         } else {
@@ -188,6 +190,9 @@ impl Table {
             "payroll-run-contributions" => table
                 .phone_table()
                 .phone_columns(&["employee", "date", "item", "units"]),
+            "payroll-run-totals" => table
+                .phone_table()
+                .phone_columns(&["employee", "net", "actions"]),
             "payroll-run-results" => {
                 table
                     .phone_table()

@@ -564,7 +564,7 @@ impl State {
         let mut body = heading(
             "payroll-runs",
             "Frozen setup",
-            "Freezes setup for a period and currency permanently before opening Payroll runs.",
+            "You can’t change a run’s pay items or contribution rules after this.",
         )?;
         body.push(&render(&ActionLink {
             href: &format!(
@@ -688,7 +688,7 @@ impl State {
             Some(Pending::Freeze { code, currency, .. }) => render(&ConfirmDialog {
                 id: "payroll-freeze-confirm",
                 consequence: &format!("Lock pay setup for {code} · {currency}?"),
-                detail: "This period keeps today's pay setup. You cannot change it later.",
+                detail: "You can’t change this run’s pay items or contribution rules later.",
                 confirm: "Lock setup",
                 working: "Locking…",
                 confirm_event: "confirm_freeze",

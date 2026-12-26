@@ -19,6 +19,14 @@ pub(super) fn input(company: i64, event: &str, d: &Draft) -> crate::Result<Value
     Ok(value)
 }
 
+fn basis_label(basis: &crate::schedule::Basis) -> String {
+    if basis.schemes.is_empty() {
+        "Excluded".into()
+    } else {
+        basis.schemes.join(", ")
+    }
+}
+
 impl State {
     fn picker(
         &self,
@@ -49,7 +57,7 @@ impl State {
             "payroll-schedule",
             &BOOK.title,
             if active {
-                "New monthly runs count earnings as regular wages unless you choose another basis."
+                "Choose exceptions before creating a monthly run."
             } else {
                 ""
             },
@@ -100,7 +108,7 @@ impl State {
             overrides.push(
                 row("wage-basis", -*id)
                     .slot("name", Html::text(&setup::item_name(&data.items, *id)))
-                    .slot("choice", Html::text(&BOOK.bases[key].label)),
+                    .slot("choice", Html::text(&basis_label(&BOOK.bases[key]))),
             );
         }
         if !overrides.is_empty() {
@@ -165,6 +173,7 @@ impl State {
                                         key
                                     },
                                 )
+                                .detail(basis_label(b))
                             })
                             .collect(),
                         "",

@@ -25,7 +25,7 @@ pub enum PayrollError {
     ScheduleMonth,
     #[error("Choose a period covered by the published contribution tables.")]
     ScheduleDate,
-    #[error("Rename the pay item that shares a code with a statutory contribution.")]
+    #[error("Choose a different item because payroll already calculates this contribution.")]
     ScheduleConflict,
     #[error("Choose a classification covering the item dates, an allowed currency, and an amount with at most six decimal places.")]
     InvalidItem,

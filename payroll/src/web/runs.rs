@@ -212,12 +212,20 @@ impl RunState {
                                 .collect::<Vec<_>>(),
                         )
                     };
-                    self.employees = self
+                    self.employees = match self
                         .core
                         .workforce
                         .working_labels(&**db.get().await?, scope, company, dates, ids.as_deref())
                         .await
-                        .map_err(|_| Error::Internal)?;
+                    {
+                        Ok(labels) => labels,
+                        Err(bilibi_people_workforce::WorkforceError::Unauthorized) => {
+                            // Payroll access does not grant access to the workforce directory.
+                            self.can_time = false;
+                            Default::default()
+                        }
+                        Err(_) => return Err(Error::Internal),
+                    };
                 }
                 if self.can_manage
                     && self.output.as_ref().is_some_and(|o| {
