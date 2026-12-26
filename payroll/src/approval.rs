@@ -109,7 +109,7 @@ async fn load(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result
     } else {
         ""
     };
-    let row=sql.query_opt(&format!("SELECT r.company_id,c.approval_round,c.approval_pending,c.digest,d.outcome
+    let row=sql.query_opt(&format!("SELECT r.company_id,c.approval_round,c.approval_pending,d.outcome
         FROM people_payroll_setup_snapshots r
         JOIN people_payroll_calculations c ON (c.tenant_id,c.company_id,c.run_id)=(r.tenant_id,r.company_id,r.id)
         LEFT JOIN people_payroll_decisions d ON (d.tenant_id,d.company_id,d.run_id)=(r.tenant_id,r.company_id,r.id)
@@ -122,7 +122,7 @@ async fn load(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result
             .unwrap_or_else(|| "calculated".into()),
         version: row.get("approval_round"),
         facts: json!({"company":row.get::<_,i64>("company_id"),
-            "pending":row.get::<_,bool>("approval_pending"),"digest":row.get::<_,String>("digest")}),
+            "pending":row.get::<_,bool>("approval_pending")}),
     })
 }
 fn refusal(e: PayrollError) -> Error {
@@ -206,11 +206,8 @@ async fn routing(sql: &Transaction<'_>, subject: &Subject) -> Result<ApprovalSub
     }
     Ok(ApprovalSubject {
         company,
-        revision: format!(
-            "{}:{}",
-            subject.facts["digest"].as_str().ok_or(Error::Invalid)?,
-            subject.version
-        ),
+        // Each run has one immutable calculation. Only recall starts a new revision.
+        revision: subject.version.to_string(),
         facts: Default::default(),
         preparers,
         beneficiaries: Default::default(),
@@ -268,7 +265,28 @@ impl ApprovalAdapter for Reviews {
                 ApprovalAccess::Decide | ApprovalAccess::Recall => open(subject, true)?,
                 _ => {}
             }
-            routing(sql, subject).await
+            let mut facts = routing(sql, subject).await?;
+            if matches!(access, ApprovalAccess::Read) {
+                // Only the authorized detail read needs amounts. Never put pay
+                // in the notification label or background routing facts.
+                let row=sql.query_one("SELECT r.snapshot->'period'->>'code',r.currency,c.snapshot->'result'->'totals'
+                    FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c
+                    ON (c.tenant_id,c.company_id,c.run_id)=(r.tenant_id,r.company_id,r.id)
+                    WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3",
+                    &[&scope.tenant(),&facts.company,&subject.id]).await?;
+                let net = crate::calculation::net_pay(&row.get(2)).map_err(refusal)?;
+                facts.summary = vec![
+                    bilibi_workflow::ApprovalSummary {
+                        label: "Pay period".into(),
+                        value: row.get(0),
+                    },
+                    bilibi_workflow::ApprovalSummary {
+                        label: "Net pay".into(),
+                        value: format!("{} {net}", row.get::<_, String>(1)),
+                    },
+                ];
+            }
+            Ok(facts)
         })
     }
     fn cover_candidate<'a>(

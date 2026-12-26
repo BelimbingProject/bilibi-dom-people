@@ -19,6 +19,21 @@ fn revision(run: i64, policy: i64, round: i64, digest: &str) -> String {
     replay::digest(&json!([run, policy, round, digest]))
 }
 
+pub(super) fn net_pay(totals: &Value) -> Result<String> {
+    let mut net = Decimal::ZERO;
+    for total in totals.as_array().ok_or(Error::Internal)? {
+        let value = replay::decimal(total["net"].as_str().ok_or(Error::Internal)?)?;
+        net = net.checked_add(value).ok_or(PayrollError::DecimalRange)?;
+    }
+    Ok(net.to_string())
+}
+
+enum Completion<'a> {
+    Direct,
+    Approved(&'a str),
+    Rejected(&'a str),
+}
+
 impl Payroll {
     // Preview uses the same rates, rounding and ordered input snapshot as the
     // write. A changed contribution or company rule invalidates confirmation.
@@ -42,16 +57,9 @@ impl Payroll {
                     (snapshot, digest, 1)
                 }
             };
-        let totals = snapshot["result"]["totals"]
-            .as_array()
-            .ok_or(Error::Internal)?;
-        let mut net = Decimal::ZERO;
-        for total in totals {
-            let value = replay::decimal(total["net"].as_str().ok_or(Error::Internal)?)?;
-            net = net.checked_add(value).ok_or(PayrollError::DecimalRange)?;
-        }
+        let net = net_pay(&snapshot["result"]["totals"])?;
         Ok(FinishReview {
-            net: net.to_string(),
+            net,
             requires_approval: policy != 0,
             expected: revision(run.id, policy, round, &digest),
         })
@@ -231,9 +239,9 @@ impl Payroll {
                 .workflow
                 .submit_approval_in(tx, scope, case, run.id, &key, calculation.approval_request)
                 .await?;
-            link(tx, scope, company, &mut calculation, Some(request), true).await?;
+            link(tx, scope, company, &mut calculation, Some(request), None).await?;
         } else {
-            self.finish(tx, scope, company, run, &calculation, "finished", "")
+            self.finish(tx, scope, company, run, &calculation, Completion::Direct)
                 .await?;
         }
         Ok(Applied::Wrote(calculation))
@@ -266,13 +274,13 @@ impl Payroll {
                 .filter(|c| c.approval_pending)
                 .ok_or(PayrollError::NotDecidable)?;
         let request = calculation.approval_request;
-        link(tx, scope, company, &mut calculation, request, false).await?;
+        link(tx, scope, company, &mut calculation, request, Some(outcome)).await?;
         let outcome = match outcome {
             ApprovalOutcome::Recalled => return Ok(()),
-            ApprovalOutcome::Approved => "approved",
-            ApprovalOutcome::Rejected => "rejected",
+            ApprovalOutcome::Approved => Completion::Approved(reason),
+            ApprovalOutcome::Rejected => Completion::Rejected(reason),
         };
-        self.finish(tx, scope, company, &run, &calculation, outcome, reason)
+        self.finish(tx, scope, company, &run, &calculation, outcome)
             .await
     }
 
@@ -297,9 +305,13 @@ impl Payroll {
         company: i64,
         run: &Run,
         calculation: &Calculation,
-        outcome: &str,
-        reason: &str,
+        completion: Completion<'_>,
     ) -> Result<()> {
+        let (outcome, reason) = match completion {
+            Completion::Direct => ("finished", ""),
+            Completion::Approved(reason) => ("approved", reason),
+            Completion::Rejected(reason) => ("rejected", reason),
+        };
         let run_id = run.id;
         let name = self
             .account_name(tx.sql(), scope, scope.actor().user())
@@ -336,11 +348,12 @@ async fn link(
     company: i64,
     calc: &mut Calculation,
     request: Option<i64>,
-    pending: bool,
+    outcome: Option<ApprovalOutcome>,
 ) -> Result<()> {
+    let pending = outcome.is_none();
     let (tenant, id) = (scope.tenant(), calc.id);
     let old = json!({"approval_request":calc.approval_request,"approval_pending":calc.approval_pending,"approval_round":calc.approval_round});
-    let round = calc.approval_round + i64::from(!pending);
+    let round = calc.approval_round + i64::from(outcome == Some(ApprovalOutcome::Recalled));
     tx.mutate(move |sql|Box::pin(async move {
         if sql.execute("UPDATE people_payroll_calculations SET approval_request=$4, approval_pending=$5, approval_round=$6 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND approval_pending<>$5", &[&tenant,&company,&id,&request,&pending,&round]).await?!=1 {return Err(Error::Conflict);}
         let new=json!({"approval_request":request,"approval_pending":pending,"approval_round":round});
