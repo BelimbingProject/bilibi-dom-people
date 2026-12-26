@@ -78,6 +78,7 @@ pub(super) async fn verify(
         ("extra", "Overtime", "overtime"),
         ("annual", "Annual bonus", "bonus"),
         ("travel", "Travel reimbursement", "excluded"),
+        ("epf", "Old manual contribution", ""),
     ] {
         let item = payroll
             .create_item(
@@ -113,6 +114,9 @@ pub(super) async fn verify(
     // Each pair is the employer and employee share in sen. Order is EPF,
     // SOCSO and EIS. Zero shares must not create artificial result rows.
     for (month, group, wage, expected) in [
+        (2, "", 1000, [0, 0, 40, 10, 5, 5]),
+        (3, "", 500000, [65000, 55000, 8665, 2475, 990, 990]),
+        (4, "", 500001, [61200, 56100, 8835, 2525, 1010, 1010]),
         (5, "", 325000, [42400, 35900, 5685, 1625, 650, 650]),
         (6, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
         (7, "citizen60", 325000, [13100, 0, 4060, 2435, 0, 0]),
@@ -169,6 +173,23 @@ pub(super) async fn verify(
             .lock_run(db, manager, COMPANY, run.id)
             .await
             .map_err(fail)?;
+        if month == 2 {
+            let manual = NewContribution {
+                employee_id,
+                item_id: items[4],
+                source_key: "manual".into(),
+                evidence: "Already scheduled".into(),
+                on_date: start,
+                units: Decimal::ONE,
+                direction: "deduction".into(),
+            };
+            if !matches!(
+                payroll.intake(db, manager, COMPANY, run.id, &manual).await,
+                Err(bilibi_people_payroll::PayrollError::ScheduleConflict)
+            ) {
+                return Err(fail("duplicate manual share allowed"));
+            }
+        }
         let mut earnings = vec![wage - 100, 100];
         if month == 12 {
             earnings.extend([20000, 5000, 10000]);
@@ -220,6 +241,8 @@ pub(super) async fn verify(
         let shares = read["result"]["statutory"]
             .as_array()
             .ok_or(Error::Invalid)?;
+        let event:Value=db.get().await?.query_one("SELECT payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved' AND (payload->>'run_id')::bigint=$2",&[&manager.tenant(),&run.id]).await?.get(0);
+        let components = event["components"].as_array().ok_or(Error::Invalid)?;
         let mut actual = [0; 6];
         for row in shares {
             let k = match row["statutory_code"].as_str() {
@@ -231,6 +254,16 @@ pub(super) async fn verify(
             let i = k + usize::from(row["direction"] == "deduction");
             let amount = Decimal::from_str_exact(row["amount"].as_str().ok_or(Error::Invalid)?)
                 .map_err(fail)?;
+            if !components.iter().any(|c| {
+                c["code"] == row["statutory_code"]
+                    && c["direction"] == row["direction"]
+                    && c["amount"]
+                        .as_str()
+                        .and_then(|v| Decimal::from_str_exact(v).ok())
+                        == Some(amount)
+            }) {
+                return Err(fail("missing statutory settlement component"));
+            }
             actual[i] = i64::try_from(amount.mantissa()).map_err(fail)?;
         }
         let net = Decimal::new(

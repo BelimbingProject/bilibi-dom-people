@@ -474,7 +474,7 @@ impl RunState {
                 let label=if review.requires_approval {"Send for approval"}else{"Finish run"};
                 let currency=&self.output.as_ref().ok_or(Error::Invalid)?.run.currency;
                 let detail=if review.scheduled.is_empty(){"You can’t change the pay amounts after this.".to_owned()}else{
-                    review.scheduled.iter().map(|(code,[deduction,employer])|format!("{code} {} deducted, {} employer",group_decimal(&format!("{deduction:.2}")),group_decimal(&format!("{employer:.2}")))).collect::<Vec<_>>().join(" · ")
+                    review.scheduled.iter().map(|(code,[deduction,employer])|format!("{code} {} deducted, {} employer",bilibi_locale::money(*deduction,2),bilibi_locale::money(*employer,2))).collect::<Vec<_>>().join(" · ")
                 };
                 (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),detail,label,"payroll-calculate-confirm")
             }

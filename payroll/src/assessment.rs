@@ -6,7 +6,7 @@ use crate::{
     store, PayrollError, Result,
 };
 use bilibi_database::Error;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -48,8 +48,7 @@ impl Table {
                 // Round the remittance once. Charge only the employee's
                 // percentage to cents, leaving the balance to the employer.
                 let total = share(employer + employee)?.ceil();
-                let deduction =
-                    own.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+                let deduction = bilibi_locale::round_money(own, 2);
                 Ok([total - deduction, deduction])
             }
             _ => Err(Error::Internal.into()),
@@ -97,8 +96,8 @@ pub(super) fn apply(
                 continue;
             }
             sums[index] = add(sums[index], amount)?;
-            let value = format!("{amount:.2}");
-            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":format!("{wages:.2}"),"direction":direction,"amount":value,"units":"1","rate":value}));
+            let value = bilibi_locale::round_money(amount, 2).to_string();
+            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":bilibi_locale::round_money(wages, 2).to_string(),"direction":direction,"amount":value,"units":"1","rate":value}));
         }
     }
     Ok(())

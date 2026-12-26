@@ -579,7 +579,7 @@ impl WriteHandler for PayrollWrite {
                         planned["expected"] = json!(review.expected);
                         planned["requires_approval"] = json!(review.requires_approval);
                         planned["net"] = json!(review.net);
-                        planned["statutory"]=review.scheduled.iter().map(|(code,[deduction,employer])|json!({"code":code,"deduction":format!("{deduction:.2}"),"employer":format!("{employer:.2}")})).collect();
+                        planned["statutory"]=review.scheduled.iter().map(|(code,[deduction,employer])|json!({"code":code,"deduction":bilibi_locale::round_money(*deduction,2).to_string(),"employer":bilibi_locale::round_money(*employer,2).to_string()})).collect();
                     }
                 }
                 "item" => {
