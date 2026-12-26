@@ -27,7 +27,7 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 
 Every operator write authorizes its capability on every call through the Workforce `Authorization` helpers with the scope it was handed, so a grant revoked while a page stays connected refuses the next event (`Unauthorized`); a company the scope cannot see is `NotFound`. Inside its mutation transaction a write holds the company's writable lock first (an archived company is `CompanyArchived`), rechecks the operator's grant after waiting for that lock, and records every row it touches as a `Change`. A clock proves working employment through Workforce's `working_employee_ids_on` on its own transaction and resolves rules and active locations under the same lock, so a queued clock observes a preceding rule change or retirement.
 
-`record_clock` has no capability of its own, as in Bilimbi: the caller authorizes what it records. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule; an approved adjustment is recorded by its approver; a time clock is authenticated by its signature (below). The scope's actor is recorded as the fact's actor; a fact from a time clock has no actor and names the clock (`time_clock_id`). An employee who is not a working employee of the company is `NotFound`.
+`record_clock` has no capability of its own, as in Bilimbi: the caller authorizes what it records. Self-clocking proves the signed-in employee with `people.attendance.self.view` and the company's `self_clock_enabled` rule; a missed punch recorded with no approval rule is recorded by that employee; an approved adjustment is recorded by its approver; a time clock is authenticated by its signature (below). The scope's actor is recorded as the fact's actor; a fact from a time clock has no actor and names the clock (`time_clock_id`). An employee who is not a working employee of the company is `NotFound`.
 
 ## Clock facts and days
 
@@ -64,22 +64,23 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 | `people.attendance.timezone` | `Etc/UTC` | Local date and time for clock events, rosters and requests; a convertible IANA name (`bilibi_datetime::valid_timezone`) |
 | `people.attendance.self_clock_enabled` | off | Linked employee accounts may clock themselves |
 | `people.attendance.max_shift_hours` | 16 | Hours after clock-in that a shift stays open (1 to 24) |
-| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location; time clocks and approved adjustments are exempt |
+| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location, except for time clocks and recorded or approved missed punches |
 | `people.attendance.adjustment_window_days` | 7 | Days, counting today, for which an employee may request an adjustment (1 to 366) |
 
 `put_rules` validates the given values (`InvalidRules`: the sentence a page shows is "Enter a valid time zone, a shift length of 1 to 24 hours, and an adjustment window of 1 to 366 days.") and stores each one at the company target in one transaction under the company lock.
 
 ## Capabilities
 
-All live under the Authz domain `people`. Tenant Owner holds every human-facing Attendance capability. Staff can manage rules, rosters, adjustments and allowances and use self-service. The time read is also granted to the [Payroll role](../payroll/README.md#permissions-and-writes). Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All live under the Authz domain `people`. Tenant Owner holds every human-facing Attendance capability. Tenant Admin holds `people.attendance.self.view`, `people.attendance.adjustments.approve`, `people.attendance.approval.manage` and `workflow.approvals.view`. People manager (`people_manager`) holds `people.attendance.self.view`, `people.attendance.adjustments.approve` and `workflow.approvals.view`. Staff can manage rules, rosters, adjustments and allowances and use self-service. The time read is also granted to the [Payroll role](../payroll/README.md#permissions-and-writes). Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
-| `people.attendance.self.view` | My attendance, self-clocking and own requests |
+| `people.attendance.self.view` | My attendance, self-clocking and own missed punches |
 | `people.attendance.rules.manage` | Rules, shift templates, clocking locations |
 | `people.attendance.roster.manage` | Rosters |
 | `people.attendance.time.view` | Read clocked time and published shifts for payroll |
-| `people.attendance.adjustments.approve` | Attendance approvals |
+| `people.attendance.adjustments.approve` | Attendance approvals and Workflow votes |
+| `people.attendance.approval.manage` | Company missed-punch approval rules (`/workflow/approval-rules`) |
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
 | `people.attendance.clocks.manage` | Time clocks |
 | `people.attendance.clock.record` | Nothing a person can open. The `people-time-clock` identity records punches with it; no role holds it |
@@ -142,6 +143,8 @@ The boundary acts as the named identity `people-time-clock`, which holds only `p
 
 `migrations/005-time-clocks.sql` adds `people_attendance_time_clocks` (`(company_id, name)` unique; the sealed `secret`; the last refusal) and a clock fact's `time_clock_id` and `time_clock_employee_number`, empty for every other source: the first gives a clock its last punch, the second recognises a repeat.
 
+`migrations/006-workflow.sql`, applied as `people-attendance-006-workflow`, adds `decided_by_name`, `approval_request`, `approval_pending` and `approval_round` to `people_attendance_corrections`. Status may be `recorded`. A recorded row stores its clock event, names the same account as requester and decider, and has no Workflow round.
+
 ## Walkthrough
 
 Run these on the same disposable database, with `BILIBI_SETTINGS_KEY` set for the third:
@@ -158,7 +161,7 @@ The third proves time clocks: setup by its own grant, a signed punch, its repeat
 
 ## Dependencies
 
-`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/public`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `core/company`, `core/currency`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
+`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/principal_directory`, `base/public`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `base/workflow`, `core/company`, `core/currency`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
 
 ## Roster planning and publication
 
@@ -172,13 +175,15 @@ Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a s
 
 ## Missing-punch requests and self-clocking
 
-`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks the capability. The local time must exist unambiguously in the company's attendance timezone, fall within its adjustment window (today counts) and be at or before now. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
+`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It refuses impersonation, resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks `people.attendance.self.view`. The local time must exist unambiguously in the company's attendance timezone, fall within its adjustment window (today counts) and be at or before now. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
 
-A matching company/request key returns the existing request when employee, event type and proposed instant match. A changed payload is `RequestKeyConflict`. Another pending or approved request for the same employee, event type and instant is `DuplicateRequest`. Cancelled and rejected requests permit a fresh request with another key.
+When the company has no published **Attendance adjustment** rule (`people.attendance.adjustment`) in **Approval rules** (`/workflow/approval-rules`), `submit_adjustment` records the missed punch in one step (`status = 'recorded'`, `decided_by_name` from `PrincipalDirectory`), ingests one `adjustment` clock fact (`request:<id>`, exempt from clocking-location coordinates) and recomputes the day once in the same transaction (`people.attendance.adjustment_recorded`). When a rule is published, `submit_adjustment` saves `status = 'pending'` and opens a Base Workflow approval round (`people.attendance.adjustment`). Withdrawing the rule leaves active Workflow rounds under their submitted policy.
 
-`cancel_adjustment(scope, company, id)` takes the same self-service lock and cancels only that employee's pending request. `decide_adjustment(scope, company, id, "approve" | "reject", note)` requires `people.attendance.adjustments.approve`. It refuses both the original requester and an account currently linked to the subject employee, even after account relinking. Rejection requires a note; either decision limits the trimmed note to 500 bytes. A request already decided or cancelled is `NotPending`.
+A matching company/request key returns the existing record when employee, event type and proposed instant match. A changed payload is `RequestKeyConflict`. Another pending, recorded or approved record for the same employee, event type and instant is `DuplicateRequest`. Cancelled and rejected requests permit a fresh submission with another key.
 
-Approval proves the employee is still working and ingests the proposed instant through the existing clock projection inside the deciding transaction. Its source is `adjustment`, its event key `request:<id>`, and its actor the approver. Approved adjustments are exempt from the location requirement. The decision and the clock event roll back together if either cannot be recorded. Decisions record `people.attendance.adjustment_approved` or `people.attendance.adjustment_rejected` with the request, employee, event type, proposed instant and applied event ID.
+`cancel_adjustment(scope, company, id)` takes the same self-service lock, refuses impersonation, and recalls the awaiting Workflow round when the signed-in initiator cancels their pending request. Decisions, multi-step routing and recalls run through Base Workflow (`people.attendance.adjustment.decide`, `people.attendance.adjustment.recall`, `people.attendance.adjustment.rules`). Workflow refuses both the requester and an account currently linked to the subject employee; rejection requires a reason.
+
+Approval proves the employee is still working and ingests the proposed instant through the existing clock projection inside the deciding transaction. Its source is `adjustment`, its event key `request:<id>`, and its actor the approver. Direct missed punches and approved adjustments are exempt from the location requirement. Decisions record `people.attendance.adjustment_approved` or `people.attendance.adjustment_rejected` with the request, employee, event type, proposed instant and applied event ID.
 
 `self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
 
@@ -200,13 +205,13 @@ Run PA2's executable proof after the default People walkthrough has created its 
 BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin attendance-workflows
 ```
 
-It proves draft visibility and publication/removal, search and period bounds, retired shifts, request replay/conflict/duplicates/window/future refusals, approval and rejection, self-approval refusal, cancellation, location enforcement with adjustment exemption, allowance version closure/overlap/retirement/end refusals, revoked grants and account unlinking with an earlier scope, the four audit action kinds and PostgreSQL check constraints. PA3 owns the remaining settings pages and their browser parity checks.
+It proves draft visibility and publication/removal, search and period bounds, retired shifts, direct recording of a missed punch when no approval rule is published, request replay/conflict/duplicates/window/future refusals, approval and rejection, self-approval refusal, cancellation, location enforcement with adjustment exemption, allowance version closure/overlap/retirement/end refusals, revoked grants and account unlinking with an earlier scope, the five audit action kinds and PostgreSQL check constraints. PA3 owns the remaining settings pages and their browser parity checks.
 
 ## Rosters and attendance approvals
 
 `/people/attendance/rosters` lets a roster planner choose a company, search employees and plan seven days from a chosen date. Drafts stay private until **Publish week** is confirmed. Publishing includes every unpublished change for that company and week, including employees hidden by search.
 
-`/people/attendance/approvals` shows the 200 oldest pending adjustment requests for a chosen company. Approve records the requested clock event; Reject needs a note. Both decisions require confirmation, and employees cannot decide their own requests.
+`/people/attendance/approvals` shows the 200 oldest pending adjustment requests for a chosen company (omitting the company selector when only one company is available) and links each row to `/workflow/approvals/{request}` for independent review. When the list is empty and approval is off, the page says “Approval is off for new missed punches.” An empty list offers **Approval rules** to an account that can manage the missed-punch rule and open Workflow approvals.
 
 Both pages use shared FlexTables and recheck company access before each write. The Attendance facade checks permission again under the company lock.
 
@@ -214,13 +219,13 @@ For a disposable browser proof, run `DATABASE_URL=… BILIBI_ENV=development car
 
 ## My attendance
 
-Open `/people/attendance/my` to clock in or out, see your recent days and upcoming shifts, or request a missed clock event. The page requires `people.attendance.self.view` and a desk in the selected workplace and a working employment linked to your Person there. Switch desks in the top bar to change workplace.
+Open `/people/attendance/my` to clock in or out, see your recent days and upcoming shifts, or record a missed punch. The page requires `people.attendance.self.view` and a desk in the selected workplace and a working employment linked to your Person there. Switch desks in the top bar to change workplace.
 
-When self-clocking is enabled, Clock in and Clock out record the server’s current time. If the company requires a clocking location, the shared `LocationAction` control asks the browser for a position. Permission, connection and geofence refusals explain how to retry or request an adjustment. Impersonated accounts cannot clock.
+When self-clocking is enabled, Clock in and Clock out record the server’s current time. If the company requires a clocking location, the shared `LocationAction` control asks the browser for a position. Permission, connection and geofence refusals explain how to retry or record a missed punch. Impersonated accounts cannot clock.
 
-Recent days shows the latest 31 recorded days. Upcoming shifts shows only published entries for the next 14 days, including rest days. Adjustment requests shows your latest 20 requests, their status and decision note. All three lists use `ListState`, `ListColumns` and `FlexTable` with column selection, reorder and compact rows; Bilimbi does not sort or paginate these lists.
+Recent days shows the latest 31 recorded days. Upcoming shifts shows only published entries for the next 14 days, including rest days. Missed punches shows your latest 20 records, their status and note. When a company approval rule is on, that list is titled Adjustment requests. All three lists use `ListState`, `ListColumns` and `FlexTable` with column selection, reorder and compact rows; Bilimbi does not sort or paginate these lists.
 
-To request an adjustment, choose Clock in or Clock out, enter the missed time in the company’s attendance time zone, and give a reason. A successful submission clears the form and mints a new request key. Refused submissions keep the entered values. A pending request can be cancelled after a confirmation; the server holds the selected request until confirmation or dismissal.
+When no Attendance adjustment rule is published, the form is titled Record a missed punch and the button is Record punch. When a rule is published, the form is titled Request an adjustment and the button is Submit request. Choose Clock in or Clock out, enter the missed time in the company’s attendance time zone, and give a reason. A successful submission clears the form and mints a new request key. Refused submissions keep the entered values. A pending request can be cancelled after a confirmation; the server holds the selected request until confirmation or dismissal. When approval is on, an account that cannot approve missed punches sees who can.
 
 Every event refreshes the account’s current employment and company rules. Every write checks the self-service permission again before calling Attendance, which rechecks it under the company and employment locks. Revoking access or unlinking the account withdraws the page’s records and controls on the next event.
 
@@ -230,7 +235,7 @@ For the PA4 browser proof, run the main People walkthrough on a disposable datab
 BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin my-attendance -- seed
 ```
 
-Sign in as `manager@example.test` with the Platform fixture password. The page shows 31 of 32 recorded days, a shift and a rest day, and a pending request. A draft replacement and the published shift on day 15 stay outside this view. Run the same binary with `off`, `location` or `on` to change clocking policy; `revoke` and `restore` change the manager’s self-service grant. `unlink` and `link` change the manager’s account link; `link-staff` links the staff account for the empty-state proof. Account link changes end the affected account’s sessions, so sign in again afterwards.
+Sign in as `manager@example.test` with the Platform fixture password. The page shows 31 of 32 recorded days, a shift and a rest day, and a recorded missed punch. A draft replacement and the published shift on day 15 stay outside this view. Run the same binary with `off`, `location` or `on` to change clocking policy; `revoke` and `restore` change the manager’s self-service grant. `unlink` and `link` change the manager’s account link; `link-staff` links the staff account for the empty-state proof. Account link changes end the affected account’s sessions, so sign in again afterwards.
 
 ## Attendance settings pages
 

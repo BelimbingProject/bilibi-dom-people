@@ -120,9 +120,10 @@ handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the s
 The Authz domain is `people` ("People domain modules"); every People
 module's keys live under it. `view` and `manage` are verbs Base declares.
 Workforce also contributes the built-in `People manager` (`people_manager`,
-`PEOPLE_MANAGER_ROLE`) system role, which `people/leave` and `people/claims`
-extend with leave and claim approval and team-claim capabilities so `Staff`
-keeps only self-service leave and claim access.
+`PEOPLE_MANAGER_ROLE`) system role. `people/leave` and `people/claims` extend
+it with leave and claim approval and team-claim capabilities so `Staff` keeps
+only self-service leave and claim access. `people/attendance` extends it with
+missed-punch approval and `workflow.approvals.view`.
 
 ### Self-service
 

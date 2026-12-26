@@ -2,7 +2,7 @@
 use super::*;
 use bilibi_people_attendance::{
     Attendance, EventType, NewAdjustment, NewShiftTemplate, RosterValue, RuleChanges,
-    ADJUSTMENTS_APPROVE, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
+    ADJUSTMENTS_APPROVE, APPROVAL_MANAGE, ROSTER_MANAGE, RULES_MANAGE, SELF_VIEW,
 };
 fn failed(error: impl Display) -> Error {
     eprintln!("PA5 fixture: {error}");
@@ -36,7 +36,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let admin = auth
         .authenticate(&**c, TENANT, ADMIN, "walkthrough".into())
         .await?;
-    for key in [ROSTER_MANAGE, ADJUSTMENTS_APPROVE, RULES_MANAGE, SELF_VIEW] {
+    for key in [
+        APPROVAL_MANAGE,
+        ROSTER_MANAGE,
+        ADJUSTMENTS_APPROVE,
+        RULES_MANAGE,
+        SELF_VIEW,
+        "workflow.approvals.view",
+    ] {
         grants
             .set_direct(
                 db,
@@ -204,6 +211,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(failed)?;
+    crate::attendance_review::publish(
+        db,
+        &services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
     let yesterday = today.yesterday().map_err(|_| Error::Invalid)?;
     for (scope, key, clock, event_type) in [
         (&manager, "pa5-manager", "08:00", EventType::In),

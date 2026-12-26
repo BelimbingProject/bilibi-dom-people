@@ -25,6 +25,8 @@ pub const ROSTER_MANAGE: &str = "people.attendance.roster.manage";
 pub const TIME_VIEW: &str = "people.attendance.time.view";
 /// Decides adjustment requests.
 pub const ADJUSTMENTS_APPROVE: &str = "people.attendance.adjustments.approve";
+/// Publishes or turns off a company's missed-punch approval rule (`/workflow/approval-rules`).
+pub const APPROVAL_MANAGE: &str = "people.attendance.approval.manage";
 /// Edits a company's allowance rules.
 pub const ALLOWANCES_MANAGE: &str = "people.attendance.allowances.manage";
 /// Adds and edits a company's time clocks and makes their secrets.
@@ -33,7 +35,8 @@ pub const CLOCKS_MANAGE: &str = "people.attendance.clocks.manage";
 /// uses it (`time_clocks.rs`); no role holds it.
 pub const CLOCK_RECORD: &str = "people.attendance.clock.record";
 /// Every Attendance capability a person uses.
-pub const CAPABILITIES: [&str; 7] = [
+pub const CAPABILITIES: [&str; 8] = [
+    APPROVAL_MANAGE,
     SELF_VIEW,
     RULES_MANAGE,
     ROSTER_MANAGE,
@@ -81,22 +84,28 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &[
             "base/agent_api", "base/audit", "base/authz", "base/database", "base/datetime", "base/integration", "base/module_registry",
-            "base/menu", "base/party_ids", "base/public", "base/settings", "base/tenancy", "base/ui",
+            "base/menu", "base/party_ids", "base/principal_directory", "base/public", "base/settings", "base/tenancy", "base/ui", "base/workflow",
             "core/company", "core/currency", "people/settings", "people/workforce",
         ],
         migrations: &[(
             "people-attendance-001-core",
             include_str!("../migrations/001-core.sql"),
-        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql")), ("people-attendance-005-time-clocks", include_str!("../migrations/005-time-clocks.sql"))],
+        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql")), ("people-attendance-005-time-clocks", include_str!("../migrations/005-time-clocks.sql")), ("people-attendance-006-workflow", include_str!("../migrations/006-workflow.sql"))],
         services: &[Service {
             id: SERVICE,
             factory: |services| {
                 let attendance = Arc::new(Attendance {
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
+                    principals: services.get("base/principal_directory.directory")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
+                    workflow: services.get(bilibi_workflow::SERVICE)?,
                     site: services.get(bilibi_public::SERVICE)?,
                 });
+                crate::approval::bind(
+                    attendance.clone(),
+                    services.get("base/tenancy.authentication")?,
+                )?;
                 crate::agent_operations::bind(attendance.clone())?;
                 Ok(attendance)
             },
@@ -134,17 +143,42 @@ inventory::submit! {
 // Bilimbi grants none of these to a system role; an administrator grants
 // them. `view` and `manage` are verbs Base declares; `approve` and `record`
 // are not, and the vocabulary refuses an undeclared last segment.
+const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
+
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/attendance.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
         verbs: &["approve", "record"],
         capabilities: &[
+            C::tenant(APPROVAL_MANAGE),
             C::tenant(SELF_VIEW), C::tenant(RULES_MANAGE), C::tenant(ROSTER_MANAGE),
             C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCKS_MANAGE).describe("Set up time clocks"),
             C::tenant(TIME_VIEW).describe("Read hours for payroll"),
             C::tenant(CLOCK_RECORD).describe("Record punches sent by time clocks"),
         ],
-        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &CAPABILITIES }, bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, RULES_MANAGE, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, ALLOWANCES_MANAGE])],
+        roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            bilibi_authz::RoleDefinition::extension(
+                "tenant_admin",
+                &[
+                    APPROVAL_MANAGE,
+                    SELF_VIEW,
+                    ADJUSTMENTS_APPROVE,
+                    WORKFLOW_APPROVALS_VIEW,
+                ],
+            ),
+            bilibi_authz::RoleDefinition::extension(
+                bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
+                &[SELF_VIEW, ADJUSTMENTS_APPROVE, WORKFLOW_APPROVALS_VIEW],
+            ),
+            bilibi_authz::RoleDefinition::staff(&[
+                SELF_VIEW,
+                RULES_MANAGE,
+                ROSTER_MANAGE,
+                ADJUSTMENTS_APPROVE,
+                ALLOWANCES_MANAGE,
+            ]),
+        ],
         system_principals: &[SystemPrincipalDefinition { name: crate::clock_door::IDENTIFIER, capabilities: &[CLOCK_RECORD] }],
     })
 }
@@ -176,7 +210,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_SHIFT_KEY, provenance!()
 inventory::submit! { Contribution::new(DEFINITIONS, LOCATION_REQUIRED_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false),
     nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for time clocks and approved adjustments.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for time clocks and recorded or approved missed punches.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, ADJUSTMENT_WINDOW_KEY, provenance!(), &Setting::Definition(Definition {
@@ -190,7 +224,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
     service: crate::web::PAGES, contracts: &[
         ("plan", "people.attendance.roster.plan"),
         ("confirm_publish", "people.attendance.roster.publish"),
-        ("confirm_decision", "people.attendance.adjustment.decide"),
+        ("confirm_decision", "people.attendance.adjustment.decide_legacy"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

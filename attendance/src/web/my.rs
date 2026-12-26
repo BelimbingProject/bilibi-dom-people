@@ -2,7 +2,7 @@
 //! stores an employee identity: every facade read/write resolves it afresh.
 use crate::{
     AdjustmentRequest, Attendance, AttendanceError, Day, EventType, NewAdjustment, PublishedShift,
-    Rules, SELF_ROSTER_DAYS, SELF_VIEW,
+    Rules, ADJUSTMENTS_APPROVE, SELF_ROSTER_DAYS, SELF_VIEW,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -13,9 +13,8 @@ use bilibi_ui::{
         LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState, MountFuture, Page, PageBody,
         PageFuture, PageRequest,
     },
-    params, Badge, BadgeKind, BuiltinColumn, Button, Choice, ColumnsOutcome, ConfirmDialog,
-    EmptyState, Field, FlashMap, FlexRow, FlexTable, Html, InputKind, ListColumns, ListSpec,
-    ListState, LocationAction, LocationReport, StatusKind, TableEmpty, NO_FLASH,
+    params, BuiltinColumn, ColumnsOutcome, Html, ListColumns, ListSpec, ListState, LocationReport,
+    StatusKind,
 };
 use jiff::{tz::TimeZone, Timestamp};
 use rust_decimal::Decimal;
@@ -92,26 +91,30 @@ impl Page<Scope, Error> for Pages {
         })
     }
 }
-struct Records {
-    rules: Rules,
-    days: Vec<Day>,
-    shifts: Vec<PublishedShift>,
-    requests: Vec<AdjustmentRequest>,
-    can_clock: bool,
+pub(super) struct Records {
+    pub(super) rules: Rules,
+    pub(super) days: Vec<Day>,
+    pub(super) shifts: Vec<PublishedShift>,
+    pub(super) requests: Vec<AdjustmentRequest>,
+    pub(super) requires_approval: bool,
+    pub(super) approvers: Vec<String>,
+    pub(super) user_id: i64,
+    pub(super) can_clock: bool,
+    pub(super) can_manage_rules: bool,
 }
-struct MyAttendance {
+pub(super) struct MyAttendance {
     core: Arc<Core>,
-    records: Option<Records>,
+    pub(super) records: Option<Records>,
     company: Option<i64>,
-    columns: [ListColumns; 3],
-    lists: [ListState; 3],
+    pub(super) columns: [ListColumns; 3],
+    pub(super) lists: [ListState; 3],
     clock_key: String,
     request_key: String,
-    pending_cancel: Option<i64>,
-    form: HashMap<String, String>,
-    flash: Option<(StatusKind, String)>,
+    pub(super) pending_cancel: Option<i64>,
+    pub(super) form: HashMap<String, String>,
+    pub(super) flash: Option<(StatusKind, String)>,
 }
-fn render(t: &impl Template) -> Result<Html> {
+pub(super) fn render(t: &impl Template) -> Result<Html> {
     Html::render(t).map_err(|_| Error::Internal)
 }
 impl MyAttendance {
@@ -164,8 +167,8 @@ impl MyAttendance {
                         ("event", "Clock event"),
                         ("time", "Time"),
                         ("status", "Status"),
-                        ("note", "Decision note"),
-                        ("actions", "Actions"),
+                        ("by", "By"),
+                        ("note", "Note"),
                     ],
                 )?,
             ],
@@ -183,7 +186,7 @@ impl MyAttendance {
     }
     async fn read(
         &self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         company: i64,
     ) -> crate::Result<Records> {
@@ -196,17 +199,50 @@ impl MyAttendance {
             .self_roster(db, scope, company, today, SELF_ROSTER_DAYS)
             .await?;
         let requests = a.self_adjustments(db, scope, company).await?;
+        let requires_approval = a.requires_approval(db, scope, company).await?;
+        let client = db.get().await.map_err(Error::from)?;
+        let can_manage_rules =
+            authorization::allowed(&**client, scope, company, crate::RULES_MANAGE).await;
+        let approvers = if requires_approval {
+            if authorization::allowed(&**client, scope, company, ADJUSTMENTS_APPROVE).await {
+                vec![]
+            } else {
+                let own = a
+                    .workforce
+                    .self_employee(&**client, scope, company)
+                    .await
+                    .ok()
+                    .map(|me| me.employee_id);
+                a.workforce
+                    .approvers(
+                        &**client,
+                        scope,
+                        company,
+                        ADJUSTMENTS_APPROVE,
+                        Some(scope.user()),
+                        own,
+                    )
+                    .await
+                    .unwrap_or_default()
+            }
+        } else {
+            vec![]
+        };
         Ok(Records {
             rules,
             days,
             shifts,
             requests,
+            requires_approval,
+            approvers,
+            user_id: scope.user(),
             can_clock: scope.impersonator().is_none(),
+            can_manage_rules,
         })
     }
     async fn load(
         &mut self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         rows_changed: bool,
     ) -> Result<()> {
@@ -315,14 +351,14 @@ impl MyAttendance {
                         }
                         Some(report) => {
                             self.error(match report {
-                                LocationReport::PermissionDenied => "Location permission was refused, so allow browser access or request an adjustment below.".into(),
-                                LocationReport::InsecureContext => format!("{} Or request an adjustment below.", report.refusal().unwrap_or_default()),
-                                _ => "Your location is unavailable, so check browser access or request an adjustment below.".into(),
+                                LocationReport::PermissionDenied => "Location permission was refused, so allow browser access or record a missed punch below.".into(),
+                                LocationReport::InsecureContext => format!("{} Or record a missed punch below.", report.refusal().unwrap_or_default()),
+                                _ => "Your location is unavailable, so check browser access or record a missed punch below.".into(),
                             });
                             return Ok(true);
                         }
                         None => {
-                            self.error("A valid location is required here, so try again or request an adjustment below.");
+                            self.error("A valid location is required here, so try again or record a missed punch below.");
                             return Ok(true);
                         }
                     }
@@ -347,11 +383,32 @@ impl MyAttendance {
                 if let Some(longitude) = &coordinates.1 {
                     input["longitude"] = Value::String(longitude.to_string());
                 }
-                match self.core.submit(db, scope, credential, "clock", "people.attendance.self.clock", input).await {
-                    Ok(_) => { self.clock_key = uuid::Uuid::new_v4().to_string(); self.success("Clock event recorded."); }
-                    Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self.error("A valid location is required here, so try again or request an adjustment below."),
-                    Err(AttendanceError::OutsideClockingLocation) => self.error("You are outside approved clocking locations, so move inside one or request an adjustment below."),
-                    Err(AttendanceError::SelfClockUnavailable | AttendanceError::Unavailable(_)) => self.error("Clocking is unavailable for this account."),
+                match self
+                    .core
+                    .submit(
+                        db,
+                        scope,
+                        credential,
+                        "clock",
+                        "people.attendance.self.clock",
+                        input,
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        self.clock_key = uuid::Uuid::new_v4().to_string();
+                        self.success("Clock event recorded.");
+                    }
+                    Err(AttendanceError::LocationRequired | AttendanceError::InvalidEvent) => self
+                        .error(
+                            "A valid location is required here, so try again or record a missed punch below.",
+                        ),
+                    Err(AttendanceError::OutsideClockingLocation) => self.error(
+                        "You are outside approved clocking locations, so move inside one or record a missed punch below.",
+                    ),
+                    Err(
+                        AttendanceError::SelfClockUnavailable | AttendanceError::Unavailable(_),
+                    ) => self.error("Clocking is unavailable for this account."),
                     Err(e) => self.refused(e, "Clock event could not be recorded.")?,
                 }
             }
@@ -391,10 +448,14 @@ impl MyAttendance {
                     )
                     .await
                 {
-                    Ok(_) => {
+                    Ok(saved) => {
                         self.request_key = uuid::Uuid::new_v4().to_string();
                         self.form.clear();
-                        self.success("Adjustment request submitted.");
+                        if saved["result"]["status"] == "recorded" {
+                            self.success("Missed punch recorded.");
+                        } else {
+                            self.success("Adjustment request submitted.");
+                        }
                     }
                     Err(e) => {
                         self.refused(e, "Choose clock in or out, a time, and give a reason.")?
@@ -408,9 +469,11 @@ impl MyAttendance {
                     .and_then(|id| id.parse::<i64>().ok());
                 self.pending_cancel = id.filter(|id| {
                     self.records.as_ref().is_some_and(|r| {
-                        r.requests
-                            .iter()
-                            .any(|r| r.id == *id && r.status == "pending")
+                        r.requests.iter().any(|req| {
+                            req.id == *id
+                                && req.status == "pending"
+                                && (!req.approval_pending || req.requested_by_user_id == r.user_id)
+                        })
                     })
                 });
                 if self.pending_cancel.is_none() {
@@ -458,299 +521,10 @@ impl MyAttendance {
         self.error(message);
         Ok(())
     }
-    fn table(
-        &self,
-        index: usize,
-        id: &str,
-        caption: &str,
-        event: &str,
-        rows: Vec<FlexRow>,
-        empty: EmptyState,
-    ) -> Result<Html> {
-        let c = &self.columns[index];
-        let none = rows.is_empty();
-        let mut table = FlexTable::new(id, c.flex_columns(), rows)
-            .sorted(self.lists[index].sort_by.as_deref(), None);
-        table.event = event;
-        table.zoom = c.zoom;
-        table.suggestions = c.flex_suggestions();
-        table.caption = caption;
-        if none {
-            table.empty = Some(TableEmpty::State(empty));
-        }
-        render(&table)
-    }
-    fn render(&self) -> Result<String> {
-        let mut flash = NO_FLASH;
-        if let Some((kind, text)) = &self.flash {
-            match kind {
-                StatusKind::Success => flash.success = text,
-                _ => flash.error = text,
-            }
-        }
-        let mut view = View {
-            flash,
-            available: self.records.is_some(),
-            clock: Html::EMPTY,
-            clock_hint: String::new(),
-            days: Html::EMPTY,
-            shifts: Html::EMPTY,
-            requests: Html::EMPTY,
-            fields: vec![],
-            submit: Html::EMPTY,
-            adjustment_hint: String::new(),
-            confirmation: Html::EMPTY,
-            unavailable: render(
-                &EmptyState::missing(
-                    "Attendance is unavailable for this account.",
-                    "Ask your administrator to link your account to your employee record.",
-                )
-                .id("my-attendance-unavailable"),
-            )?,
-        };
-        if let Some(r) = &self.records {
-            if r.rules.self_clock_enabled {
-                if r.rules.location_required {
-                    view.clock_hint = "Allow browser location inside an approved clocking location, or request an adjustment below.".into();
-                }
-                for (event, label) in [("in", "Clock in"), ("out", "Clock out")] {
-                    let id = format!("my-attendance-clock-{event}");
-                    let action = if r.rules.location_required {
-                        let mut button = LocationAction::new(&id, "clock", label)
-                            .value("event_type", event)
-                            .sending("Recording clock event…");
-                        if !r.can_clock {
-                            button = button.disabled();
-                        }
-                        render(&button)?
-                    } else {
-                        render(&Button {
-                            id: &id,
-                            event: "clock",
-                            name: "event_type",
-                            value: event,
-                            disabled: !r.can_clock,
-                            body: Html::text(label),
-                            ..Default::default()
-                        })?
-                    };
-                    view.clock.push(&action);
-                }
-                if !r.can_clock {
-                    view.clock.push(&render(&EmptyState::missing(
-                        "Self clocking is unavailable for this account.",
-                        "",
-                    ))?);
-                }
-            } else {
-                view.clock = render(
-                    &EmptyState::missing(
-                        "Self clocking is off.",
-                        "Ask your administrator to turn it on in Attendance rules.",
-                    )
-                    .id("my-attendance-clocking-off"),
-                )?;
-            }
-            let days = r
-                .days
-                .iter()
-                .map(|d| {
-                    FlexRow::new(d.on_date.to_string())
-                        .slot("date", Html::text(&d.on_date.to_string()))
-                        .slot("status", Html::text(&d.status.as_str().replace('_', " ")))
-                        .slot("minutes", Html::text(&d.worked_minutes.to_string()))
-                })
-                .collect();
-            view.days = self.table(
-                0,
-                "my-attendance-days",
-                "Recent days",
-                "days_grid",
-                days,
-                EmptyState::missing(
-                    "No clock events yet.",
-                    "Your recorded days will appear here.",
-                )
-                .id("my-attendance-empty"),
-            )?;
-            let shifts = r
-                .shifts
-                .iter()
-                .map(|s| {
-                    let hours = |minute: Option<i32>| {
-                        minute
-                            .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
-                            .unwrap_or_default()
-                    };
-                    let label = if s.kind == "rest" {
-                        "Rest day".into()
-                    } else {
-                        format!(
-                            "{} ({}) {}–{}",
-                            s.shift_name.as_deref().unwrap_or(""),
-                            s.shift_code.as_deref().unwrap_or(""),
-                            hours(s.start_minute),
-                            hours(s.end_minute)
-                        )
-                    };
-                    FlexRow::new(&s.on_date)
-                        .slot(
-                            "date",
-                            Html::text(
-                                &s.on_date
-                                    .parse::<jiff::civil::Date>()
-                                    .map(|date| {
-                                        bilibi_datetime::DisplayContext::anonymous()
-                                            .render_date(date)
-                                    })
-                                    .unwrap_or_else(|_| s.on_date.clone()),
-                            ),
-                        )
-                        .slot("shift", Html::text(&label))
-                })
-                .collect();
-            view.shifts = self.table(
-                1,
-                "my-attendance-shifts",
-                "Upcoming shifts",
-                "shifts_grid",
-                shifts,
-                EmptyState::missing("No published shifts for the next 14 days.", "")
-                    .id("my-attendance-shifts-empty"),
-            )?;
-            let mut requests = vec![];
-            for a in &r.requests {
-                // An adjustment's wall time is pinned to the zone in which it was requested.
-                let time = a
-                    .proposed_at
-                    .parse::<Timestamp>()
-                    .ok()
-                    .map(|at| {
-                        bilibi_datetime::DisplayContext {
-                            mode: bilibi_datetime::Mode::Company,
-                            timezone: a.timezone.clone(),
-                            ..bilibi_datetime::DisplayContext::anonymous()
-                        }
-                        .render(
-                            at,
-                            bilibi_datetime::Format::DateTime,
-                            bilibi_datetime::Precision::Minute,
-                        )
-                        .text
-                    })
-                    .unwrap_or_default();
-                let action = if a.status == "pending" {
-                    let id = a.id.to_string();
-                    render(&Button {
-                        event: "cancel_adjustment",
-                        name: "id",
-                        value: &id,
-                        body: Html::text("Cancel"),
-                        ..Default::default()
-                    })?
-                } else {
-                    Html::EMPTY
-                };
-                requests.push(
-                    FlexRow::new(format!("my-adjustment-{}", a.id))
-                        .slot(
-                            "event",
-                            Html::text(if a.event_type == "in" {
-                                "Clock in"
-                            } else {
-                                "Clock out"
-                            }),
-                        )
-                        .slot("time", Html::text(&time))
-                        .slot(
-                            "status",
-                            render(&Badge::status(
-                                match a.status.as_str() {
-                                    "approved" => BadgeKind::Success,
-                                    "rejected" => BadgeKind::Danger,
-                                    "pending" => BadgeKind::Warning,
-                                    _ => BadgeKind::Neutral,
-                                },
-                                &a.status,
-                            ))?,
-                        )
-                        .slot("note", Html::text(a.decision_note.as_deref().unwrap_or("")))
-                        .slot("actions", action),
-                );
-            }
-            view.requests = self.table(
-                2,
-                "my-attendance-requests",
-                "Adjustment requests",
-                "requests_grid",
-                requests,
-                EmptyState::missing("You have no adjustment requests.", "")
-                    .id("my-attendance-requests-empty"),
-            )?;
-            let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-            view.fields = vec![
-                Field::in_form("adjustment", "event_type")
-                    .wrapper_class("mb-0")
-                    .label("Clock event")
-                    .kind(InputKind::Select)
-                    .required()
-                    .options(vec![
-                        Choice::new("Clock in", "in"),
-                        Choice::new("Clock out", "out"),
-                    ])
-                    .value(
-                        self.form
-                            .get("event_type")
-                            .map(String::as_str)
-                            .unwrap_or("in"),
-                    ),
-                Field::in_form("adjustment", "local_at")
-                    .wrapper_class("mb-0")
-                    .label("Time")
-                    .kind(InputKind::DatetimeLocal)
-                    .required()
-                    .value(value("local_at")),
-                Field::in_form("adjustment", "reason")
-                    .wrapper_class("mb-0 sm:col-span-2")
-                    .label("Reason")
-                    .required()
-                    .attr("maxlength", "500")
-                    .value(value("reason")),
-            ];
-            view.submit = render(&Button {
-                button_type: "submit",
-                body: Html::text("Submit request"),
-                ..Default::default()
-            })?;
-            view.adjustment_hint = format!(
-                "Missed clock event in the last {} {} ({} time), added after approval.",
-                r.rules.adjustment_window_days,
-                if r.rules.adjustment_window_days == 1 {
-                    "day"
-                } else {
-                    "days"
-                },
-                r.rules.timezone
-            );
-        }
-        if self.pending_cancel.is_some() {
-            view.confirmation = render(&ConfirmDialog {
-                id: "my-attendance-cancel-confirm",
-                consequence: "Cancel this adjustment request?",
-                detail: "This cannot be undone.",
-                confirm: "Cancel request",
-                working: "Cancelling…",
-                confirm_event: "confirm_cancel",
-                cancel_event: "cancel_confirmation",
-            })?;
-        }
-        view.render().map_err(|_| Error::Internal)
-    }
 }
 impl LiveState<Scope, Error> for MyAttendance {
     fn update<'a>(&'a mut self, r: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
-            // Re-read authority, link and rules before every event, including delayed location reports.
             self.load(r.db, r.scope, false).await?;
             let changed = match r.input {
                 LiveInput::Event(payload) => {
@@ -771,20 +545,4 @@ impl LiveState<Scope, Error> for MyAttendance {
             })
         })
     }
-}
-#[derive(Template)]
-#[template(path = "my.html")]
-struct View<'a> {
-    flash: FlashMap<'a>,
-    available: bool,
-    clock: Html,
-    clock_hint: String,
-    days: Html,
-    shifts: Html,
-    requests: Html,
-    fields: Vec<Field>,
-    submit: Html,
-    adjustment_hint: String,
-    confirmation: Html,
-    unavailable: Html,
 }

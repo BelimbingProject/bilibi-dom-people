@@ -1,45 +1,48 @@
-//! Bilimbi `Attendance.Web.ApprovalsLive`: independently decide pending requests.
+//! Bilimbi `Attendance.Web.ApprovalsLive`: Workflow review, plus direct decisions for punches saved before Workflow.
 use super::{refusal, render, row, text, Core, Flash, Table};
-use crate::{AttendanceError, PendingAdjustment, ADJUSTMENTS_APPROVE};
+use crate::{AttendanceError, Decision, PendingAdjustment, ADJUSTMENTS_APPROVE, APPROVAL_MANAGE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, ConfirmDialog, EmptyState, Field, FlashMap, Form, Html,
-    InputKind,
+    params, ActionLink, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, Field,
+    FilterToolbar, FlashMap, Form, Html, InputKind, ToolbarControl,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
+const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
+
 fn no_permission() -> String {
     bilibi_ui::forbidden("decide attendance requests for this company")
 }
+
 #[derive(Template)]
 #[template(path = "approvals.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    subtitle: String,
-    has_company: bool,
-    company: Field,
+    filters: Html,
     state: Html,
     table: Html,
     confirm: Html,
 }
+
 struct PendingDecision {
     company: i64,
     request: i64,
-    decision: String,
+    decision: Decision,
     note: String,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Availability {
     Current,
     Unavailable,
     Unauthorized,
 }
+
 pub(super) struct Approvals {
     core: Arc<Core>,
     company_id: Option<i64>,
@@ -47,11 +50,16 @@ pub(super) struct Approvals {
     company: Option<CompanySummary>,
     requests: Vec<PendingAdjustment>,
     availability: Availability,
+    own_employee: Option<i64>,
+    user: i64,
+    approval_off: bool,
+    can_open_rules: bool,
     pending: Option<PendingDecision>,
     notes: HashMap<i64, String>,
     table: Table,
     flash: Flash,
 }
+
 impl Approvals {
     pub(super) fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
@@ -61,6 +69,10 @@ impl Approvals {
             company: None,
             requests: vec![],
             availability: Availability::Unavailable,
+            own_employee: None,
+            user: 0,
+            approval_off: false,
+            can_open_rules: false,
             pending: None,
             notes: HashMap::new(),
             flash: Flash::default(),
@@ -71,31 +83,41 @@ impl Approvals {
                     ("employee", "Employee"),
                     ("clock", "Clock event"),
                     ("reason", "Reason"),
-                    ("decision", "Decision"),
                 ],
             )?,
         })
     }
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, rows_changed: bool) -> Result<()> {
-        let client = db.get().await?;
-        self.companies = match authorization::company_choices(
-            &**client,
-            scope,
-            ADJUSTMENTS_APPROVE,
-            self.company_id,
-        )
-        .await
-        {
-            Ok(companies) => companies,
-            Err(error) => {
-                refusal(error.into())?;
-                vec![]
+
+    pub(super) async fn load(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        rows_changed: bool,
+    ) -> Result<()> {
+        self.user = scope.user();
+        self.companies = {
+            let client = db.get().await?;
+            match authorization::company_choices(
+                &**client,
+                scope,
+                ADJUSTMENTS_APPROVE,
+                self.company_id,
+            )
+            .await
+            {
+                Ok(companies) => companies,
+                Err(error) => {
+                    refusal(error.into())?;
+                    vec![]
+                }
             }
         };
-        // Choose the first active company only at mount. Losing an existing
-        // company's reach must withdraw its records, never switch a confirmation.
         if self.company_id.is_none() {
-            self.company_id = self.companies.first().map(|c| c.id);
+            self.company_id = scope
+                .current_company()
+                .map(|id| id.get())
+                .filter(|id| self.companies.iter().any(|c| c.id == *id))
+                .or_else(|| self.companies.first().map(|c| c.id));
         }
         self.company = self
             .companies
@@ -103,6 +125,9 @@ impl Approvals {
             .find(|c| Some(c.id) == self.company_id)
             .cloned();
         self.requests.clear();
+        self.own_employee = None;
+        self.approval_off = false;
+        self.can_open_rules = false;
         let result = match &self.company {
             Some(company) => {
                 self.core
@@ -119,6 +144,37 @@ impl Approvals {
                     self.table.load(&requests, |r| r.request.id.to_string());
                 }
                 self.requests = requests;
+                if let Some(company) = &self.company {
+                    {
+                        let client = db.get().await?;
+                        self.own_employee = self
+                            .core
+                            .attendance
+                            .workforce
+                            .linked_employee(&**client, scope, company.id)
+                            .await
+                            .ok()
+                            .flatten();
+                        self.can_open_rules =
+                            authorization::allowed(&**client, scope, company.id, APPROVAL_MANAGE)
+                                .await
+                                && authorization::allowed(
+                                    &**client,
+                                    scope,
+                                    company.id,
+                                    WORKFLOW_APPROVALS_VIEW,
+                                )
+                                .await;
+                    }
+                    if self.requests.is_empty() {
+                        self.approval_off = self
+                            .core
+                            .attendance
+                            .requires_approval(db, scope, company.id)
+                            .await
+                            .is_ok_and(|on| !on);
+                    }
+                }
             }
             Err(error) => {
                 self.availability = if matches!(refusal(error)?, AttendanceError::Unauthorized) {
@@ -126,16 +182,14 @@ impl Approvals {
                 } else {
                     Availability::Unavailable
                 };
-                self.pending = None;
-                self.notes.clear();
             }
         }
         Ok(())
     }
+
     async fn authorized(&mut self, db: &Db, scope: &Scope) -> Result<Option<i64>> {
         let Some(company) = self.company_id else {
             self.flash.error(&no_permission());
-            self.pending = None;
             return Ok(None);
         };
         let client = db.get().await?;
@@ -143,21 +197,37 @@ impl Approvals {
         {
             Ok(c) if !c.archived => Ok(Some(company)),
             Ok(_) => {
-                self.pending = None;
                 self.flash.error("This company is archived and read-only");
                 Ok(None)
             }
             Err(error) => {
                 refusal(error.into())?;
-                self.pending = None;
                 self.flash.error(&no_permission());
                 Ok(None)
             }
         }
     }
+
+    async fn apply_company_choice(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        chosen: Option<i64>,
+    ) -> Result<()> {
+        self.pending = None;
+        self.notes.clear();
+        self.load(db, scope, false).await?;
+        if self.companies.iter().any(|c| Some(c.id) == chosen) {
+            self.company_id = chosen;
+        } else if self.companies.is_empty() {
+            self.flash.error(&no_permission());
+        }
+        Ok(())
+    }
+
     async fn event(
         &mut self,
-        db: &mut bilibi_database::Db,
+        db: &mut Db,
         scope: &Scope,
         credential: &str,
         payload: &Value,
@@ -168,23 +238,30 @@ impl Approvals {
             "dismiss_decision" => self.pending = None,
             "select_company" => {
                 let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
-                self.load(db, scope, false).await?;
-                if self.companies.iter().any(|c| Some(c.id) == chosen) {
-                    self.company_id = chosen;
-                    self.pending = None;
-                    self.notes.clear();
-                }
+                self.apply_company_choice(db, scope, chosen).await?;
+                return Ok(true);
+            }
+            "filters" => {
+                let form = params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                let chosen = params::positive_id(form.get("company_id").map(String::as_str));
+                self.apply_company_choice(db, scope, chosen).await?;
                 return Ok(true);
             }
             "decision_note" => {
                 if self.authorized(db, scope).await?.is_none() {
                     return Ok(true);
                 }
-                if let Some(id) =
-                    params::positive_id(payload.get("request_id").and_then(Value::as_str))
-                {
-                    if self.requests.iter().any(|r| r.request.id == id) {
-                        self.notes.insert(id, text(payload, "note"));
+                let form = params::form_values_checked(payload, "decision", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(id) = params::positive_id(form.get("request_id").map(String::as_str)) {
+                    if self
+                        .requests
+                        .iter()
+                        .any(|r| r.request.id == id && legacy_pending(&r.request))
+                    {
+                        self.notes
+                            .insert(id, form.get("note").cloned().unwrap_or_default());
                     }
                 }
             }
@@ -192,37 +269,42 @@ impl Approvals {
                 let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
-                let id = params::positive_id(payload.get("request_id").and_then(Value::as_str));
-                let note = id
-                    .and_then(|id| self.notes.get(&id))
-                    .cloned()
-                    .unwrap_or_default();
                 let decision = match text(payload, "type").as_str() {
-                    "approve" => "approve".to_owned(),
-                    "reject" => "reject".to_owned(),
-                    _ => {
-                        self.flash.error("The request could not be decided.");
-                        return Ok(true);
-                    }
+                    "approve" => Decision::Approve,
+                    "reject" => Decision::Reject,
+                    _ => return Err(Error::Invalid),
                 };
+                let id = params::positive_id(payload.get("request_id").and_then(Value::as_str));
                 self.load(db, scope, false).await?;
-                if let Some(r) = self.requests.iter().find(|r| Some(r.request.id) == id) {
-                    let id = r.request.id;
-                    self.notes.insert(id, note.clone());
-                    if decision == "reject" && note.trim().is_empty() {
-                        self.flash.error("Add a note explaining the rejection.");
-                    } else if note.chars().count() > 500 {
-                        self.flash.error("Keep the note within 500 characters.");
-                    } else {
-                        self.pending = Some(PendingDecision {
-                            company,
-                            request: id,
-                            decision,
-                            note,
-                        });
-                    }
-                } else {
+                let Some(row) = self.requests.iter().find(|r| Some(r.request.id) == id) else {
                     self.flash.error("This request has already been decided.");
+                    return Ok(true);
+                };
+                let request = &row.request;
+                if request.approval_pending || request.approval_request.is_some() {
+                    self.flash
+                        .error("Open Review on the request to decide it in Workflow.");
+                    return Ok(true);
+                }
+                if request.requested_by_user_id == self.user
+                    || self.own_employee == Some(request.employee_id)
+                {
+                    self.flash
+                        .error("You cannot decide your own attendance request.");
+                    return Ok(true);
+                }
+                let note = self.notes.get(&request.id).cloned().unwrap_or_default();
+                if decision == Decision::Reject && note.trim().is_empty() {
+                    self.flash.error("Add a note explaining the rejection.");
+                } else if note.chars().count() > 500 {
+                    self.flash.error("Keep the note within 500 characters.");
+                } else {
+                    self.pending = Some(PendingDecision {
+                        company,
+                        request: request.id,
+                        decision,
+                        note,
+                    });
                 }
                 return Ok(true);
             }
@@ -238,7 +320,7 @@ impl Approvals {
                     let mut input = json!({
                         "company_id": company,
                         "id": pending.request,
-                        "decision": pending.decision,
+                        "decision": pending.decision.as_str(),
                     });
                     if !pending.note.is_empty() {
                         input["note"] = Value::String(pending.note.clone());
@@ -250,17 +332,16 @@ impl Approvals {
                             scope,
                             credential,
                             "confirm_decision",
-                            "people.attendance.adjustment.decide",
+                            "people.attendance.adjustment.decide_legacy",
                             input,
                         )
                         .await
                     {
                         Ok(_) => {
                             self.notes.remove(&pending.request);
-                            self.flash.success(if pending.decision == "approve" {
-                                "Request approved."
-                            } else {
-                                "Request rejected."
+                            self.flash.success(match pending.decision {
+                                Decision::Approve => "Request approved.",
+                                Decision::Reject => "Request rejected.",
                             });
                         }
                         Err(error) => self.flash.error(&decision_refusal(&refusal(error)?)),
@@ -272,31 +353,35 @@ impl Approvals {
         }
         Ok(false)
     }
+
     pub(super) fn render(&self) -> Result<String> {
-        let options: Vec<_> = self
-            .companies
-            .iter()
-            .map(|c| (c.name.clone(), c.id.to_string()))
-            .collect();
+        let filters = if self.companies.len() > 1 {
+            render(&FilterToolbar::new(
+                "attendance-approvals-company-toolbar",
+                vec![ToolbarControl::select(
+                    "attendance-approvals-company",
+                    "company_id",
+                    "Company",
+                    &self
+                        .company_id
+                        .map_or_else(String::new, |id| id.to_string()),
+                    self.companies
+                        .iter()
+                        .map(|c| Choice::new(c.name.clone(), c.id.to_string()))
+                        .collect(),
+                )],
+            ))?
+        } else {
+            Html::EMPTY
+        };
         let mut view = View {
             flash: self.flash.map(),
-            subtitle: "".into(),
-            has_company: !self.companies.is_empty(),
-            company: Field::named("company_id")
-                .id("attendance-approvals-company")
-                .wrapper_class("max-w-md")
-                .label("Company")
-                .kind(InputKind::Select)
-                .options(choices(&options))
-                .value(
-                    self.company_id
-                        .map_or_else(String::new, |id| id.to_string()),
-                ),
+            filters,
             state: Html::EMPTY,
             table: Html::EMPTY,
             confirm: Html::EMPTY,
         };
-        if self.companies.is_empty() {
+        if self.companies.is_empty() && self.company_id.is_none() {
             view.state = render(
                 &EmptyState::missing(
                     "No active company is available for attendance approvals.",
@@ -316,80 +401,80 @@ impl Approvals {
                 .id("attendance-approvals-unavailable")
             })?;
         } else {
-            let mut rows = vec![];
+            let mut has_actions = false;
+            let mut rows = Vec::with_capacity(self.requests.len());
             for r in &self.requests {
                 let request = &r.request;
-                let note = Field::named("note")
-                    .id(format!("attendance-note-{}", request.id))
-                    .label("Decision note")
-                    .wrapper_class("mb-0")
-                    .placeholder("Note (required to reject)")
-                    .attr("maxlength", "500")
-                    .value(self.notes.get(&request.id).cloned().unwrap_or_default());
-                let mut fields = render(
-                    &Field::named("request_id")
-                        .kind(InputKind::Hidden)
-                        .value(request.id.to_string()),
-                )?;
-                fields.push(&render(&note)?);
-                let mut buttons = Html::EMPTY;
-                for (decision, label) in [("approve", "Approve"), ("reject", "Reject")] {
-                    buttons.push(&render(&Button {
-                        button_type: "button",
-                        event: decision,
-                        name: "request_id",
-                        value: &request.id.to_string(),
-                        variant: if decision == "approve" {
-                            ButtonVariant::Primary
+                let actions = if request.approval_pending {
+                    if let Some(wf_id) = request.approval_request {
+                        has_actions = true;
+                        let label = if request.requested_by_user_id != self.user
+                            && self.own_employee != Some(request.employee_id)
+                        {
+                            "Review"
                         } else {
-                            ButtonVariant::Secondary
-                        },
-                        body: Html::text(label),
-                        ..Button::default()
-                    })?);
-                }
-                let form = render(&Form {
-                    id: &format!("adjustment-decision-{}", request.id),
-                    // The transport does not serialize a submitter's name/value.
-                    // Shared change events keep the note on the server before
-                    // either action is queued, preserving Bilimbi's two buttons.
-                    event: "decision_note",
-                    change: true,
-                    class: "block",
-                    body: fields,
-                    actions: buttons,
-                })?;
-                rows.push(
-                    row("adjustment", request.id)
-                        .slot(
-                            "employee",
-                            Html::text(
-                                r.employee_name
-                                    .as_deref()
-                                    .unwrap_or("Employee no longer working"),
-                            ),
-                        )
-                        .slot("clock", Html::text(&clock_text(request)))
-                        .slot("reason", Html::text(&request.reason))
-                        .slot("decision", form),
-                );
+                            "View approval"
+                        };
+                        render(&ActionLink {
+                            href: &format!("/workflow/approvals/{wf_id}"),
+                            body: Html::text(label),
+                            ..ActionLink::default()
+                        })?
+                    } else {
+                        Html::EMPTY
+                    }
+                } else if legacy_pending(request)
+                    && request.requested_by_user_id != self.user
+                    && self.own_employee != Some(request.employee_id)
+                {
+                    has_actions = true;
+                    self.legacy_actions(request)?
+                } else {
+                    Html::EMPTY
+                };
+                let mut item = row("adjustment", request.id)
+                    .slot(
+                        "employee",
+                        Html::text(
+                            r.employee_name
+                                .as_deref()
+                                .unwrap_or("Employee no longer working"),
+                        ),
+                    )
+                    .slot("clock", Html::text(&clock_text(request)))
+                    .slot("reason", Html::text(&request.reason));
+                item.actions = actions;
+                rows.push(item);
             }
-            view.table = self.table.render(
-                "Pending requests",
-                rows,
-                EmptyState::missing(
-                    "No adjustment requests are waiting.",
-                    "New requests from employees will appear here.",
-                )
-                .id("attendance-approvals-empty"),
-            )?;
+            let mut empty = if self.approval_off {
+                EmptyState::missing("Approval is off for new missed punches.", "")
+                    .id("attendance-approvals-off")
+            } else {
+                EmptyState::missing("No adjustment requests are waiting.", "")
+                    .id("attendance-approvals-empty")
+            };
+            if self.can_open_rules {
+                empty.action = render(&Button {
+                    href: "/workflow/approval-rules",
+                    body: Html::text("Approval rules"),
+                    ..Button::default()
+                })?;
+            }
+            view.table =
+                self.table
+                    .render_with_actions("Pending requests", rows, has_actions, empty)?;
             if let Some(pending) = &self.pending {
-                if let Some(r) = self
+                if let Some(row) = self
                     .requests
                     .iter()
-                    .find(|r| r.request.id == pending.request)
+                    .find(|r| r.request.id == pending.request && legacy_pending(&r.request))
                 {
-                    let approve = pending.decision == "approve";
+                    let approve = pending.decision == Decision::Approve;
+                    let note = if pending.note.is_empty() {
+                        "No note."
+                    } else {
+                        pending.note.as_str()
+                    };
                     view.confirm = render(&ConfirmDialog {
                         id: "attendance-decision-confirm",
                         consequence: if approve {
@@ -398,10 +483,10 @@ impl Approvals {
                             "Reject this attendance request?"
                         },
                         detail: &format!(
-                            "{} · {} · {}",
-                            r.employee_name.as_deref().unwrap_or("Employee"),
-                            clock_text(&r.request),
-                            pending.note
+                            "{}, {}. {}",
+                            row.employee_name.as_deref().unwrap_or("Employee"),
+                            clock_text(&row.request),
+                            note
                         ),
                         confirm: if approve { "Approve" } else { "Reject" },
                         working: "Deciding…",
@@ -413,7 +498,50 @@ impl Approvals {
         }
         view.render().map_err(|_| Error::Internal)
     }
+
+    fn legacy_actions(&self, request: &crate::AdjustmentRequest) -> Result<Html> {
+        let id = request.id.to_string();
+        let mut fields = render(
+            &Field::in_form("decision", "request_id")
+                .kind(InputKind::Hidden)
+                .value(&id),
+        )?;
+        fields.push(&render(
+            &Field::in_form("decision", "note")
+                .id(format!("attendance-note-{id}"))
+                .label("Decision note")
+                .wrapper_class("mb-0")
+                .placeholder("Note (required to reject)")
+                .attr("maxlength", "500")
+                .value(self.notes.get(&request.id).cloned().unwrap_or_default()),
+        )?);
+        let mut buttons = Html::EMPTY;
+        for (decision, label) in [("approve", "Approve"), ("reject", "Reject")] {
+            buttons.push(&render(&Button {
+                button_type: "button",
+                event: decision,
+                name: "request_id",
+                value: &id,
+                variant: if decision == "approve" {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                body: Html::text(label),
+                ..Button::default()
+            })?);
+        }
+        render(&Form {
+            id: &format!("adjustment-decision-{id}"),
+            event: "decision_note",
+            change: true,
+            class: "block",
+            body: fields,
+            actions: buttons,
+        })
+    }
 }
+
 impl LiveState<Scope, Error> for Approvals {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
@@ -445,6 +573,11 @@ impl LiveState<Scope, Error> for Approvals {
         })
     }
 }
+
+fn legacy_pending(request: &crate::AdjustmentRequest) -> bool {
+    request.status == "pending" && !request.approval_pending && request.approval_request.is_none()
+}
+
 fn decision_refusal(error: &AttendanceError) -> String {
     match error {
         AttendanceError::NoteRequired => "Add a note explaining the rejection.".into(),
@@ -460,32 +593,16 @@ fn decision_refusal(error: &AttendanceError) -> String {
         _ => "The request could not be decided.".into(),
     }
 }
+
 fn clock_text(request: &crate::AdjustmentRequest) -> String {
-    // Bilimbi pins the requested clock to its recorded attendance zone.
-    let instant = request.proposed_at.parse::<jiff::Timestamp>();
-    let at = instant
-        .map(|at| {
-            bilibi_datetime::DisplayContext {
-                mode: bilibi_datetime::Mode::Company,
-                timezone: request.timezone.clone(),
-                ..bilibi_datetime::DisplayContext::anonymous()
-            }
-            .render(
-                at,
-                bilibi_datetime::Format::DateTime,
-                bilibi_datetime::Precision::Minute,
-            )
-            .text
-        })
-        .unwrap_or_else(|_| request.proposed_at.clone());
+    let at = crate::adjustment_reads::proposed_time_text(&request.proposed_at, &request.timezone);
     format!(
-        "{} at {} ({})",
+        "{} at {}",
         if request.event_type == "in" {
             "Clock in"
         } else {
             "Clock out"
         },
         at,
-        request.timezone
     )
 }

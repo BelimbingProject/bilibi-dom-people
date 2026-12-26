@@ -2,6 +2,7 @@
 //! identity and writes; mounted pages keep only drafts and confirmation intent.
 mod approvals;
 pub(crate) mod my;
+mod my_view;
 mod rosters;
 
 use crate::{Attendance, AttendanceError};
@@ -174,6 +175,15 @@ impl Table {
         Ok(())
     }
     fn render(&self, caption: &str, rows: Vec<FlexRow>, empty: EmptyState) -> Result<Html> {
+        self.render_with_actions(caption, rows, false, empty)
+    }
+    fn render_with_actions(
+        &self,
+        caption: &str,
+        rows: Vec<FlexRow>,
+        actions: bool,
+        empty: EmptyState,
+    ) -> Result<Html> {
         let none = rows.is_empty();
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
@@ -181,6 +191,7 @@ impl Table {
         table.caption = caption;
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
+        table.actions = actions;
         if none {
             table.empty = Some(TableEmpty::State(empty));
         }

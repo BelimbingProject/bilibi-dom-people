@@ -24,11 +24,11 @@ static ALLOWANCES_READ: PageRead =
 pub(super) const MY: Operation = Operation {
     key: "people.attendance.my.get",
     title: "My attendance: days, coming shifts and requests",
-    summary: "The signed-in person's attendance days, published shifts for the next 14 days, missed-punch requests and the company's clocking rules.",
+    summary: "Your attendance days, published shifts for 14 days, missed-punch history, approval mode and clocking rules.",
     keywords: &["attendance", "my", "clock", "shift", "roster", "hours", "worked", "missed punch", "schedule"],
     capability: SELF_VIEW,
     input: || page::input(json!({})),
-    output: || page::returns("company_id, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}] and requests [{id, event_type, proposed_at, on_date, reason, status, decision_note, next}]. next lists the operations open on a request now."),
+    output: || page::returns("company_id, requires_approval, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}], requests [{id, event_type, proposed_at, on_date, reason, status, decided_by_name, decision_note, approval_request, approval_pending, next}] and approvers (names of people who can approve missed punches when approval is on). people.attendance.adjustment.submit records a missed punch directly when requires_approval is false, or submits to Workflow when true."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -36,7 +36,7 @@ pub(super) const MY: Operation = Operation {
 pub(super) const WAITING: Operation = Operation {
     key: "people.attendance.adjustment.list",
     title: "Missed-punch requests waiting for approval",
-    summary: "Attendance requests the signed-in person can approve or reject, in every company they approve for, oldest first.",
+    summary: "Pending missed-punch requests across companies you approve for, oldest proposed time first.",
     keywords: &["attendance", "adjustment", "missed punch", "pending", "waiting", "approval", "approve", "team"],
     capability: ADJUSTMENTS_APPROVE,
     input: || page::paged_input(json!({
@@ -45,7 +45,7 @@ pub(super) const WAITING: Operation = Operation {
         "to": page::date("Only punches on or before this day."),
         "query": page::query("Part of an employee's name or number, or of the reason."),
     })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, next}. next is empty on the person's own request, which someone else decides. Oldest proposed_at first across companies. Covers only the oldest 200 pending of each company."),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, approval_request, approval_pending, approval, next}. next offers people.attendance.adjustment.decide with approval {request, version, stage, seat, action} when the caller holds an open Workflow seat, or people.attendance.adjustment.decide_legacy for a pending punch with no Workflow round. Oldest proposed_at first across companies."),
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -105,19 +105,56 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             .own_company(db, scope, input, SELF_VIEW)
             .await?;
         let id = company.id();
-        let read = async {
-            // First, so an account without the page is refused before its rules.
-            let days = attendance.self_days(db, scope, id).await?;
-            let rules = attendance.rules(db, scope, id).await?;
-            let zone = TimeZone::get(&rules.timezone).map_err(|_| AttendanceError::InvalidTime)?;
+        let (rules, today, days, shifts, requests, requires_approval, approvers) = {
+            let days = attendance.self_days(db, scope, id).await.map_err(refusal)?;
+            let rules = attendance.rules(db, scope, id).await.map_err(refusal)?;
+            let zone = TimeZone::get(&rules.timezone)
+                .map_err(|_| refusal(AttendanceError::InvalidTime))?;
             let today = Timestamp::now().to_zoned(zone).date();
             let shifts = attendance
                 .self_roster(db, scope, id, today, SELF_ROSTER_DAYS)
-                .await?;
-            let requests = attendance.self_adjustments(db, scope, id).await?;
-            Ok::<_, AttendanceError>((rules, today, days, shifts, requests))
+                .await
+                .map_err(refusal)?;
+            let requests = attendance
+                .self_adjustments(db, scope, id)
+                .await
+                .map_err(refusal)?;
+            let requires_approval = attendance
+                .requires_approval(db, scope, id)
+                .await
+                .map_err(refusal)?;
+            let approvers = if requires_approval {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                let me = attendance
+                    .workforce
+                    .self_employee(&**client, scope, id)
+                    .await
+                    .map_err(|e| refusal(e.into()))?;
+                attendance
+                    .workforce
+                    .approvers(
+                        &**client,
+                        scope,
+                        id,
+                        ADJUSTMENTS_APPROVE,
+                        Some(scope.user()),
+                        Some(me.employee_id),
+                    )
+                    .await
+                    .map_err(|e| refusal(e.into()))?
+            } else {
+                vec![]
+            };
+            (
+                rules,
+                today,
+                days,
+                shifts,
+                requests,
+                requires_approval,
+                approvers,
+            )
         };
-        let (rules, today, days, shifts, requests) = read.await.map_err(refusal)?;
         let shifts: Vec<_> = shifts
             .iter()
             .map(|shift| {
@@ -133,29 +170,37 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             })
             .collect();
         let mut rows = page::rows(&requests);
-        for row in &mut rows {
-            row["next"] = if row["status"] == "pending" {
+        for (row, req) in rows.iter_mut().zip(&requests) {
+            let can_cancel = req.status == "pending"
+                && (!req.approval_pending || req.requested_by_user_id == scope.user());
+            row["next"] = if can_cancel {
                 json!(["people.attendance.adjustment.cancel"])
             } else {
                 json!([])
             };
         }
         page::without(&mut rows, &REQUEST_STAMPS);
-        Ok(company.head(json!({
+        let mut body = json!({
+            "requires_approval": requires_approval,
             "rules": rules,
             "today": today.to_string(),
             "days": days,
             "shifts": shifts,
             "requests": rows,
-        })))
+        });
+        if requires_approval {
+            body["approvers"] = json!(approvers);
+        }
+        Ok(company.head(body))
     })
 }
 /// Stored with a request, shown on no page.
-const REQUEST_STAMPS: [&str; 4] = [
+const REQUEST_STAMPS: [&str; 5] = [
     "request_key",
     "requested_by_user_id",
     "decided_by_user_id",
     "applied_clock_event_id",
+    "approval_round",
 ];
 
 fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture<'a> {
@@ -170,33 +215,62 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
             if requests.is_empty() {
                 continue;
             }
-            let client = db.get().await.map_err(bilibi_database::Error::from)?;
-            let own = attendance
-                .workforce
-                .linked_employee(&**client, scope, company.id)
-                .await
-                .map_err(|error| refusal(error.into()))?;
-            let mut rows: Vec<_> = requests
-                .iter()
-                .map(|pending| {
-                    let request = &pending.request;
-                    let mine = request.requested_by_user_id == scope.user()
-                        || own == Some(request.employee_id);
-                    let mut row = json!(request);
-                    row["employee_name"] = json!(pending.employee_name);
-                    row["next"] = if mine {
-                        json!([])
-                    } else {
-                        json!(["people.attendance.adjustment.decide"])
-                    };
-                    row
-                })
-                .collect();
+            let own = {
+                let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                attendance
+                    .workforce
+                    .linked_employee(&**client, scope, company.id)
+                    .await
+                    .map_err(|error| refusal(error.into()))?
+            };
+            let mut rows = Vec::with_capacity(requests.len());
+            for pending in &requests {
+                let request = &pending.request;
+                let mine = request.requested_by_user_id == scope.user()
+                    || own == Some(request.employee_id);
+                let mut row = json!(request);
+                row["employee_name"] = json!(pending.employee_name);
+                let mut next = json!([]);
+                row["approval"] = Value::Null;
+                if !mine && !request.approval_pending && request.approval_request.is_none() {
+                    next = json!(["people.attendance.adjustment.decide_legacy"]);
+                } else if !mine && request.approval_pending {
+                    if let Some(wf_id) = request.approval_request {
+                        if let Ok(detail) =
+                            attendance.workflow.approval_detail(db, scope, wf_id).await
+                        {
+                            if let Some(seat) = detail.seats.first().cloned() {
+                                let stage = detail
+                                    .request
+                                    .stages
+                                    .get(detail.request.stage_index)
+                                    .map_or("", |s| s.key.as_str());
+                                row["approval"] = json!({
+                                    "request": detail.request.id,
+                                    "version": detail.request.version,
+                                    "subject_version": detail.subject_version,
+                                    "routing_version": detail.request.routing_version,
+                                    "stage": stage,
+                                    "seat": seat,
+                                    "seats": detail.seats,
+                                    "reason_required": detail.approval_reason_required,
+                                });
+                                next = json!(["people.attendance.adjustment.decide"]);
+                            }
+                        }
+                    }
+                }
+                row["next"] = next;
+                rows.push(row);
+            }
             page::of_company(&mut rows, &company);
             all.extend(rows);
         }
         page::without(&mut all, &REQUEST_STAMPS);
-        page::without(&mut all, &["decided_at", "decision_note"]);
+        page::without(
+            &mut all,
+            &["decided_at", "decided_by_name", "decision_note"],
+        );
         page::keep(&mut all, input, &["employee_id"]);
         page::during(&mut all, input, "on_date", "on_date");
         page::search(&mut all, input, &["employee_name", "reason"]);

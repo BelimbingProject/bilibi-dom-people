@@ -24,8 +24,9 @@ pub const EMPLOYMENT_VIEW: &str = "people.workforce.employment.view";
 pub const EMPLOYMENT_MANAGE: &str = "people.workforce.employment.manage";
 /// Every Workforce capability.
 pub const CAPABILITIES: [&str; 3] = [SETTINGS_MANAGE, EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE];
-/// Built-in role for managers and HR staff who approve leave and claims and
-/// read team claims. Extended by `people/leave` and `people/claims`.
+/// Built-in role for managers and HR staff who approve leave, claims and
+/// missed punches and read team claims. Extended by `people/leave`,
+/// `people/claims` and `people/attendance`.
 pub const PEOPLE_MANAGER_ROLE: &str = "people_manager";
 const PEOPLE_MANAGER: RoleDefinition = RoleDefinition {
     code: PEOPLE_MANAGER_ROLE,

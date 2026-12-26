@@ -1,17 +1,13 @@
 {# Bilimbi Attendance.Web.ApprovalsLive, pending list upgraded to shared FlexTable. #}
 {% import "components.html" as ui %}
-{% import "forms.html" as forms %}
 {% import "feedback.html" as feedback %}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
-{% call ui::page(id="attendance-approvals-page") %}
-{% call ui::header(subtitle=subtitle) %}Attendance approvals{% endcall %}
-{% if has_company %}
-{% call forms::form(id="attendance-approvals-company-form", event="select_company", change=true, class="mt-4") %}
-{% call forms::input(field=company) %}{% endcall %}
-{% endcall %}
-{% endif %}
-<div class="mt-5">{{ state }}{{ table }}</div>
+{% call ui::page(id="attendance-approvals-page", variant=bilibi_ui::PageVariant::List) %}
+{% call ui::header() %}Attendance approvals{% endcall %}
+{{ filters }}
+{{ state }}
+{{ table }}
 {{ confirm }}
 {% endcall %}
 </div>
