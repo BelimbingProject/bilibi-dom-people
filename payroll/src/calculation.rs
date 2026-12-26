@@ -55,36 +55,6 @@ impl Payroll {
         if inputs.is_empty() {
             return Err(PayrollError::NoContributions);
         }
-        // Previously accepted earnings and reimbursements must remain payable
-        // after the employee leaves, just like their time in the same run.
-        let period = crate::time_pay::run_dates(&run)?;
-        let mut dates_by_employee = BTreeMap::<_, Vec<_>>::new();
-        for input in &inputs {
-            let date = input
-                .on_date
-                .parse::<jiff::civil::Date>()
-                .map_err(|_| Error::Internal)?;
-            dates_by_employee
-                .entry(input.employee_id)
-                .or_default()
-                .push(date);
-        }
-        let ids: Vec<_> = dates_by_employee.keys().copied().collect();
-        for page in ids.chunks(bilibi_people_workforce::LOOKUP_LIMIT) {
-            let working = self
-                .workforce
-                .working_dates(tx.sql(), scope, company, page, period)
-                .await?;
-            for id in page {
-                let dates = working.get(id).ok_or(PayrollError::EmployeeNotFound)?;
-                if dates_by_employee[id]
-                    .iter()
-                    .any(|date| !dates.contains(date))
-                {
-                    return Err(PayrollError::EmployeeNotFound);
-                }
-            }
-        }
         let places = self.places(tx.sql(), scope, &run.currency).await?;
         let result = replay::calculate(&run, &inputs, places)?;
         let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});

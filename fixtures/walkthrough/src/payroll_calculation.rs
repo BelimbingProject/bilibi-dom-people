@@ -448,23 +448,21 @@ pub async fn run(url: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     denied(
-        "membership rechecked at calculation",
-        payroll.calculate(db, &viewer, COMPANY, run.id).await,
-        |e| matches!(e, Refusal::EmployeeNotFound),
+        "inactive employment is refused for new intake",
+        payroll
+            .intake(
+                db,
+                &staff,
+                COMPANY,
+                run.id,
+                &NewContribution {
+                    source_key: "py2-inactive".into(),
+                    ..input.clone()
+                },
+            )
+            .await,
+        |e| matches!(e, Refusal::IntakeUnavailable),
     )?;
-    workforce
-        .update_employment(
-            db,
-            &manager,
-            COMPANY,
-            employee,
-            &EmploymentChange {
-                status: Some(employment.status),
-                ..EmploymentChange::at(inactive.version)
-            },
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
     let first_request = {
         let payroll = payroll.clone();
         let viewer = viewer.clone();
@@ -483,6 +481,19 @@ pub async fn run(url: &str) -> Result<()> {
         "concurrent calculation replays stored result",
         calculation.id == must(b)?.id,
     )?;
+    workforce
+        .update_employment(
+            db,
+            &manager,
+            COMPANY,
+            employee,
+            &EmploymentChange {
+                status: Some(employment.status),
+                ..EmploymentChange::at(inactive.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
     let output = must(payroll.run_output(db, &manager, COMPANY, run.id).await)?;
     check(
         "every contribution has one persisted result",
@@ -666,7 +677,7 @@ pub async fn run(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Exercise the numeric boundary and a real lookup spanning two 1,000-ID pages.
+/// Exercise the numeric boundary and a run with more than 1,000 employees.
 async fn bounds_and_pages(
     db: &mut bilibi_database::Db,
     services: &Services,
@@ -834,7 +845,6 @@ async fn bounds_and_pages(
     )?;
     let persons = services.get::<PersonService>(bilibi_person::SERVICE)?;
     let affiliations = services.get::<AffiliationService>(bilibi_affiliation::SERVICE)?;
-    let mut last = None;
     for i in 0..1001 {
         let person = persons
             .create(
@@ -901,44 +911,11 @@ async fn bounds_and_pages(
                 )
                 .await,
         )?;
-        last = Some(employee);
     }
-    let last = last.ok_or(Error::Internal)?;
     must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
-    let inactive = workforce
-        .update_employment(
-            db,
-            manager,
-            COMPANY,
-            last.id,
-            &EmploymentChange {
-                status: Some("inactive".into()),
-                ..EmploymentChange::at(last.version)
-            },
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
-    denied(
-        "tail of the second membership page is rechecked",
-        payroll.calculate(db, manager, COMPANY, run.id).await,
-        |e| matches!(e, Refusal::EmployeeNotFound),
-    )?;
-    workforce
-        .update_employment(
-            db,
-            manager,
-            COMPANY,
-            last.id,
-            &EmploymentChange {
-                status: Some("active".into()),
-                ..EmploymentChange::at(inactive.version)
-            },
-        )
-        .await
-        .map_err(|_| Error::Internal)?;
     let calculation = must(payroll.calculate(db, manager, COMPANY, run.id).await)?;
     check(
-        "all 1002 employees calculated across lookup pages",
+        "all 1002 employees calculated",
         calculation.snapshot["result"]["totals"]
             .as_array()
             .is_some_and(|v| v.len() == 1002),
@@ -950,7 +927,7 @@ async fn bounds_and_pages(
                 reviewer,
                 COMPANY,
                 run.id,
-                "Membership pages and exact amounts checked",
+                "Employee totals and exact amounts checked",
             )
             .await,
     )?;

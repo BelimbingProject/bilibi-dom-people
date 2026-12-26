@@ -179,15 +179,6 @@ impl Payroll {
         if input.employee_id <= 0 {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let ids = self
-            .workforce
-            .working_employee_ids_on(tx.sql(), scope, company, &[input.employee_id])
-            .await?
-            .require_current()
-            .map_err(|f| PayrollError::NotCurrent(f.0))?;
-        if !ids.contains(&input.employee_id) {
-            return Err(PayrollError::IntakeUnavailable);
-        }
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
         let period: Period = store::decode(run.snapshot["period"].clone())?;
         let item = items
@@ -235,6 +226,20 @@ impl Payroll {
                 return Ok(Applied::Unchanged(previous)); // Read-only replay: the caller rolls back.
             }
             return Err(PayrollError::ReplayConflict);
+        }
+        if !self
+            .workforce
+            .working_dates(
+                tx.sql(),
+                scope,
+                company,
+                &[input.employee_id],
+                (input.on_date, input.on_date),
+            )
+            .await?
+            .contains_key(&input.employee_id)
+        {
+            return Err(PayrollError::IntakeUnavailable);
         }
         let contribution=store::insert(tx,scope,company,Kind::Contribution,json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction})).await?;
         Ok(Applied::Wrote(contribution))

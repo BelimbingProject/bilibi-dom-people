@@ -10,7 +10,7 @@ use tokio_postgres::GenericClient;
 #[derive(Clone, Copy)]
 pub enum TimeSource {
     Clock,
-    Roster,
+    Roster { hourly: bool },
 }
 
 pub struct PayDay {
@@ -41,7 +41,7 @@ impl Attendance {
         }
         let (query, templates) = match source {
             TimeSource::Clock => (CLOCK, vec![]),
-            TimeSource::Roster => (ROSTER, shifts::list(client, scope, company).await?),
+            TimeSource::Roster { .. } => (ROSTER, shifts::list(client, scope, company).await?),
         };
         let rows = client
             .query(
@@ -62,13 +62,23 @@ impl Attendance {
             let employee_id = row.get(0);
             let day = days.len();
             let minutes = match source {
-                TimeSource::Roster => {
+                TimeSource::Roster { hourly } => {
                     let template: i64 = row.get(3);
                     let shift = templates
                         .iter()
                         .find(|s| s.id == template)
                         .ok_or(Error::Internal)?;
-                    Some(shift.span_minutes() - shift.break_length_minutes())
+                    let duration = shift.span_minutes();
+                    if hourly {
+                        let local_day = i64::from(row.get::<_, i32>(4));
+                        let start = local_day * 1440 + i64::from(shift.start_minute);
+                        intervals.entry(employee_id).or_default().push((
+                            start,
+                            start + i64::from(duration),
+                            day,
+                        ));
+                    }
+                    Some(duration - shift.break_length_minutes())
                 }
                 TimeSource::Clock => worked(
                     &row.get::<_, Vec<String>>(3),
@@ -178,10 +188,11 @@ fn worked(
 }
 
 const ROSTER: &str =
-    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift_template_id
+    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift_template_id,
+       on_date - $4::text::date
     FROM people_attendance_roster_entries
     WHERE tenant_id=$1 AND company_id=$2 AND employee_id=ANY($3) AND published_kind='shift'
-      AND on_date BETWEEN $4::text::date AND $5::text::date ORDER BY employee_id,on_date";
+      AND on_date BETWEEN $4::text::date - 1 AND $5::text::date + 1 ORDER BY employee_id,on_date";
 const CLOCK: &str = "SELECT d.employee_id, to_char(d.on_date,'YYYY-MM-DD'), d.id,
     array_agg(f.event_type::text ORDER BY f.occurred_at,f.id),
     array_agg(extract(epoch FROM f.occurred_at)::bigint ORDER BY f.occurred_at,f.id),

@@ -71,6 +71,40 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
+    let early = attendance
+        .create_shift_template(
+            db,
+            manager,
+            1,
+            &NewShiftTemplate {
+                code: "early".into(),
+                name: "Early shift".into(),
+                starts_at: time(5, 0, 0, 0),
+                ends_at: time(13, 0, 0, 0),
+                break_minutes: 0,
+                break_window: None,
+            },
+        )
+        .await
+        .map_err(failure)?;
+    let may_end = date(2040, 5, 31);
+    let june_start = date(2040, 6, 1);
+    for (day, template) in [(may_end, shift.id), (june_start, early.id)] {
+        attendance
+            .plan_roster_entry(db, manager, 1, employee, day, RosterValue::Shift(template))
+            .await
+            .map_err(failure)?;
+    }
+    attendance
+        .publish_roster(db, manager, 1, may_end, june_start)
+        .await
+        .map_err(failure)?;
+    for day in [may_end, june_start] {
+        attendance
+            .plan_roster_entry(db, manager, 1, employee, day, RosterValue::None)
+            .await
+            .map_err(failure)?;
+    }
     let after_employment = date(2040, 6, 13);
     attendance
         .plan_roster_entry(

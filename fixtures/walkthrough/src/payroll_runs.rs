@@ -699,25 +699,49 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
-    // An earning accepted before the employee left remains payable in
-    // their final run alongside time imported after their last day.
+    for (id, date, daily_total) in [
+        (run_ids[4], "2040-05-31", "24.70"),
+        (run_ids[5], "2040-06-01", "37.05"),
+    ] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        let mut add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string()});
+        let blank = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "pay basis requires an explicit choice",
+            blank.contains("Choose clocked time or published shifts.")
+                && !blank.contains("payroll-time-confirm"),
+        )?;
+        add["time[basis]"] = json!("roster_hours");
+        let refused = send(db, &mut *time, &manager, add.clone()).await?;
+        prove(
+            "overlapping published shifts prevent hourly pay across either period boundary",
+            refused.contains(&format!("Check the overlapping published shift on {date}"))
+                && !refused.contains("payroll-time-confirm"),
+        )?;
+        add["time[basis]"] = json!("roster_days");
+        let daily = send(db, &mut *time, &manager, add).await?;
+        prove(
+            "published dates still count for daily pay",
+            daily.contains("payroll-time-confirm") && daily.contains(daily_total),
+        )?;
+    }
+    must(
+        attendance
+            .publish_roster(db, &manager, 1, date(2040, 5, 31), date(2040, 6, 1))
+            .await,
+    )?;
+    let mut final_earning = bilibi_people_payroll::NewContribution {
+        employee_id: employee,
+        item_id: item.id,
+        source_key: "final-earning".into(),
+        evidence: "prior earning".into(),
+        on_date: date(2040, 6, 11),
+        units: 1.into(),
+        direction: "earning".into(),
+    };
     must(
         payroll
-            .intake(
-                db,
-                &manager,
-                1,
-                run_ids[4],
-                &bilibi_people_payroll::NewContribution {
-                    employee_id: employee,
-                    item_id: item.id,
-                    source_key: "final-earning".into(),
-                    evidence: "prior earning".into(),
-                    on_date: date(2040, 5, 1),
-                    units: 1.into(),
-                    direction: "earning".into(),
-                },
-            )
+            .intake(db, &manager, 1, run_ids[5], &final_earning)
             .await,
     )?;
     let employment = workforce
@@ -740,6 +764,19 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(|_| Error::Internal)?;
+    must(
+        payroll
+            .intake(db, &manager, 1, run_ids[5], &final_earning)
+            .await,
+    )?;
+    final_earning.source_key = "late-earning".into();
+    prove(
+        "new contributions after the employee's last day are refused",
+        matches!(
+            payroll.intake(db, &manager, 1, run_ids[5], &final_earning).await,
+            Err(bilibi_people_payroll::PayrollError::IntakeUnavailable)
+        ),
+    )?;
     for (id, date) in [(run_ids[4], "2040-05-31"), (run_ids[5], "2040-06-01")] {
         let mut time = mount(db, &pages, &manager, id).await?;
         for basis in ["clock_hours", "clock_days"] {
@@ -753,8 +790,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     for (id, basis, prior, days, amount, net) in [
         (run_ids[3], "clock_hours", 0, 2, "92.60", "92.60"),
-        (run_ids[4], "roster_days", 1, 2, "12.35", "24.70"),
-        (run_ids[5], "roster_hours", 0, 1, "92.59", "92.59"),
+        (run_ids[4], "roster_days", 0, 1, "12.35", "12.35"),
+        (run_ids[5], "roster_hours", 1, 2, "92.59", "104.94"),
     ] {
         let mut time = mount(db, &pages, &manager, id).await?;
         let add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis});

@@ -64,7 +64,7 @@ impl RunState {
                 Choice::new("Published shifts by hour", "roster_hours"),
                 Choice::new("Published shifts by day", "roster_days"),
             ])
-            .value(draft.map_or("clock_hours", |d| d.get("basis")));
+            .value(draft.map_or("", |d| d.get("basis")));
         let mut body = render(&employees)?;
         body.push(&render(&basis)?);
         body.push(&render(&pay_item)?);

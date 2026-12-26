@@ -442,14 +442,20 @@ async fn run(url: &str) -> Result<()> {
         .as_object_mut()
         .ok_or(Error::Invalid)?
         .remove("expected");
+    check(
+        plans
+            .commit(&mut db, &manager, &authority, &time)
+            .await
+            .is_err(),
+        "committing without a reviewed revision must be refused",
+    )?;
     let current = plans
         .preview(&mut db, &authority, &time)
         .await
         .map_err(fail)?;
-    check(
-        current["results"][0]["preview"]["result"]["amount"] == "100.00",
-        "two days at the employee rate",
-    )?;
+    let pay = &current["results"][0]["preview"]["result"];
+    check(pay["amount"] == "100.00", "two days at the employee rate")?;
+    time[0].input["expected"] = pay["expected"].clone();
     plans
         .commit(&mut db, &manager, &authority, &time)
         .await

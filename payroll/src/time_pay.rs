@@ -72,8 +72,8 @@ impl Payroll {
         let (source, hourly) = match input.basis.as_str() {
             "clock_hours" => (TimeSource::Clock, true),
             "clock_days" => (TimeSource::Clock, false),
-            "roster_hours" => (TimeSource::Roster, true),
-            "roster_days" => (TimeSource::Roster, false),
+            "roster_hours" => (TimeSource::Roster { hourly: true }, true),
+            "roster_days" => (TimeSource::Roster { hourly: false }, false),
             _ => return Err(problem("Choose clocked time or published shifts.")),
         };
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
@@ -106,7 +106,12 @@ impl Payroll {
             missing.remove(&day.employee_id);
             let date = &day.on_date;
             let minutes = day.minutes.ok_or_else(|| {
-                problem(&format!("Check the punches on {date} before adding time."))
+                problem(&match source {
+                    TimeSource::Clock => format!("Check the punches on {date} before adding time."),
+                    TimeSource::Roster { .. } => {
+                        format!("Check the overlapping published shift on {date} before adding time.")
+                    }
+                })
             })?;
             if !input::covers(
                 &item.effective_from,
@@ -134,7 +139,7 @@ impl Payroll {
             let paid = replay::line_amount(places, replay::decimal(rate)?, units, hourly_minutes)?;
             let origin = match source {
                 TimeSource::Clock => "Attendance",
-                TimeSource::Roster => "Published shift",
+                TimeSource::Roster { .. } => "Published shift",
             };
             let detail = format!("{origin} #{} · {minutes} min", day.source_id);
             let evidence = if hourly {
@@ -172,7 +177,7 @@ impl Payroll {
                 TimeSource::Clock => {
                     "Check that each selected employee clocked in during this period."
                 }
-                TimeSource::Roster => "Publish shifts for each selected employee in this period.",
+                TimeSource::Roster { .. } => "Publish shifts for each selected employee in this period.",
             }));
         }
         let expected = replay::digest(&json!([company, run.id, item.id, input.basis, lines]));
@@ -199,6 +204,9 @@ impl Payroll {
         input: &TimeInput,
     ) -> Result<Value> {
         self.guard(tx, scope, input.company_id, MANAGE).await?;
+        if input.expected.is_none() {
+            return Err(problem("Review the amount before adding time."));
+        }
         let plan = self.time_plan(tx.sql(), scope, input).await?;
         for data in plan.additions {
             let _: Contribution =
