@@ -197,6 +197,7 @@ impl Table {
                 "direction",
                 "amount",
             ]),
+            "payroll-run-totals" => table.phone_table(),
             _ => table,
         };
         table.event = &self.event;
