@@ -218,7 +218,13 @@ impl RunState {
                                 ("amount", "amount"),
                             ] {
                                 let raw = scalar(line, key);
-                                let text = if column == "employee" {
+                                let text = if column == "item" && line["wages"].is_string() {
+                                    format!("{raw} on {}", group_decimal(&scalar(line, "wages")))
+                                } else if matches!(column, "units" | "rate")
+                                    && line["wages"].is_string()
+                                {
+                                    String::new()
+                                } else if column == "employee" {
                                     self.employee_label(
                                         line["employee_id"].as_i64().unwrap_or_default(),
                                     )
@@ -464,7 +470,10 @@ impl RunState {
             Action::Calculate(review) => {
                 let label=if review.requires_approval {"Send for approval"}else{"Finish run"};
                 let currency=&self.output.as_ref().ok_or(Error::Invalid)?.run.currency;
-                (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),"You can’t change the pay amounts after this.".into(),label,"payroll-calculate-confirm")
+                let detail=if review.scheduled.is_empty(){"You can’t change the pay amounts after this.".to_owned()}else{
+                    review.scheduled.iter().map(|(code,[deduction,employer])|format!("{code} {} deducted, {} employer",group_decimal(&format!("{deduction:.2}")),group_decimal(&format!("{employer:.2}")))).collect::<Vec<_>>().join(" · ")
+                };
+                (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),detail,label,"payroll-calculate-confirm")
             }
             Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
         };

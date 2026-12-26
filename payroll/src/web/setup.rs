@@ -54,6 +54,10 @@ impl State {
         let (contract, value) = {
             let d = &self.drafts[event];
             match event {
+                "schedule" | "employee_group" | "wage_basis" => (
+                    "people.payroll.schedule.set",
+                    statutory::input(company, event, d)?,
+                ),
                 "save_settings" => (
                     "people.payroll.settings.replace",
                     serde_json::json!({
@@ -166,6 +170,7 @@ impl State {
         };
         if let Some(data) = &self.setup {
             view.policy = self.policy(data)?;
+            view.policy.push(&self.statutory(data)?);
             view.classifications = self.classifications(data)?;
             view.items = self.items(data)?;
             view.periods = self.periods(data)?;
@@ -180,30 +185,32 @@ impl State {
             "payroll-policy",
             "Country and currencies",
             if data.country.is_empty() || data.currencies.is_empty() {
-                "Choose a country and allowed currencies before creating runs (no statutory rules activated)."
+                "Choose a country and currencies before creating a run."
             } else {
                 ""
             },
         )?;
-        body.push(&render(&Facts {
-            items: vec![
-                Fact {
-                    title: "Country",
-                    value: Html::text(if data.country.is_empty() {
-                        "Not configured"
-                    } else {
-                        &data.country
-                    }),
-                    ..Fact::default()
-                },
-                Fact {
-                    title: "Currencies",
-                    value: Html::text(&data.currencies.join(", ")),
-                    ..Fact::default()
-                },
-            ],
-            ..Facts::default()
-        })?);
+        if !self.can_manage {
+            body.push(&render(&Facts {
+                items: vec![
+                    Fact {
+                        title: "Country",
+                        value: Html::text(if data.country.is_empty() {
+                            "Not configured"
+                        } else {
+                            &data.country
+                        }),
+                        ..Fact::default()
+                    },
+                    Fact {
+                        title: "Currencies",
+                        value: Html::text(&data.currencies.join(", ")),
+                        ..Fact::default()
+                    },
+                ],
+                ..Facts::default()
+            })?);
+        }
         if self.can_manage {
             let selected = self
                 .drafts
@@ -381,7 +388,7 @@ impl State {
         }
         card("", body)
     }
-    fn employee_label(&self, id: i64) -> String {
+    pub(super) fn employee_label(&self, id: i64) -> String {
         self.employees
             .iter()
             .find(|(value, _)| *value == id.to_string())
@@ -760,7 +767,7 @@ impl State {
     ) -> Result<Html> {
         self.form_with_extra(id, event, fields, Html::EMPTY, label)
     }
-    fn form_with_extra(
+    pub(super) fn form_with_extra(
         &self,
         id: &str,
         event: &str,

@@ -5,6 +5,7 @@ mod currency;
 mod runs;
 pub(crate) use runs::{Runs, PAGES as RUN_PAGES};
 mod setup;
+mod statutory;
 use crate::{
     AttendanceAllowances, Payroll, PayrollError, Setup, Sources, ATTENDANCE_MAPPINGS_MANAGE,
     MANAGE, VIEW,
@@ -187,9 +188,11 @@ impl Table {
             "payroll-run-contributions" => table
                 .phone_table()
                 .phone_columns(&["employee", "date", "item", "units"]),
-            "payroll-run-results" => table
-                .phone_table()
-                .phone_columns(&["employee", "item", "units", "amount"]),
+            "payroll-run-results" => {
+                table
+                    .phone_table()
+                    .phone_columns(&["employee", "item", "direction", "amount"])
+            }
             _ => table,
         };
         table.event = &self.event;
@@ -256,6 +259,13 @@ impl State {
         let (focus_sender, focus_receiver) = tokio::sync::broadcast::channel(1);
         let mut tables = HashMap::new();
         for (key, cols) in [
+            (
+                "exceptions",
+                vec![
+                    ("name", "Employee or pay item"),
+                    ("choice", "Contribution rule"),
+                ],
+            ),
             (
                 "classifications",
                 vec![
@@ -550,6 +560,9 @@ impl State {
             &["create"][..]
         } else {
             &[
+                "schedule",
+                "employee_group",
+                "wage_basis",
                 "save_settings",
                 "create_classification",
                 "create_item",

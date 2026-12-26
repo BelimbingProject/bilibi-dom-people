@@ -121,6 +121,9 @@ inventory::submit! { Contribution::new(bilibi_events::EVENTS, RUN_APPROVED, prov
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::web::PAGES,
     contracts: &[
+        ("schedule", "people.payroll.schedule.set"),
+        ("employee_group", "people.payroll.schedule.set"),
+        ("wage_basis", "people.payroll.schedule.set"),
         ("save_settings", "people.payroll.settings.replace"),
         ("create_classification", "people.payroll.classification.create"),
         ("create_item", "people.payroll.item.create"),

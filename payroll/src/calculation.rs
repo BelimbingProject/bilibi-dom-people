@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 pub(super) struct FinishReview {
     pub expected: String,
     pub net: String,
+    pub scheduled: BTreeMap<String, [Decimal; 2]>,
     pub requires_approval: bool,
 }
 fn revision(run: i64, policy: i64, round: i64, digest: &str) -> String {
@@ -58,7 +59,24 @@ impl Payroll {
                 }
             };
         let net = net_pay(&snapshot["result"]["totals"])?;
+        let mut scheduled = BTreeMap::new();
+        for line in snapshot["result"]["lines"]
+            .as_array()
+            .ok_or(Error::Internal)?
+        {
+            if let Some(code) = line["statutory_code"].as_str() {
+                let shares = scheduled
+                    .entry(code.to_owned())
+                    .or_insert([Decimal::ZERO; 2]);
+                let share = &mut shares[usize::from(line["direction"] == "employer")];
+                *share = replay::add(
+                    *share,
+                    replay::decimal(line["amount"].as_str().ok_or(Error::Internal)?)?,
+                )?;
+            }
+        }
         Ok(FinishReview {
+            scheduled,
             net,
             requires_approval: policy != 0,
             expected: revision(run.id, policy, round, &digest),
