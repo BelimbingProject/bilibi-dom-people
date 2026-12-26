@@ -699,6 +699,27 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
+    // An earning accepted before the employee left remains payable in
+    // their final run alongside time imported after their last day.
+    must(
+        payroll
+            .intake(
+                db,
+                &manager,
+                1,
+                run_ids[4],
+                &bilibi_people_payroll::NewContribution {
+                    employee_id: employee,
+                    item_id: item.id,
+                    source_key: "final-earning".into(),
+                    evidence: "prior earning".into(),
+                    on_date: date(2040, 5, 1),
+                    units: 1.into(),
+                    direction: "earning".into(),
+                },
+            )
+            .await,
+    )?;
     let employment = workforce
         .employment(&**db.get().await?, &admin, 1, employee)
         .await
@@ -730,10 +751,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
             )?;
         }
     }
-    for (id, basis, days, net) in [
-        (run_ids[3], "clock_hours", 2, "92.60"),
-        (run_ids[4], "roster_days", 1, "12.35"),
-        (run_ids[5], "roster_hours", 1, "92.59"),
+    for (id, basis, prior, days, amount, net) in [
+        (run_ids[3], "clock_hours", 0, 2, "92.60", "92.60"),
+        (run_ids[4], "roster_days", 1, 2, "12.35", "24.70"),
+        (run_ids[5], "roster_hours", 0, 1, "92.59", "92.59"),
     ] {
         let mut time = mount(db, &pages, &manager, id).await?;
         let add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis});
@@ -741,17 +762,20 @@ pub(super) async fn run(url: &str) -> Result<()> {
         prove(
             "review shows exact pay before writing",
             preview.contains("payroll-time-confirm")
-                && preview.contains(net)
+                && preview.contains(amount)
                 && (basis != "clock_hours"
                     || (preview.contains("7 h 32 min")
                         && preview.contains(&employment.employee_number)))
                 && must(payroll.run_output(db, &manager, 1, id).await)?
                     .contributions
-                    .is_empty(),
+                    .len()
+                    == prior,
         )?;
         send(db, &mut *time, &manager, json!({"type":"cancel_action"})).await?;
         send(db, &mut *time, &manager, add.clone()).await?;
         if basis == "clock_hours" {
+            let mut pending = mount(db, &pages, &manager, id).await?;
+            send(db, &mut *pending, &manager, add.clone()).await?;
             let key = bilibi_people_attendance::TIME_VIEW;
             use bilibi_authz::grants::Direct;
             grants
@@ -770,7 +794,13 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 "refresh clears revoked time review",
                 !refreshed.contains("payroll-time-confirm") && !refreshed.contains("92.60"),
             )?;
-            let denied = send(db, &mut *time, &manager, json!({"type":"confirm_action"})).await?;
+            let denied = send(
+                db,
+                &mut *pending,
+                &manager,
+                json!({"type":"confirm_action"}),
+            )
+            .await?;
             prove(
                 "revoking time access also cancels reviewed earnings",
                 !denied.contains("id=\"time-pay\"")
@@ -800,6 +830,15 @@ pub(super) async fn run(url: &str) -> Result<()> {
         prove(
             "time written through the operation",
             receipt.contains("Time added to payroll."),
+        )?;
+        let saved = must(payroll.run_output(db, &manager, 1, id).await)?;
+        prove(
+            "saved pay has no clock or shift record IDs",
+            saved
+                .contributions
+                .iter()
+                .filter(|c| c.source_key.starts_with("time:"))
+                .all(|c| !c.evidence.contains('#')),
         )?;
         let replay = send(db, &mut *time, &manager, add.clone()).await?;
         prove(

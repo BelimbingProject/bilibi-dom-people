@@ -115,8 +115,8 @@ pub(super) async fn prepare(
         ("2040-04-10T08:00:00Z", EventType::BreakIn),
         ("2040-04-10T08:30:00Z", EventType::BreakOut),
         ("2040-04-10T10:30:00Z", EventType::Out),
-        ("2040-04-10T16:30:00Z", EventType::In),
-        ("2040-04-10T20:00:00Z", EventType::Out),
+        ("2040-04-10T22:30:00Z", EventType::In),
+        ("2040-04-11T02:00:00Z", EventType::Out),
         ("2040-04-12T09:00:00Z", EventType::In),
         ("2040-04-12T09:02:00Z", EventType::Out),
         ("2040-05-31T22:00:00Z", EventType::In),
@@ -135,5 +135,18 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
+    // A later, shorter rule must not invalidate April's completed shifts.
+    attendance
+        .put_rules(
+            db,
+            manager,
+            1,
+            &RuleChanges {
+                max_shift_hours: Some(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(failure)?;
     Ok(())
 }
