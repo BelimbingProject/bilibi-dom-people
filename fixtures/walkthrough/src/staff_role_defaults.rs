@@ -521,6 +521,26 @@ async fn run_proof(url: &str) -> Result<()> {
         None,
     )
     .await?;
+    let engine = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let wf = ada_approved_claim.approval_request.ok_or(Error::NotFound)?;
+    let before = engine.approval_history(db, &dana, wf, 0, 1).await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            dana_user,
+            bilibi_people_claims::APPROVE,
+            Some(Direct::Deny),
+        )
+        .await?;
+    let after = engine.approval_history(db, &dana, wf, 0, 1).await?;
+    check(
+        !before.summary.is_empty() && after.summary.is_empty(),
+        "A rule manager loses access to the expense summary when review access is revoked",
+    )?;
+    grants
+        .set_direct(db, &admin, dana_user, bilibi_people_claims::APPROVE, None)
+        .await?;
     let existing_batch = claims
         .create_handoff_batch(db, &dana, company, "USD")
         .await
@@ -901,7 +921,7 @@ async fn run_proof(url: &str) -> Result<()> {
         )?;
     }
 
-    // 4. People manager sees Audience selector, reads team queues, sees independent approvers on own request, and approves Staff's leave & claim.
+    // 4. People manager sees Audience selector, reads team queues, cannot decide an own request, and approves Staff's leave & claim.
     let manager_claims_html = render_page(
         db,
         &services,
@@ -928,10 +948,23 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        ada_own_claim_html.contains("Can approve")
-            && ada_own_claim_html.contains("Dana Admin")
-            && !ada_own_claim_html.contains("Can approve</dt><dd>Ada Manager"),
-        "People manager's own submitted claim shows other approvers (Dana Admin) and excludes self",
+        !ada_own_claim_html.contains("Can approve")
+            && !ada_own_claim_html.contains("event=\"approve\""),
+        "A manager cannot decide their own claim and sees no unverified reviewer names",
+    )?;
+    let actionable = render_page(
+        db,
+        &services,
+        "people/claims.pages",
+        "record",
+        &ada,
+        &claim_record_path,
+        &company_query,
+    )
+    .await?;
+    check(
+        actionable.contains("Approve") && actionable.contains("Reject"),
+        "The reviewer can decide the employee's claim on its record",
     )?;
 
     crate::leave_review::vote(

@@ -279,7 +279,13 @@ impl Operations {
         if r.status == "submitted" {
             if r.approval_pending {
                 if let Some(wf_id) = r.approval_request {
-                    if self.can_decide(row) {
+                    if self.can_decide(row) && self.record.is_none() {
+                        parts.push(render(&Button {
+                            href: &format!("/people/claims/{}", r.id),
+                            body: Html::text("Review"),
+                            ..Button::default()
+                        })?);
+                    } else if self.can_vote && self.can_decide(row) {
                         parts.push(action("approve", "Approve", &r.id.to_string())?);
                         parts.push(action("reject", "Reject", &r.id.to_string())?);
                     }
@@ -412,7 +418,7 @@ impl Operations {
     }
 
     pub(super) fn batch_table(&self) -> Result<Html> {
-        if !self.can_reimburse {
+        if !self.can_handoff {
             return render(
                 &EmptyState::forbidden("view hand-off batches").id("claim-batches-forbidden"),
             );
@@ -431,11 +437,13 @@ impl Operations {
                     body: Html::text("Download CSV"),
                     ..Button::default()
                 })?;
-                actions.push(&action(
-                    "reimburse_batch",
-                    "Mark reimbursed",
-                    &batch.id.to_string(),
-                )?);
+                if self.can_reimburse {
+                    actions.push(&action(
+                        "reimburse_batch",
+                        "Mark reimbursed",
+                        &batch.id.to_string(),
+                    )?);
+                }
                 let mut row = FlexRow::new(format!("claim-batch-{}", batch.id))
                     .slot("batch", Html::text(&format!("Batch #{}", batch.id)))
                     .slot("count", Html::text(&batch.request_count.to_string()))
@@ -470,7 +478,7 @@ impl Operations {
     }
 
     pub(super) fn waiting_table(&self) -> Result<Html> {
-        if !self.can_review || !self.can_reimburse || self.waiting.is_empty() {
+        if !self.can_handoff || self.waiting.is_empty() {
             return Ok(Html::EMPTY);
         }
         let rows = self

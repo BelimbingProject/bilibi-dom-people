@@ -40,6 +40,18 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         created_at: row.get("created_at"),
     }
 }
+// Reviewers and payers can see company totals. This does not grant team
+// claim access, and exporting the underlying rows still requires REIMBURSE.
+async fn authorize_totals(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> Result<()> {
+    if !authorization::allowed(client, scope, company, REIMBURSE).await {
+        authorization::authorize(client, scope, company, APPROVE).await?;
+    }
+    Ok(())
+}
 impl Claims {
     pub async fn handoff_waiting(
         &self,
@@ -57,7 +69,7 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<HandoffWaiting>> {
-        authorization::authorize(client, scope, company_id, APPROVE).await?;
+        authorize_totals(client, scope, company_id).await?;
         Ok(client.query("SELECT currency,count(*) AS count,sum(approved_amount) AS total FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND status='approved' AND handoff_batch_id IS NULL GROUP BY currency ORDER BY currency", &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(|r|HandoffWaiting{currency:r.get("currency"),request_count:r.get("count"),total_amount:r.get("total")}).collect())
     }
     /// Every approved, unbatched claim in exactly one currency. Company lock
@@ -157,7 +169,7 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<HandoffBatch>> {
-        authorization::authorize(client, scope, company_id, APPROVE).await?;
+        authorize_totals(client, scope, company_id).await?;
         Ok(client
             .query(
                 &format!(

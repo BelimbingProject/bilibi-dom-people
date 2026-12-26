@@ -139,6 +139,8 @@ struct Operations {
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     requires_approval: bool,
+    can_handoff: bool,
+    can_vote: bool,
     can_reimburse: bool,
     can_review: bool,
     can_view_workflow: bool,
@@ -202,6 +204,8 @@ impl Operations {
             companies: vec![],
             company: None,
             requires_approval: false,
+            can_handoff: false,
+            can_vote: false,
             can_reimburse: false,
             can_view_workflow: false,
             can_open_rules: false,
@@ -253,27 +257,18 @@ impl Operations {
         let current = scope.current_company().map(|id| id.get());
         {
             let client = db.get().await?;
-            self.companies = match authorization::company_choices(
-                &**client,
-                scope,
-                crate::SUBMIT,
-                current,
-            )
-            .await
-            {
-                Ok(rows) => rows,
-                Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
-                Err(_) => vec![],
-            };
-            let review =
-                match authorization::company_choices(&**client, scope, APPROVE, current).await {
-                    Ok(rows) => rows,
+            self.companies.clear();
+            for capability in [crate::SUBMIT, APPROVE, REIMBURSE] {
+                match authorization::company_choices(&**client, scope, capability, current).await {
+                    Ok(rows) => {
+                        for c in rows {
+                            if !self.companies.iter().any(|r| r.id == c.id) {
+                                self.companies.push(c);
+                            }
+                        }
+                    }
                     Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
-                    Err(_) => vec![],
-                };
-            for c in review {
-                if !self.companies.iter().any(|r| r.id == c.id) {
-                    self.companies.push(c);
+                    Err(_) => {}
                 }
             }
             self.company = self
@@ -283,8 +278,8 @@ impl Operations {
                 .cloned();
             if let Some(c) = &self.company {
                 self.can_review = authorization::allowed(&**client, scope, c.id, APPROVE).await;
-                self.can_reimburse = scope.impersonator().is_none()
-                    && authorization::allowed(&**client, scope, c.id, REIMBURSE).await;
+                self.can_handoff = authorization::allowed(&**client, scope, c.id, REIMBURSE).await;
+                self.can_reimburse = scope.impersonator().is_none() && self.can_handoff;
                 if !c.archived && (self.can_review || self.can_reimburse) {
                     self.linked_employee = self
                         .core
@@ -325,6 +320,7 @@ impl Operations {
                         .await?;
             } else {
                 self.can_review = false;
+                self.can_handoff = false;
                 self.can_reimburse = false;
                 self.can_view_workflow = false;
                 self.can_open_rules = false;
@@ -342,6 +338,7 @@ impl Operations {
         self.submission
             .load(db, scope, self.requires_approval)
             .await?;
+        self.can_vote = false;
         self.rows.clear();
         self.employees.clear();
         self.batches.clear();
@@ -363,27 +360,54 @@ impl Operations {
                     .filters
                     .insert("employee_id".into(), String::new());
             }
-            let loaded = self
-                .core
-                .claims
-                .requests(
-                    db,
-                    scope,
-                    company,
-                    if self.record.is_some() {
-                        self.can_review
-                    } else {
-                        team
-                    },
-                    self.tab(),
-                    params::positive_id(self.list.filters.get("employee_id").map(String::as_str)),
-                    self.record,
-                )
-                .await;
+            let loaded = if !team && !self.submission.available() && self.can_handoff {
+                self.core
+                    .claims
+                    .own_payments(db, scope, company, self.record)
+                    .await
+                    .map(|mut rows| {
+                        rows.retain(|r| self.tab().is_empty() || self.tab() == r.request.status);
+                        rows
+                    })
+            } else {
+                self.core
+                    .claims
+                    .requests(
+                        db,
+                        scope,
+                        company,
+                        if self.record.is_some() {
+                            self.can_review
+                        } else {
+                            team
+                        },
+                        self.tab(),
+                        params::positive_id(
+                            self.list.filters.get("employee_id").map(String::as_str),
+                        ),
+                        self.record,
+                    )
+                    .await
+            };
             match loaded {
                 Ok(rows) => self.rows = rows,
                 Err(ClaimsError::Failed(e)) => return Err(e),
                 Err(e) => self.refused(e),
+            }
+            if self.record.is_some() {
+                if let Some(id) = self
+                    .rows
+                    .first()
+                    .filter(|r| r.request.approval_pending && self.can_decide(r))
+                    .and_then(|r| r.request.approval_request)
+                {
+                    self.can_vote = self
+                        .core
+                        .claims
+                        .approval_vote_target(db, scope, id)
+                        .await
+                        .is_some();
+                }
             }
             if team && self.record.is_none() {
                 match self
@@ -397,7 +421,7 @@ impl Operations {
                     Err(e) => self.refused(e),
                 }
             }
-            if self.can_review && self.can_reimburse && self.record.is_none() {
+            if self.can_handoff && self.record.is_none() {
                 self.waiting = self
                     .core
                     .claims
@@ -420,7 +444,10 @@ impl Operations {
         if selected.is_some_and(|selection| {
             self.company.as_ref().map(|c| c.id) != Some(selection.company)
                 || (selection.action.capability() == APPROVE && !self.can_review)
-                || (selection.action.capability() == REIMBURSE && !self.can_reimburse)
+                || (selection.action.capability() == REIMBURSE
+                    && (!self.can_handoff
+                        || (!self.can_reimburse
+                            && !matches!(selection.subject, Subject::Currency(_)))))
         }) {
             self.clear();
             self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
@@ -843,7 +870,7 @@ impl Operations {
             } else {
                 Html::EMPTY
             },
-            batches: if self.record.is_none() && self.can_review && self.can_reimburse {
+            batches: if self.record.is_none() && self.can_handoff {
                 self.batch_table()?
             } else {
                 Html::EMPTY

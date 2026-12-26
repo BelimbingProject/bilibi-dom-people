@@ -157,7 +157,7 @@ async fn load(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result
     let row = sql
         .query_opt(
             &format!(
-                "SELECT r.company_id, r.employee_id, r.submitted_by_actor_id, r.decided_by_actor_id,
+                "SELECT r.company_id, r.employee_id, r.submitted_by_actor_id,
                         r.status, r.approval_round, r.approval_pending
                  FROM people_claim_submissions r
                  WHERE r.tenant_id = $1 AND r.id = $2{lock}"
@@ -175,7 +175,6 @@ async fn load(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result
             "company": row.get::<_, i64>("company_id"),
             "employee_id": row.get::<_, i64>("employee_id"),
             "submitted_by": row.get::<_, i64>("submitted_by_actor_id"),
-            "decided_by": row.get::<_, Option<i64>>("decided_by_actor_id"),
             "pending": row.get::<_, bool>("approval_pending"),
         }),
     })
@@ -478,11 +477,20 @@ impl ApprovalAdapter for Reviews {
             let mut facts = self.routing(sql, subject).await?;
             if matches!(access, ApprovalAccess::Read) {
                 let reviewer = authorization::allowed(sql, scope, company, APPROVE).await;
-                let decided_by = subject.facts["decided_by"].as_i64();
-                if !own && !reviewer {
-                    facts.url = format!("/people/claims?company_id={company}");
+                let self_service = own
+                    && self
+                        .claims
+                        .workforce
+                        .authorize_self(sql, scope, company, SUBMIT)
+                        .await
+                        .is_ok_and(|me| {
+                            Some(me.employee_id) == subject.facts["employee_id"].as_i64()
+                        });
+                if !reviewer && !self_service {
+                    facts.url =
+                        format!("/workflow/approval-rules?case={CASE_KEY}&company={company}");
                 }
-                if own || reviewer || decided_by == Some(scope.user()) {
+                if self_service || reviewer {
                     facts.summary = self
                         .claims
                         .claim_summary_on(sql, scope, company, subject.id)

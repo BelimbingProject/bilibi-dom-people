@@ -195,7 +195,7 @@ pub(crate) async fn run(
         types.push(kind.id);
     }
     crate::claim_review::prove_direct_mode(
-        db, services, client, manager, &staff, COMPANY, types[3],
+        db, services, client, admin, manager, &staff, COMPANY, types[3],
     )
     .await?;
     crate::claim_review::publish(
@@ -407,7 +407,8 @@ pub(crate) async fn run(
         "exclude staff employment status from working statuses",
         workforce
             .put_working_statuses(db, admin, COMPANY, &other_statuses)
-            .await,
+            .await
+            .map_err(ClaimsError::from),
     )?;
     {
         let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
@@ -442,7 +443,8 @@ pub(crate) async fn run(
         "restore working statuses for staff",
         workforce
             .put_working_statuses(db, admin, COMPANY, &working_statuses)
-            .await,
+            .await
+            .map_err(ClaimsError::from),
     )?;
     saved(
         "withdraw assignment proof",

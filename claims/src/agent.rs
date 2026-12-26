@@ -153,7 +153,7 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            if scope.impersonator().is_some() {
+            if scope.impersonator().is_some() && !matches!(self.0, Action::Handoff) {
                 return Err(bilibi_agent_api::Error::Forbidden);
             }
             let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
@@ -238,18 +238,29 @@ impl WriteHandler for Write {
                         }
                         _ => true,
                     };
-                    let rows = claims
-                        .requests_on(
-                            connection,
-                            scope,
-                            input.company_id,
-                            team,
-                            "",
-                            None,
-                            Some(input.id()?),
-                        )
-                        .await
-                        .map_err(refusal)?;
+                    let rows = if !team && matches!(self.0, Action::Reimburse) {
+                        claims
+                            .own_payments_on(
+                                client.transaction().ok_or(Error::Internal)?,
+                                scope,
+                                input.company_id,
+                                Some(input.id()?),
+                            )
+                            .await
+                    } else {
+                        claims
+                            .requests_on(
+                                connection,
+                                scope,
+                                input.company_id,
+                                team,
+                                "",
+                                None,
+                                Some(input.id()?),
+                            )
+                            .await
+                    }
+                    .map_err(refusal)?;
                     let row = rows.first().ok_or(Error::NotFound)?;
                     let expected = if matches!(self.0, Action::Reimburse) {
                         "approved"
@@ -341,7 +352,7 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            if scope.impersonator().is_some() {
+            if scope.impersonator().is_some() && !matches!(self.0, Action::Handoff) {
                 return Err(bilibi_agent_api::Error::Forbidden);
             }
             let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
@@ -415,7 +426,7 @@ fn schema(required: &[&str]) -> Value {
     let mut fields = vec!["company_id"];
     fields.extend(required);
     json!({"type":"object","required":fields,"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get (your own) or people.claims.request.list (everyone else's)."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get, people.claims.handoff.list (own payments) or people.claims.request.list."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
         "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
     }})
 }

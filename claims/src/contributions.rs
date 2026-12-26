@@ -179,11 +179,11 @@ inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::REQUEST_REI
 // One list and one record home for staff and authorized reviewers.
 inventory::submit! { Contribution::new(ROUTES, "people/claims.list", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/people/claims", service: crate::operations_web::SERVICE, operation: "list",
-    access: Access::AnyOf(&[SUBMIT, APPROVE]), framed: true,
+    access: Access::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]), framed: true,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "people/claims.record", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/people/claims/{id}", service: crate::operations_web::SERVICE, operation: "record",
-    access: Access::AnyOf(&[SUBMIT, APPROVE]), framed: true,
+    access: Access::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]), framed: true,
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, crate::operations_web::SERVICE, provenance!(), &PageWrites {
     service: crate::operations_web::SERVICE, contracts: &[
@@ -198,7 +198,7 @@ bilibi_menu::contribute!(
     MenuItem::page("people.my_work.claims", "Claims", "/people/claims")
         .company_scoped()
         .under("people.my_work")
-        .requires(Requirement::AnyOf(&[SUBMIT, APPROVE]))
+        .requires(Requirement::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]))
         .order(30)
 );
 

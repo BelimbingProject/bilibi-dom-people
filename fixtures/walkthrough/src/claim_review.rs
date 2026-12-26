@@ -198,6 +198,7 @@ pub async fn prove_direct_mode(
     db: &mut Db,
     services: &Services,
     client: &tokio_postgres::Client,
+    admin: &Scope,
     manager: &Scope,
     staff: &Scope,
     company: i64,
@@ -292,28 +293,87 @@ pub async fn prove_direct_mode(
             Err(bilibi_people_claims::ClaimsError::Unauthorized)
         ),
     )?;
-    let self_paid = claims
-        .reimburse_request(
+    // The payer loses submission and review after recording the expense.
+    // Exercise the same preview and commit that the page uses.
+    use bilibi_authz::grants::{Direct, Grants};
+    use bilibi_people_claims::{APPROVE, SUBMIT};
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    for grant in [SUBMIT, APPROVE] {
+        grants
+            .set_direct(db, admin, staff.user(), grant, Some(Direct::Deny))
+            .await?;
+    }
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let payments = registry
+        .read(
             db,
             staff,
-            company,
-            direct.id,
-            &bilibi_people_claims::Reimbursement {
-                payment_reference: Some("DIRECT-SELF-PAY".into()),
-            },
+            "people.claims.handoff.list",
+            &json!({"company_id": company}),
         )
         .await
         .map_err(|e| {
-            eprintln!("self reimburse direct: {e:?}");
+            eprintln!("PC2 payment-only read: {e:?}");
             Error::Internal
         })?;
+    ensure(
+        "payment alone offers the direct claim without team access",
+        payments["result"]["own_payments"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["id"] == direct.id && row["next"][0] == "people.claims.request.reimburse"
+                })
+            })
+            && claims
+                .requests(db, staff, company, true, "", None, None)
+                .await
+                .is_err()
+            && claims.self_requests(db, staff, company).await.is_err(),
+    )?;
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let login = users
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let payer = users.sessions.check(client, &login.token).await?;
+    services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
+        .submit(db, &Call {
+            scope: &payer, credential: &login.token, service: "people/claims.pages",
+            event: "confirm", contract: "people.claims.request.reimburse",
+        }, json!({"company_id":company,"request_id":direct.id,"payment_reference":"DIRECT-SELF-PAY"}))
+        .await.map_err(|e| {
+            eprintln!("PC2 payment-only operation: {e:?}");
+            Error::Internal
+        })?;
+    for grant in [SUBMIT, APPROVE] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                staff.user(),
+                grant,
+                Some(Direct::Allow(bilibi_authz::Reach::All)),
+            )
+            .await?;
+    }
+    let self_paid = claims
+        .self_requests(db, staff, company)
+        .await
+        .map_err(|_| Error::Internal)?
+        .into_iter()
+        .find(|r| r.id == direct.id)
+        .ok_or(Error::NotFound)?;
     ensure(
         "authorized payer records their name and self-payment on their own direct expense",
         self_paid.status == "reimbursed"
             && self_paid.self_paid == Some(true)
             && self_paid.reimbursed_by_name.as_deref() == Some("Sam Staff"),
     )?;
-    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let my_claims = registry
         .read(
             db,

@@ -407,6 +407,55 @@ impl Claims {
         Ok(requires)
     }
 
+    // A payer without submission or review rights can still settle their own
+    // direct expenses. Do not expose the team queue or other personal history.
+    pub(super) async fn own_payments(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        id: Option<i64>,
+    ) -> Result<Vec<QueueClaim>> {
+        let client = db.get_mut_to_read().await.map_err(Error::from)?;
+        let tx = client.transaction().await.map_err(Error::from)?;
+        let rows = self.own_payments_on(&tx, scope, company, id).await?;
+        tx.commit().await.map_err(Error::from)?;
+        Ok(rows)
+    }
+
+    pub(super) async fn own_payments_on(
+        &self,
+        sql: &Transaction<'_>,
+        scope: &Scope,
+        company: i64,
+        id: Option<i64>,
+    ) -> Result<Vec<QueueClaim>> {
+        authorization::authorize(sql, scope, company, crate::REIMBURSE).await?;
+        if scope.impersonator().is_some() {
+            return Ok(vec![]);
+        }
+        let employee = match self.workforce.self_employee(sql, scope, company).await {
+            Ok(me) => me.employee_id,
+            Err(
+                bilibi_people_workforce::WorkforceError::NotLinked
+                | bilibi_people_workforce::WorkforceError::NotFound,
+            ) => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let requires = self.requires_approval_on(sql, scope, company).await?;
+        let rows = sql.query(&format!("SELECT {COLUMNS} FROM people_claim_submissions r
+            WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.employee_id=$3
+              AND ($4::bigint IS NULL OR r.id=$4)
+              AND ((r.status='approved' AND NOT $5::bool) OR (r.status='reimbursed' AND r.self_paid))
+            ORDER BY r.id DESC"), &[&scope.tenant(), &company, &employee, &id, &requires]).await.map_err(Error::from)?;
+        let mut requests = rows
+            .iter()
+            .map(read)
+            .collect::<bilibi_database::Result<Vec<_>>>()?;
+        requests.retain(Request::recorded_directly);
+        self.decorate(sql, scope, company, requests).await
+    }
+
     pub(crate) async fn approval_vote_target(
         &self,
         db: &mut Db,
