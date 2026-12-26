@@ -237,6 +237,7 @@ pub async fn run(url: &str) -> Result<()> {
         )?;
     }
     must(payroll.lock_run(db, &manager, COMPANY, run.id).await)?;
+    crate::payroll_review::upgrade(db, &admin).await?;
     must(payroll.calculate(db, &manager, COMPANY, run.id).await)?;
     denied(
         "calculated but undecided document",
@@ -245,11 +246,8 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
         |e| matches!(e, Refusal::NotFound),
     )?;
-    must(
-        payroll
-            .approve_run(db, &admin, COMPANY, run.id, "Frozen result checked")
-            .await,
-    )?;
+    crate::payroll_review::vote(db, &services, &admin, run.id, true, "Frozen result checked")
+        .await?;
     let next = from.tomorrow().map_err(|_| Error::Invalid)?;
     let rejected_period = must(
         payroll
@@ -292,11 +290,7 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(payroll.lock_run(db, &manager, COMPANY, rejected.id).await)?;
     must(payroll.calculate(db, &manager, COMPANY, rejected.id).await)?;
-    must(
-        payroll
-            .reject_run(db, &admin, COMPANY, rejected.id, "Not approved")
-            .await,
-    )?;
+    crate::payroll_review::vote(db, &services, &admin, rejected.id, false, "Not approved").await?;
     denied(
         "rejected document",
         payroll
