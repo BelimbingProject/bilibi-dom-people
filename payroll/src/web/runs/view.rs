@@ -1,4 +1,5 @@
 //! Shared UI presentation for Bilimbi Payroll.Web.RunsLive.
+use super::super::setup::{card, heading};
 use super::*;
 use askama::Template;
 use bilibi_ui::{ActionLink, ConfirmDialog, Fact, Facts};
@@ -15,7 +16,7 @@ struct View<'a> {
     undecided: bool,
     approved: bool,
     company: Field,
-    header: Html,
+    chooser: Html,
     runs: Html,
     facts: Html,
     contributions: Html,
@@ -29,7 +30,7 @@ struct View<'a> {
     report: Html,
     documents: Html,
     confirm: Html,
-    has_contributions: bool,
+    setup_url: String,
     run_title: String,
 }
 impl RunState {
@@ -59,7 +60,7 @@ impl RunState {
                         .map(|c| Choice::new(&c.name, c.id.to_string()))
                         .collect(),
                 ),
-            header: Html::EMPTY,
+            chooser: Html::EMPTY,
             runs: Html::EMPTY,
             facts: Html::EMPTY,
             contributions: Html::EMPTY,
@@ -74,26 +75,40 @@ impl RunState {
             documents: Html::EMPTY,
             confirm: self.confirmation()?,
             run_title: String::new(),
-            has_contributions: false,
+            setup_url: format!(
+                "/people/payroll/setup?company_id={}",
+                self.company_id.unwrap_or_default()
+            ),
         };
-        if let Some(company) = self.company_id.filter(|_| self.setup.is_some()) {
-            if view.selected {
-                view.header = render(&bilibi_ui::BackLink {
-                    href: &format!("/people/payroll/runs?company_id={company}"),
-                    id: "runs-back",
-                    title: "Back to payroll runs",
-                    class: "",
-                })?;
-            }
-            view.header.push(&render(&Button {
-                id: "runs-setup-link",
-                href: &format!("/people/payroll/setup?company_id={company}"),
-                body: Html::text("Payroll setup"),
-                ..Button::default()
-            })?);
-        }
-        if let Some(setup) = self.setup.as_ref().filter(|_| !view.selected) {
+        if let Some(setup) = &self.setup {
             let company = self.company_id.unwrap_or_default();
+            let mut select = Field::named("run_id")
+                .id("runs-run-id")
+                .label("Run")
+                .kind(InputKind::Select)
+                .wrapper_class("mb-0")
+                .value(self.run_id.map_or_else(String::new, |id| id.to_string()))
+                .options(
+                    setup
+                        .runs
+                        .iter()
+                        .map(|r| {
+                            Choice::new(
+                                format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
+                                r.id.to_string(),
+                            )
+                        })
+                        .collect(),
+                );
+            select.prompt = "Choose a run".into();
+            view.chooser = render(&Form {
+                id: "runs-chooser",
+                event: "select_run",
+                body: render(&select)?,
+                actions: Html::EMPTY,
+                change: true,
+                class: "mt-3",
+            })?;
             view.runs = self.tables["runs"].render(
                 "Runs",
                 setup
@@ -119,7 +134,7 @@ impl RunState {
                             ))
                     })
                     .collect::<Result<_>>()?,
-                "Create a run in Payroll setup.",
+                "No frozen payroll runs yet.",
                 "payroll-no-runs",
             )?;
         }
@@ -127,7 +142,6 @@ impl RunState {
             let run = &output.run;
             view.run_title = format!("Run #{} · {}", run.id, run.currency);
             let period = &run.snapshot["period"];
-            view.has_contributions = !output.contributions.is_empty();
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
             view.undecided = output.calculation.is_some() && output.decision.is_none();
@@ -138,15 +152,14 @@ impl RunState {
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
                 items: vec![
+                    fact("Run", format!("#{}", run.id)),
                     fact("Period", text(period, "code")),
                     fact("From", text(period, "starts_on")),
                     fact("To", text(period, "ends_on")),
                     fact("Pay on", text(period, "pay_on")),
                     fact("Country", run.country.clone()),
-                    fact(
-                        "Setup",
-                        if view.unlocked { "Open" } else { "Locked" }.into(),
-                    ),
+                    fact("Currency", run.currency.clone()),
+                    fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
                 ],
             })?;
             view.contributions = self.tables["contributions"].render(
@@ -244,7 +257,7 @@ impl RunState {
                             ] {
                                 let raw = scalar(total, key);
                                 let text = if column == "employee" {
-                                    self.employee_label(employee)
+                                    raw
                                 } else {
                                     crate::web::group_decimal(&raw)
                                 };
@@ -254,7 +267,7 @@ impl RunState {
                                 r = r.slot(
                                     "actions",
                                     action(
-                                        &format!("Payslip for {}", self.employee_label(employee)),
+                                        &format!("Payslip for employee {employee}"),
                                         "generate_payslip",
                                         "employee",
                                         &employee.to_string(),
@@ -368,20 +381,13 @@ impl RunState {
                 "Attendance allowance",
             ),
         ] {
+            let mut section = heading("", title, "")?;
             let mut fields = vec![
                 self.field(event, "input", "source_key", "Unique contribution key")
                     .required(),
-                self.select(
-                    event,
-                    "input",
-                    "employee_id",
-                    "Employee",
-                    self.employees
-                        .iter()
-                        .map(|(id, name)| Choice::new(name, id.to_string()))
-                        .collect(),
-                )
-                .prompt("Choose an employee"),
+                self.field(event, "input", "employee_id", "Employee ID")
+                    .kind(InputKind::Number)
+                    .required(),
             ];
             if event == "intake" {
                 fields.push(
@@ -392,10 +398,7 @@ impl RunState {
                         "Direct pay item",
                         array(&output.run.snapshot, "items")
                             .iter()
-                            .map(|item| {
-                                Choice::new(text(item, "name"), scalar(item, "id"))
-                                    .detail(text(item, "code"))
-                            })
+                            .map(|item| Choice::new(text(item, "code"), scalar(item, "id")))
                             .collect(),
                     ),
                 );
@@ -450,13 +453,8 @@ impl RunState {
                 self.field(event, "input", "evidence", "Source evidence reference")
                     .required(),
             );
-            body.push(&render(&bilibi_ui::ExpandableCard {
-                id: &format!("{id}-section"),
-                title,
-                body: self.form(id, event, fields, "Accept contribution")?,
-                open: true,
-                ..Default::default()
-            })?);
+            section.push(&self.form(id, event, fields, "Accept contribution")?);
+            body.push(&card(&format!("{id}-section"), section)?);
         }
         Ok(body)
     }
@@ -471,36 +469,9 @@ impl RunState {
                 "Add permanently",
                 "payroll-time-confirm",
             ),
-            Action::Lock => (
-                format!("Lock setup for run #{}?", pending.run),
-                "You cannot unlock the setup.".into(),
-                "Lock permanently",
-                "payroll-lock-confirm",
-            ),
-            Action::Calculate => (
-                format!("Calculate run #{} permanently?", pending.run),
-                "Contributions and result lines cannot be changed after calculation.".into(),
-                "Calculate permanently",
-                "payroll-calculate-confirm",
-            ),
-            Action::Decide { outcome, reason } => (
-                format!(
-                    "{} run #{} permanently?",
-                    if outcome == "approved" {
-                        "Approve"
-                    } else {
-                        "Reject"
-                    },
-                    pending.run
-                ),
-                format!("Decision reason: {reason}"),
-                if outcome == "approved" {
-                    "Approve"
-                } else {
-                    "Reject"
-                },
-                "payroll-decision-confirm",
-            ),
+            Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
+            Action::Calculate => (format!("Calculate run #{} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
+            Action::Decide { outcome, reason } => (format!("{} run #{} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
         };
         render(&ConfirmDialog {
             id,

@@ -197,8 +197,6 @@ impl Table {
             "payroll-run-results" => table
                 .phone_table()
                 .phone_columns(&["employee", "item", "units", "amount"]),
-            "payroll-run-totals" => table.phone_table(),
-            "payroll-run-runs" => table.phone_columns(&["run", "period", "currency", "locked"]),
             _ => table,
         };
         table.event = &self.event;

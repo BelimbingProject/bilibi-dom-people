@@ -24,7 +24,7 @@ Find the runs you already have with `people.payroll.run.list`, and read one with
 
 ## 3. Record contributions
 
-Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from payroll setup and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows new earnings by date, the minutes, rate and total. Pass the preview's `expected` value to refuse changed time. Already added days do not pay twice. Choose either clocked time or published shifts for a given day. Check missing punches before importing clocked time.
+Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from the employee directory and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows new earnings by date, the minutes, rate and total. Pass the preview's `expected` value to refuse changed time. Already added days do not pay twice. Choose one time source and pay item for the whole run period. Check missing punches before importing clocked time.
 
 `people.payroll.run.intake` records one earning, deduction or employer contribution for an employment id against a frozen pay item. `people.payroll.run.intake_mapped` picks the item from a frozen Leave or Claims mapping, and `people.payroll.run.intake_attendance` earns at the rate of a frozen Attendance allowance mapping. Use a stable `source_key` per fact: repeating the same key and facts returns the original row. The date must fall inside the period and the item's effective dates, and the employee must still be working in the company.
 

@@ -5,6 +5,7 @@ use crate::{
     *,
 };
 use bilibi_people_attendance::TimeSource;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,6 +29,19 @@ pub(crate) struct TimePlan {
 
 fn problem(message: &str) -> PayrollError {
     PayrollError::Time(message.to_owned())
+}
+
+pub(crate) fn run_dates(run: &Run) -> Result<(Date, Date)> {
+    let period: Period = store::decode(run.snapshot["period"].clone())?;
+    Ok((
+        period.starts_on.parse().map_err(|_| Error::Internal)?,
+        period.ends_on.parse().map_err(|_| Error::Internal)?,
+    ))
+}
+
+pub(crate) fn daily_time_evidence(key: &str, evidence: &str, employee: i64, date: &str) -> bool {
+    matches!(evidence, "Attendance · daily" | "Published shift · daily")
+        && key == format!("time:{employee}:{date}")
 }
 
 impl Payroll {
@@ -67,11 +81,7 @@ impl Payroll {
             .iter()
             .find(|i| i.id == input.item_id)
             .ok_or_else(|| problem("Choose a pay item from this run."))?;
-        let period: Period = store::decode(run.snapshot["period"].clone())?;
-        let dates = (
-            period.starts_on.parse().map_err(|_| Error::Internal)?,
-            period.ends_on.parse().map_err(|_| Error::Internal)?,
-        );
+        let dates = run_dates(&run)?;
         let days = self
             .attendance
             .pay_days_on(client, scope, company, ids, dates, source)
@@ -82,10 +92,7 @@ impl Payroll {
                 }
                 other => other.into(),
             })?;
-        let rates: Vec<EmployeeRate> = match run.snapshot.get("employee_rates") {
-            None | Some(Value::Null) => vec![],
-            Some(value) => store::decode(value.clone())?,
-        };
+        let rates = replay::frozen_rates(&run.snapshot)?;
         let places = self.places(client, scope, &run.currency).await?;
         let keys: Vec<_> = days
             .iter()
@@ -109,10 +116,7 @@ impl Payroll {
             ) {
                 return Err(problem(&format!("Choose a pay item that covers {date}.")));
             }
-            let rate = rates
-                .iter()
-                .find(|r| replay::in_force(r, day.employee_id, item.id, date))
-                .map_or(&item.amount, |r| &r.rate);
+            let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
             let units = if hourly {
                 // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
                 bilibi_currency::Places::new(6)
@@ -127,11 +131,12 @@ impl Payroll {
                 TimeSource::Clock => "Attendance",
                 TimeSource::Roster => "Published shift",
             };
-            let evidence = format!(
-                "{origin} #{} · {minutes} min · {}",
-                day.source_id,
-                if hourly { "hourly" } else { "daily" }
-            );
+            let detail = format!("{origin} #{} · {minutes} min", day.source_id);
+            let evidence = if hourly {
+                format!("{detail} · hourly")
+            } else {
+                format!("{origin} · daily")
+            };
             if let Some(old) = prior.get(&key) {
                 if old.run_id != run.id
                     || old.item_id != item.id
@@ -150,7 +155,7 @@ impl Payroll {
                 continue;
             }
             amount = replay::add(amount, paid)?;
-            lines.push(json!({"employee_id":day.employee_id,"date":date,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":evidence}));
+            lines.push(json!({"employee_id":day.employee_id,"date":date,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
             additions.push(
                 json!({"run_id":run.id,"employee_id":day.employee_id,"item_id":item.id,
                 "source_key":key,"evidence":evidence,"on_date":date,"units":units.to_string(),

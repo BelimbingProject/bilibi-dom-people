@@ -101,13 +101,16 @@ impl PdfOwner for DocumentOwner {
                 _ => figure.to_owned(),
             };
             for line in frozen.result.lines {
+                let operands = match line.hourly_minutes {
+                    Some(minutes) => format!("({minutes} min / 60) x {}", line.rate),
+                    None => format!("{} x {}", line.units, shown(&line.rate)),
+                };
                 blocks.push(pdf::Block::Text(format!(
-                    "Employee {} / item {} / {}: {} x {} = {}",
+                    "Employee {} / item {} / {}: {} = {}",
                     line.employee_id,
                     line.item_id,
                     line.direction,
-                    line.units,
-                    shown(&line.rate),
+                    operands,
                     shown(&line.amount)
                 )));
             }
@@ -153,6 +156,7 @@ struct Line {
     item_id: i64,
     direction: String,
     units: String,
+    hourly_minutes: Option<i32>,
     rate: String,
     amount: String,
 }

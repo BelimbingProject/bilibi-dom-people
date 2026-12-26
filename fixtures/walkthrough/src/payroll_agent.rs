@@ -474,6 +474,46 @@ async fn run(url: &str) -> Result<()> {
         calculation.snapshot["result"]["totals"][0]["net"] == "175.00",
         "two clocked days plus the direct earning",
     )?;
+    let capability = bilibi_people_attendance::TIME_VIEW;
+    use bilibi_authz::grants::Direct;
+    grants
+        .set_direct(
+            &mut db,
+            &admin,
+            crate::MANAGER,
+            capability,
+            Some(Direct::Deny),
+        )
+        .await?;
+    let view = registry
+        .read(
+            &mut db,
+            &manager,
+            "people.payroll.run.get",
+            &json!({"company_id":crate::COMPANY,"run_id":run_id}),
+        )
+        .await
+        .map_err(fail)?;
+    let daily: Vec<_> = view["result"]["contributions"]
+        .as_array()
+        .ok_or(Error::Invalid)?
+        .iter()
+        .filter(|row| {
+            row["source_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("time:"))
+        })
+        .collect();
+    check(
+        daily.len() == 2
+            && daily.iter().all(|row| {
+                row["evidence"] == "Attendance · daily" && row["hourly_minutes"].is_null()
+            }),
+        format!("daily payroll evidence contains only the source, got {daily:?}"),
+    )?;
+    grants
+        .set_direct(&mut db, &admin, crate::MANAGER, capability, None)
+        .await?;
     let digest = calculation.digest;
     // The closing update stores a real instant whatever the session zone.
     db.get()

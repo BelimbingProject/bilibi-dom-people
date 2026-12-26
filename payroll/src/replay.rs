@@ -67,11 +67,7 @@ pub(crate) fn line_amount(
 }
 pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> Result<Value> {
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
-    // Runs frozen before employee rates existed carry no key; they keep the item rate.
-    let rates: Vec<EmployeeRate> = match run.snapshot.get("employee_rates") {
-        Some(value) if !value.is_null() => crate::store::decode(value.clone())?,
-        _ => Vec::new(),
-    };
+    let rates = frozen_rates(&run.snapshot)?;
     let mut lines = Vec::new();
     let mut totals: BTreeMap<i64, [Decimal; 3]> = BTreeMap::new();
     for input in inputs {
@@ -80,13 +76,7 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
             .find(|i| i.id == input.item_id)
             .ok_or(PayrollError::IntakeUnavailable)?;
         let units = decimal(&input.units)?;
-        // The employee's own rate in force on the contribution's date wins
-        // over the item's.
-        let rate = rates
-            .iter()
-            .find(|r| in_force(r, input.employee_id, input.item_id, &input.on_date))
-            .map(|r| r.rate.as_str())
-            .unwrap_or(&item.amount);
+        let rate = frozen_rate(&rates, item, input.employee_id, &input.on_date);
         let paid = line_amount(places, decimal(rate)?, units, input.hourly_minutes)?;
         let mut line = serde_json::to_value(input).map_err(|_| bilibi_database::Error::Internal)?;
         line["item_code"] = json!(item.code);
@@ -119,29 +109,28 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({"version":VERSION,"lines":lines,"totals":totals}))
 }
-/// A rate version covers this employee, item and date.
-pub(crate) fn in_force(rate: &EmployeeRate, employee_id: i64, item_id: i64, on_date: &str) -> bool {
-    rate.employee_id == employee_id
-        && rate.item_id == item_id
-        && rate.effective_from.as_str() <= on_date
-        && rate.effective_to.as_deref().is_none_or(|to| on_date <= to)
+pub(crate) fn frozen_rates(snapshot: &Value) -> Result<Vec<EmployeeRate>> {
+    match snapshot.get("employee_rates") {
+        Some(value) if !value.is_null() => crate::store::decode(value.clone()),
+        _ => Ok(Vec::new()),
+    }
 }
 
-/// The frozen employee rate for one contribution date, if the snapshot has one.
-pub(crate) fn frozen_rate(
-    snapshot: &Value,
+pub(crate) fn frozen_rate<'a>(
+    rates: &'a [EmployeeRate],
+    item: &'a Item,
     employee_id: i64,
-    item_id: i64,
     on_date: &str,
-) -> Result<Option<String>> {
-    let rates: Vec<EmployeeRate> = match snapshot.get("employee_rates") {
-        Some(value) if !value.is_null() => crate::store::decode(value.clone())?,
-        _ => Vec::new(),
-    };
-    Ok(rates
+) -> &'a str {
+    rates
         .iter()
-        .find(|r| in_force(r, employee_id, item_id, on_date))
-        .map(|r| r.rate.clone()))
+        .find(|rate| {
+            rate.employee_id == employee_id
+                && rate.item_id == item.id
+                && rate.effective_from.as_str() <= on_date
+                && rate.effective_to.as_deref().is_none_or(|to| on_date <= to)
+        })
+        .map_or(item.amount.as_str(), |rate| rate.rate.as_str())
 }
 
 /// Explicitly sort at every object level, even if another crate enables

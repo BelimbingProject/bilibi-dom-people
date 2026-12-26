@@ -11,7 +11,7 @@ use bilibi_people_payroll::{
     APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, VIEW,
 };
 use bilibi_people_reference_data::{NewEntry, ReferenceData};
-use bilibi_people_workforce::{NewEmployment, Workforce};
+use bilibi_people_workforce::{EmploymentChange, NewEmployment, Workforce};
 use bilibi_settings::{Settings, Target};
 use bilibi_tenancy::Scope;
 use bilibi_ui::page::{LiveInput, LiveRequest, LiveState, PageRequest, PageService};
@@ -413,8 +413,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     &NewPeriod {
                         code: format!("py5_period_{month}"),
                         starts_on: date(2040, month, 1),
-                        ends_on: date(2040, month, 28),
-                        pay_on: date(2040, month, 28),
+                        ends_on: date(2040, month, if month == 5 { 31 } else { 28 }),
+                        pay_on: date(2040, month, if month == 5 { 31 } else { 28 }),
                     },
                 )
                 .await,
@@ -699,6 +699,37 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
+    let employment = workforce
+        .employment(&**db.get().await?, &admin, 1, employee)
+        .await
+        .map_err(|_| Error::Internal)?
+        .require_current()
+        .map_err(|_| Error::Internal)?;
+    workforce
+        .update_employment(
+            db,
+            &admin,
+            1,
+            employee,
+            &EmploymentChange {
+                status: Some("terminated".into()),
+                employment_end: Some(Some(date(2040, 6, 10))),
+                ..EmploymentChange::at(employment.version)
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    for (id, date) in [(run_ids[4], "2040-05-31"), (run_ids[5], "2040-06-01")] {
+        let mut time = mount(db, &pages, &manager, id).await?;
+        for basis in ["clock_hours", "clock_days"] {
+            let refused = send(db, &mut *time, &manager, json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis})).await?;
+            prove(
+                "overlaps across either period boundary prevent clock pay",
+                refused.contains(&format!("Check the punches on {date}"))
+                    && !refused.contains("payroll-time-confirm"),
+            )?;
+        }
+    }
     for (id, basis, days, net) in [
         (run_ids[3], "clock_hours", 2, "92.60"),
         (run_ids[4], "roster_days", 1, "12.35"),
@@ -711,6 +742,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
             "review shows exact pay before writing",
             preview.contains("payroll-time-confirm")
                 && preview.contains(net)
+                && (basis != "clock_hours"
+                    || (preview.contains("7 h 32 min")
+                        && preview.contains(&employment.employee_number)))
                 && must(payroll.run_output(db, &manager, 1, id).await)?
                     .contributions
                     .is_empty(),
@@ -723,6 +757,19 @@ pub(super) async fn run(url: &str) -> Result<()> {
             grants
                 .set_direct(db, &admin, 1, key, Some(Direct::Deny))
                 .await?;
+            let refreshed = time
+                .update(LiveRequest {
+                    db,
+                    scope: &manager,
+                    credential: &manager.token,
+                    input: LiveInput::Refresh,
+                })
+                .await?
+                .html;
+            prove(
+                "refresh clears revoked time review",
+                !refreshed.contains("payroll-time-confirm") && !refreshed.contains("92.60"),
+            )?;
             let denied = send(db, &mut *time, &manager, json!({"type":"confirm_action"})).await?;
             prove(
                 "revoking time access also cancels reviewed earnings",

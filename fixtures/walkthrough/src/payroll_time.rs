@@ -1,6 +1,8 @@
 //! Worked-time fixtures for the payroll-runs page and operation walkthrough.
 use bilibi_database::{Db, Error, Result};
-use bilibi_people_attendance::{Attendance, ClockInput, EventType, NewShiftTemplate, RosterValue};
+use bilibi_people_attendance::{
+    Attendance, ClockInput, EventType, NewShiftTemplate, RosterValue, RuleChanges,
+};
 use bilibi_people_payroll::{NewEmployeeRate, Payroll};
 use bilibi_tenancy::Scope;
 use jiff::civil::{date, time};
@@ -18,6 +20,19 @@ pub(super) async fn prepare(
     employee: i64,
     item: i64,
 ) -> Result<()> {
+    attendance
+        .put_rules(
+            db,
+            manager,
+            1,
+            &RuleChanges {
+                timezone: Some("UTC".into()),
+                max_shift_hours: Some(12),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(failure)?;
     let shift = attendance
         .create_shift_template(
             db,
@@ -56,6 +71,22 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
+    let after_employment = date(2040, 6, 13);
+    attendance
+        .plan_roster_entry(
+            db,
+            manager,
+            1,
+            employee,
+            after_employment,
+            RosterValue::Shift(shift.id),
+        )
+        .await
+        .map_err(failure)?;
+    attendance
+        .publish_roster(db, manager, 1, after_employment, after_employment)
+        .await
+        .map_err(failure)?;
     // Two minutes at 0.15/hour is exactly 0.005, paid as 0.01. Pricing
     // rounded decimal hours instead would give 0.00499995, paid as zero.
     payroll
@@ -73,27 +104,36 @@ pub(super) async fn prepare(
         )
         .await
         .map_err(failure)?;
-    for month in [3, 4] {
-        for (day, clock, event) in [
-            (10, "09:00", EventType::In),
-            (10, "12:00", EventType::BreakIn),
-            (10, "12:30", EventType::BreakOut),
-            (10, "17:00", EventType::Out),
-            (12, "09:00", EventType::In),
-            (12, "09:02", EventType::Out),
-        ] {
-            let at = format!("2040-{month:02}-{day}T{clock}:00Z");
-            attendance
-                .record_clock(
-                    db,
-                    manager,
-                    1,
-                    employee,
-                    &ClockInput::new(&at, event, "proof", at.parse().map_err(failure)?),
-                )
-                .await
-                .map_err(failure)?;
-        }
+    for (at, event) in [
+        ("2040-03-10T09:00:00Z", EventType::In),
+        ("2040-03-10T12:00:00Z", EventType::BreakIn),
+        ("2040-03-10T12:30:00Z", EventType::BreakOut),
+        ("2040-03-10T17:00:00Z", EventType::Out),
+        ("2040-03-12T09:00:00Z", EventType::In),
+        ("2040-03-12T09:02:00Z", EventType::Out),
+        ("2040-04-10T06:00:00Z", EventType::In),
+        ("2040-04-10T08:00:00Z", EventType::BreakIn),
+        ("2040-04-10T08:30:00Z", EventType::BreakOut),
+        ("2040-04-10T10:30:00Z", EventType::Out),
+        ("2040-04-10T16:30:00Z", EventType::In),
+        ("2040-04-10T20:00:00Z", EventType::Out),
+        ("2040-04-12T09:00:00Z", EventType::In),
+        ("2040-04-12T09:02:00Z", EventType::Out),
+        ("2040-05-31T22:00:00Z", EventType::In),
+        ("2040-06-01T06:00:00Z", EventType::Out),
+        ("2040-06-01T05:00:00Z", EventType::In),
+        ("2040-06-01T13:00:00Z", EventType::Out),
+    ] {
+        attendance
+            .record_clock(
+                db,
+                manager,
+                1,
+                employee,
+                &ClockInput::new(at, event, "proof", at.parse().map_err(failure)?),
+            )
+            .await
+            .map_err(failure)?;
     }
     Ok(())
 }

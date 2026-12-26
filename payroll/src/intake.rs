@@ -205,14 +205,17 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let rate = replay::frozen_rate(
-            &run.snapshot,
+        if crate::time_pay::daily_time_evidence(
+            &input.source_key,
+            &input.evidence,
             input.employee_id,
-            input.item_id,
-            &date.to_string(),
-        )?
-        .unwrap_or_else(|| item.amount.clone());
-        replay::multiply(replay::decimal(&rate)?, input.units)?;
+            &date,
+        ) {
+            return Err(PayrollError::IntakeUnavailable);
+        }
+        let rates = replay::frozen_rates(&run.snapshot)?;
+        let rate = replay::frozen_rate(&rates, item, input.employee_id, &date);
+        replay::multiply(replay::decimal(rate)?, input.units)?;
         // Keys are unique across every run of the company, not only this run.
         let previous:Option<i64>=tx.sql().query_opt("SELECT id FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND source_key=$3",&[&scope.tenant(),&company,&input.source_key]).await?.map(|r|r.get(0));
         if let Some(id) = previous {

@@ -143,9 +143,9 @@ impl RunState {
                 "totals",
                 vec![
                     ("employee", "Employee"),
-                    ("net", "Net"),
                     ("earning", "Earnings"),
                     ("deduction", "Deductions"),
+                    ("net", "Net"),
                     ("employer", "Employer contribution"),
                     ("actions", "Actions"),
                 ],
@@ -221,12 +221,23 @@ impl RunState {
                             .payroll
                             .allowed(db, scope, company, bilibi_people_attendance::TIME_VIEW)
                             .await;
+                    let dates =
+                        crate::time_pay::run_dates(&output.run).map_err(|_| Error::Internal)?;
                     self.employees = self
                         .core
                         .workforce
-                        .employee_labels(&**db.get().await?, scope, company)
+                        .employees_working_during(&**db.get().await?, scope, company, dates)
                         .await
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|employee| {
+                            let id = employee.reference.stable_id.parse().ok()?;
+                            Some((
+                                id,
+                                format!("{} ({})", employee.display_name, employee.employee_number),
+                            ))
+                        })
+                        .collect();
                 }
                 self.prepared = self
                     .output
@@ -234,7 +245,13 @@ impl RunState {
                     .is_some_and(|output| prepared_by(output, scope.actor().user()));
             }
         }
-        if self.output.is_none() {
+        if self.output.is_none()
+            || (!self.can_time
+                && matches!(
+                    self.pending.as_ref().map(|p| &p.action),
+                    Some(Action::Time { .. })
+                ))
+        {
             self.pending = None;
         }
         Ok(())
@@ -316,6 +333,20 @@ impl RunState {
                 if self.companies.iter().any(|c| Some(c.id) == selected) {
                     self.company_id = selected;
                     self.run_id = None;
+                    self.pending = None;
+                    self.drafts.clear();
+                }
+                return Ok(());
+            }
+            "select_run" => {
+                self.load(db, scope).await?;
+                let selected = params::positive_id(payload.get("run_id").and_then(Value::as_str));
+                if self
+                    .setup
+                    .as_ref()
+                    .is_some_and(|s| s.runs.iter().any(|r| Some(r.id) == selected))
+                {
+                    self.run_id = selected;
                     self.pending = None;
                     self.drafts.clear();
                 }
