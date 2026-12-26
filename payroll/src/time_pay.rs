@@ -114,7 +114,7 @@ impl Payroll {
                 .find(|r| replay::in_force(r, day.employee_id, item.id, date))
                 .map_or(&item.amount, |r| &r.rate);
             let units = if hourly {
-                // Contribution units have six places. Their display precision differs from a unit price.
+                // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
                 bilibi_currency::Places::new(6)
                     .line(Decimal::from(minutes) / Decimal::from(60), Decimal::ONE)
                     .ok_or(PayrollError::DecimalRange)?
