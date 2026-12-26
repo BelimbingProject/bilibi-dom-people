@@ -130,7 +130,7 @@ pub enum LeaveError {
     TooFarBack,
     #[error("The chosen dates contain no working days.")]
     NoWorkingDays,
-    #[error("Another pending or approved request already covers part of these dates.")]
+    #[error("Another pending, booked or approved leave request already covers these dates.")]
     OverlappingRequest,
     #[error("The available balance does not cover this request.")]
     InsufficientBalance,

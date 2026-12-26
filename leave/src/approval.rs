@@ -1,5 +1,5 @@
-//! Workflow owns company leave approval rules, temporary cover, routing and
-//! votes. Leave owns balance cover, date-slot reservations and the ledger.
+//! Workflow owns company leave approval rules, routing and votes. Leave owns
+//! balance cover, date-slot reservations and the ledger.
 use crate::{Leave, LeaveError, APPROVAL_MANAGE, MODULE, REQUESTS_APPROVE, SELF_VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_people_workforce::authorization;
@@ -40,14 +40,14 @@ const LEAVE_CASE: ApprovalCase = ApprovalCase {
         ("leave_type", ApprovalFactKind::Code),
         ("quantity", ApprovalFactKind::Decimal),
     ],
-    relationships: &["manager"],
+    relationships: &[],
     required_capabilities: &[REQUESTS_APPROVE],
     distinct_stages: false,
     approval_reason: false,
     reason_characters: 500,
     reason_bytes: 2000,
     allow_preparer: false,
-    delegation: true,
+    delegation: false,
     forbid_impersonation: true,
     step_up: None,
 };
@@ -180,6 +180,23 @@ async fn load(sql: &Transaction<'_>, tenant: i64, id: i64, mode: Load) -> Result
     })
 }
 
+async fn authorize_active(
+    sql: &Transaction<'_>,
+    scope: &Scope,
+    company: i64,
+    keys: &[&str],
+) -> Result<()> {
+    let mut last = Error::Forbidden;
+    for key in keys {
+        match authorization::authorize_company(sql, scope, company, key).await {
+            Ok(summary) if !summary.archived => return Ok(()),
+            Ok(_) => return Err(Error::Forbidden),
+            Err(error) => last = refusal(error.into()),
+        }
+    }
+    Err(last)
+}
+
 async fn authorize_any(
     sql: &Transaction<'_>,
     scope: &Scope,
@@ -222,7 +239,8 @@ impl SubjectAdapter for Requests {
         op: Operation,
     ) -> OwnerFuture<'a, ()> {
         Box::pin(async move {
-            if scope.principal().is_some()
+            if scope.impersonator().is_some()
+                || scope.principal().is_some()
                 || !matches!(
                     op,
                     Operation::Read
@@ -391,7 +409,16 @@ impl ApprovalAdapter for Reviews {
                     )
                     .await
                 }
-                ApprovalAccess::Submit | ApprovalAccess::Recall => {
+                ApprovalAccess::Submit => {
+                    authorize_active(
+                        sql,
+                        scope,
+                        company,
+                        &[SELF_VIEW, REQUESTS_APPROVE, APPROVAL_MANAGE],
+                    )
+                    .await
+                }
+                ApprovalAccess::Recall => {
                     let summary = authorization::authorize_company(sql, scope, company, SELF_VIEW)
                         .await
                         .map_err(|e| refusal(e.into()))?;
@@ -400,7 +427,8 @@ impl ApprovalAdapter for Reviews {
                     }
                     Ok(())
                 }
-                ApprovalAccess::Decide | ApprovalAccess::Delegate => {
+                ApprovalAccess::Delegate => Err(Error::Forbidden),
+                ApprovalAccess::Decide => {
                     let summary =
                         authorization::authorize_company(sql, scope, company, REQUESTS_APPROVE)
                             .await
@@ -436,7 +464,10 @@ impl ApprovalAdapter for Reviews {
             let own = self.owns(sql, scope, company, subject).await?;
             match access {
                 ApprovalAccess::Submit => {
-                    if !own {
+                    let summary = authorization::authorize_company(sql, scope, company, SELF_VIEW)
+                        .await
+                        .map_err(|e| refusal(e.into()))?;
+                    if summary.archived || !own {
                         return Err(Error::Forbidden);
                     }
                     open(subject, false)?;
@@ -480,13 +511,13 @@ impl ApprovalAdapter for Reviews {
     }
     fn cover_candidate<'a>(
         &'a self,
-        sql: &'a Transaction<'_>,
-        scope: &'a Scope,
-        company: i64,
-        account: i64,
+        _: &'a Transaction<'_>,
+        _: &'a Scope,
+        _: i64,
+        _: i64,
         _: &'a AccountIdentity,
     ) -> OwnerFuture<'a, bool> {
-        Box::pin(self.reaches(sql, scope, company, account))
+        Box::pin(async { Ok(false) })
     }
     fn candidate<'a>(
         &'a self,
@@ -514,28 +545,13 @@ impl ApprovalAdapter for Reviews {
     }
     fn relationship<'a>(
         &'a self,
-        sql: &'a Transaction<'_>,
-        scope: &'a Scope,
-        subject: &'a Subject,
-        key: &'a str,
-        account: i64,
+        _: &'a Transaction<'_>,
+        _: &'a Scope,
+        _: &'a Subject,
+        _: &'a str,
+        _: i64,
     ) -> OwnerFuture<'a, bool> {
-        Box::pin(async move {
-            if key != "manager" {
-                return Err(Error::Invalid);
-            }
-            self.leave
-                .workforce
-                .is_supervisor_account(
-                    sql,
-                    scope,
-                    fact_i64(subject, "company")?,
-                    fact_i64(subject, "employee_id")?,
-                    account,
-                )
-                .await
-                .map_err(|e| refusal(e.into()))
-        })
+        Box::pin(async { Err(Error::Invalid) })
     }
     fn authorize_control<'a>(
         &'a self,

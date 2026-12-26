@@ -51,7 +51,7 @@ pub(crate) async fn publish(
                         label: "Reviewer".into(),
                         capability: bilibi_people_leave::REQUESTS_APPROVE.into(),
                         selector: bilibi_workflow::ApprovalSelector::Capability,
-                        delegation: true,
+                        delegation: false,
                         reminder_hours: None,
                         escalation_hours: None,
                         escalation: None,

@@ -124,6 +124,7 @@ impl Record {
                     .today(db, scope, self.company)
                     .await
                     .map_err(|_| Error::Invalid)?,
+                scope.user(),
             );
         if !self.can_cancel {
             self.confirm_cancel = false;

@@ -70,7 +70,10 @@ pub struct Request {
 }
 impl Request {
     /// Whether its employee can still cancel it, as My leave offers.
-    pub(crate) fn cancellable(&self, today: Date) -> bool {
+    pub(crate) fn cancellable(&self, today: Date, user: i64) -> bool {
+        if self.approval_pending && self.requested_by_user_id != user {
+            return false;
+        }
         self.status == "pending"
             || matches!(self.status.as_str(), "approved" | "booked") && self.starts_on > today
     }
@@ -176,6 +179,9 @@ impl Leave {
         company_id: i64,
         new: &NewRequest,
     ) -> Result<SubmittedRequest> {
+        if scope.impersonator().is_some() {
+            return Err(LeaveError::Unauthorized);
+        }
         crate::entries::serialize(tx.sql(), scope, company_id).await?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         let new = normalize(new)?;
@@ -445,6 +451,9 @@ impl Leave {
         company_id: i64,
         request_id: i64,
     ) -> Result<Request> {
+        if scope.impersonator().is_some() {
+            return Err(LeaveError::Unauthorized);
+        }
         crate::entries::serialize(tx.sql(), scope, company_id).await?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         let me = self
@@ -612,6 +621,9 @@ impl Leave {
         company_id: i64,
         request_id: i64,
     ) -> Result<Request> {
+        if scope.impersonator().is_some() {
+            return Err(LeaveError::Unauthorized);
+        }
         crate::entries::serialize(tx.sql(), scope, company_id).await?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         let me = self
@@ -625,26 +637,28 @@ impl Leave {
         match request.status.as_str() {
             "pending" => {
                 if request.approval_pending {
-                    if let Some(wf_id) = request.approval_request {
-                        let history = self
-                            .workflow
-                            .approval_history_on(tx.sql(), scope, wf_id, 0, 1)
-                            .await?;
-                        if history.request.state == "awaiting"
-                            && history.request.initiator == scope.user()
-                        {
-                            self.workflow
-                                .recall_approval_in(
-                                    tx,
-                                    scope,
-                                    wf_id,
-                                    history.request.version,
-                                    "Leave request cancelled.",
-                                )
-                                .await?;
-                            return lock(tx.sql(), scope, company_id, request_id).await;
-                        }
+                    let Some(wf_id) = request.approval_request else {
+                        return Err(LeaveError::NotCancellable);
+                    };
+                    let history = self
+                        .workflow
+                        .approval_history_on(tx.sql(), scope, wf_id, 0, 1)
+                        .await?;
+                    if history.request.state != "awaiting"
+                        || history.request.initiator != scope.user()
+                    {
+                        return Err(LeaveError::NotCancellable);
                     }
+                    self.workflow
+                        .recall_approval_in(
+                            tx,
+                            scope,
+                            wf_id,
+                            history.request.version,
+                            "Leave request cancelled.",
+                        )
+                        .await?;
+                    return lock(tx.sql(), scope, company_id, request_id).await;
                 }
             }
             "approved" | "booked" => {

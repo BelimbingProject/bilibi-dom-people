@@ -49,6 +49,7 @@ pub(super) struct My {
     can_approve: bool,
     approvers: Vec<String>,
     requests: Vec<Request>,
+    user: i64,
     today: Option<Date>,
     form: HashMap<String, String>,
     request_key: String,
@@ -69,6 +70,7 @@ impl My {
             can_approve: false,
             approvers: vec![],
             requests: vec![],
+            user: 0,
             today: None,
             form: HashMap::new(),
             request_key: uuid::Uuid::new_v4().to_string(),
@@ -124,6 +126,7 @@ impl My {
         rows_changed: bool,
     ) -> Result<()> {
         self.company_id = Self::company(scope);
+        self.user = scope.user();
         self.requires_approval = false;
         self.can_approve = false;
         self.approvers.clear();
@@ -291,7 +294,7 @@ impl My {
                         if let Some(r) = self
                             .requests
                             .iter()
-                            .find(|r| Some(r.id) == id && cancellable(r, self.today))
+                            .find(|r| Some(r.id) == id && cancellable(r, self.today, self.user))
                         {
                             self.pending = Some((company, r.id));
                         } else {
@@ -477,7 +480,7 @@ impl My {
                         "note",
                         Html::text(r.decision_note.as_deref().unwrap_or_default()),
                     );
-                if cancellable(r, self.today) {
+                if cancellable(r, self.today, self.user) {
                     flex.actions = action("cancel_request", "id", &r.id.to_string(), "Cancel")?;
                 }
                 rows.push(flex);
@@ -609,8 +612,8 @@ impl LiveState<Scope, Error> for My {
         })
     }
 }
-fn cancellable(r: &Request, today: Option<Date>) -> bool {
-    today.is_some_and(|today| r.cancellable(today))
+fn cancellable(r: &Request, today: Option<Date>, user: i64) -> bool {
+    today.is_some_and(|today| r.cancellable(today, user))
 }
 fn entry_label(kind: &str) -> &str {
     match kind {
@@ -633,9 +636,7 @@ fn self_refusal(error: &LeaveError) -> String {
         LeaveError::InsufficientBalance => {
             "The available balance does not cover this request.".into()
         }
-        LeaveError::OverlappingRequest => {
-            "Another pending or approved request already covers part of these dates.".into()
-        }
+        LeaveError::OverlappingRequest => error.to_string(),
         LeaveError::NoWorkingDays => "The chosen dates contain no working days.".into(),
         LeaveError::SpansLeaveYears => "A request must fall within one leave year.".into(),
         LeaveError::TooFarBack => "The start date is further back than requests may start.".into(),

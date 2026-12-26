@@ -135,7 +135,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             if request.status == "pending" && !request.approval_pending && requires_approval {
                 next.push("people.leave.request.send");
             }
-            if request.cancellable(today) {
+            if request.cancellable(today, scope.user()) {
                 next.push("people.leave.request.cancel");
             }
             row["next"] = json!(next);
