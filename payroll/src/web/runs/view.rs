@@ -319,37 +319,38 @@ impl RunState {
                     view.report = action("Generate report PDF", "generate_report", "", "")?;
                 }
             }
-            view.documents = self.tables["documents"].render(
-                "Documents",
-                output
-                    .documents
-                    .iter()
-                    .map(|d| {
-                        Ok(row("payroll-document", d.id)
-                            .slot("kind", Html::text(&d.kind))
-                            .slot(
-                                "employee",
-                                Html::text(&d.employee_id.map_or_else(
-                                    || "all employees".into(),
-                                    |id| id.to_string(),
-                                )),
-                            )
-                            .slot(
-                                "download",
-                                link(
-                                    &format!(
-                                        "/people/payroll/documents/{}?company_id={}",
-                                        d.artifact_id,
-                                        self.company_id.unwrap_or_default()
-                                    ),
-                                    "Download PDF",
-                                )?,
-                            ))
-                    })
-                    .collect::<Result<_>>()?,
-                "No documents generated.",
-                "payroll-no-documents",
-            )?;
+            view.documents =
+                self.tables["documents"].render(
+                    "Documents",
+                    output
+                        .documents
+                        .iter()
+                        .map(|d| {
+                            Ok(row("payroll-document", d.id)
+                                .slot("kind", Html::text(&d.kind))
+                                .slot(
+                                    "employee",
+                                    Html::text(&d.employee_id.map_or_else(
+                                        || "all employees".into(),
+                                        |id| id.to_string(),
+                                    )),
+                                )
+                                .slot(
+                                    "download",
+                                    link(
+                                        &format!(
+                                            "/people/payroll/documents/{}?company_id={}",
+                                            d.artifact_id,
+                                            self.company_id.unwrap_or_default()
+                                        ),
+                                        "Download PDF",
+                                    )?,
+                                ))
+                        })
+                        .collect::<Result<_>>()?,
+                    "No documents generated.",
+                    "payroll-no-documents",
+                )?;
         }
         view.render().map_err(|_| Error::Internal)
     }

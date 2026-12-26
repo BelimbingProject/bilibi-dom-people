@@ -130,7 +130,10 @@ impl State {
             overrides.push(
                 row("participation", index as i64)
                     .slot("name", Html::text(&self.employee_label(id)))
-                    .slot("choice", Html::text(&format!("{status} · {on}"))),
+                    .slot(
+                        "choice",
+                        Html::text(&format!("{} · {status} · {on}", BOOK.supplement.label)),
+                    ),
             );
         }
         if !overrides.is_empty() {
@@ -197,7 +200,7 @@ impl State {
                                 "participation",
                                 "record",
                                 "effective_on",
-                                "Recorded effective date",
+                                "Date of choice",
                             )
                             .kind(InputKind::Date)
                             .required(),
@@ -269,7 +272,7 @@ impl State {
                     "manual_share",
                     vec![],
                     picker,
-                    "Save scheme mapping",
+                    "Save manual share",
                 )?);
             }
         }
