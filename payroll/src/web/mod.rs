@@ -147,7 +147,23 @@ impl Table {
                 id,
                 labels
                     .iter()
-                    .map(|(key, label)| BuiltinColumn::new(key, label))
+                    .map(|(key, label)| {
+                        let column = BuiltinColumn::new(key, label);
+                        if matches!(
+                            *key,
+                            "units"
+                                | "rate"
+                                | "amount"
+                                | "earning"
+                                | "deduction"
+                                | "net"
+                                | "employer"
+                        ) {
+                            column.right()
+                        } else {
+                            column
+                        }
+                    })
                     .collect(),
             )
             .map_err(|_| Error::Internal)?,

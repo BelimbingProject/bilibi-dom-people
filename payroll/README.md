@@ -57,6 +57,18 @@ A pay item carries one rate for every employee; a per-employee rate overrides it
 
 A run freezes the rate versions effective in its period. Calculation prices each contribution at the employee's rate in force on that contribution's date, falling back to the item's rate when none applies. A later version supersedes an open-ended earlier one: creating it closes the earlier version the day before it starts. Any other overlap is refused. Later versions never rewrite a frozen run: its snapshot, lines and digest stay as they were. Read the history with `employee_rates` or `people.payroll.employee_rate.list`; the Payroll setup page lists it under Employee pay rates.
 
+## Pay for hours or days
+
+In **Payroll runs**, select a run, then choose employees, the time source and a frozen pay item under **Pay from attendance or shifts**. Review the amount and add the earnings. Each contribution is permanent. The review prevents adding the wrong people or rate to an immutable run.
+
+- **Clocked hours** and **Days worked** use complete attendance days. Check missing punches first. Clocked hours exclude paired breaks and gaps between shifts.
+- **Published shifts** use the roster as published, including overnight shifts on their start date. Rest days and unpublished entries do not count. Hourly pay excludes the scheduled break.
+- Daily pay counts one unit per local day. Hourly pay uses the exact whole minutes at the hourly rate divided by 60, rounded once per day to currency precision. The six-place hours shown as units are for display. Employee rates override the item on the dates they cover. There is no overtime premium.
+
+`people.payroll.run.add_time` checks Payroll view and manage plus `people.attendance.time.view`. The built-in Payroll and Tenant Owner roles include these permissions. A custom role needs the time permission to open employees' attendance. The company lock protects the import. A retry skips matching days. A different source, basis, item, run or duration for the same employee and date refuses the batch. A later change to a shift or clock cannot rewrite accepted earnings.
+
+The `payroll-runs` walkthrough covers published and draft shifts, breaks, hourly rounding and retries. The `people-agent` walkthrough checks the daily preview, a changed source and the saved pay.
+
 ## Accept contributions and calculate
 
 Give `intake` a `NewContribution` with an employment ID, frozen item ID, company-unique `source_key`, evidence reference, date, exact units and direction. Parse units from decimal text into `rust_decimal::Decimal`. Units must be greater than zero, below `100000000000000`, and have at most six nonzero fractional places. Directions are `earning`, `deduction` and `employer`. Evidence is a nonblank reference of up to 500 characters; Payroll does not verify the underlying source or infer eligibility.

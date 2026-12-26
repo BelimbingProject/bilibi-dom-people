@@ -40,7 +40,9 @@ A fact's local date is its instant in the company's attendance time zone. A shif
 | `ready_for_review` | a clock-in and a later clock-out within the maximum length, with `worked_minutes` |
 | `exception_pending` | no clock-in, a clock-out before the clock-in, or one past the maximum length (recorded, but the shift does not close) |
 
-Breaks, late time and overtime are not computed, and no payroll claim follows from this projection.
+The projection records the raw span. It makes no pay decision.
+
+`pay_days_on` reads time for selected working employees over an inclusive period on the caller's connection. It requires `people.attendance.time.view` and returns only the employment, local date, source record ID and minutes. For a published shift it deducts the template break, including a break window across midnight. A pending roster edit does not replace the publication. For a completed attendance day it adds closed clock intervals, excludes gaps and paired breaks, and counts whole minutes once at the end. An incomplete or ambiguous day has no payable duration. The payroll operation refuses that selection until the punches are resolved.
 
 A fact may carry coordinates (both or neither, within ±90 and ±180, kept to six decimals; `InvalidEvent` otherwise). The fact records the nearest active clocking location whose radius contains the point. When the company's `location_required` rule is on, a fact without coordinates is `LocationRequired` and one outside every active location is `OutsideClockingLocation`. Browser coordinates are browser-reported evidence, not proof against spoofing.
 
@@ -64,13 +66,14 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All live under the Authz domain `people`. Tenant Owner holds the six a person uses. Staff holds those except time clock setup, because the secret of a clock can record hours for any employee of its company. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All live under the Authz domain `people`. Tenant Owner holds the seven a person uses. Staff excludes payroll time and time clock setup, because the secret of a clock can record hours for any employee of its company. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
 | `people.attendance.self.view` | My attendance, self-clocking and own requests |
 | `people.attendance.rules.manage` | Rules, shift templates, clocking locations |
 | `people.attendance.roster.manage` | Rosters |
+| `people.attendance.time.view` | Read clocked time and published shifts for payroll |
 | `people.attendance.adjustments.approve` | Attendance approvals |
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
 | `people.attendance.clocks.manage` | Time clocks |
