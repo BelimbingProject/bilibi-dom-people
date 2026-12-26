@@ -39,7 +39,7 @@ A Workforce company read must be current before sources can be read or setup fro
 | `people.payroll.approve` | Independently approve or reject a calculation with a reason |
 | `people.payroll.attendance-mappings.manage` | Read and add Attendance mappings |
 
-Two built-in roles hold all four keys: **Payroll** and Tenant Owner. Staff holds none, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
+Two built-in roles hold all four keys and `people.attendance.time.view`: **Payroll** and Tenant Owner. Staff holds none of these payroll keys, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
 
 **To let someone run payroll, give them the Payroll role** on their page under Administration › Users. It works on its own or beside Staff; the person also needs a desk in the company. A run takes two people, because whoever prepared it cannot approve it.
 
@@ -59,21 +59,23 @@ A run freezes the rate versions effective in its period. Calculation prices each
 
 ## Pay for hours or days
 
-In **Payroll runs**, select a run, then choose employees, the time source and a frozen pay item under **Pay from attendance or shifts**. Review the amount and add the earnings. Each contribution is permanent. The review prevents adding the wrong people or rate to an immutable run.
+In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Select **Review pay** to check who is included, the pay item, the quantity and the total before choosing **Add permanently**.
 
-- **Clocked hours** and **Clocked days** use complete attendance days. Check missing punches first. Clocked hours exclude paired breaks and gaps between shifts.
-- **Published shifts** use the roster as published, including overnight shifts on their start date. Rest days and unpublished entries do not count. Hourly pay excludes the scheduled break and refuses overlapping published shifts, including across period boundaries.
-- Daily pay counts one unit per local day. Hourly pay uses the exact whole minutes at the hourly rate divided by 60, rounded once per day to currency precision. Stored six-place units are for reporting. The page shows hours and minutes. Employee rates override the item on the dates they cover. There is no overtime premium.
+- **Clocked hours** and **Clocked days** use complete attendance days. Resolve incomplete or overlapping clock records before importing.
+- **Published shifts by hour** and **Published shifts by day** use shift entries from the published roster. Publish any outstanding roster changes before reviewing pay. Resolve overlapping shifts before importing by hour.
+- Daily pay counts one unit per local day. Hourly pay multiplies the rate by the [payable whole minutes](../attendance/README.md#time-for-payroll), divides by 60 and rounds once per day to currency precision. The page shows hours and minutes. Stored contribution units keep decimal hours to six places. Employee rates override the item rate on the dates they cover. Hours use the regular rate throughout.
 
-`people.payroll.run.add_time` checks Payroll view and manage plus `people.attendance.time.view`. The built-in Payroll and Tenant Owner roles include these permissions. A custom role needs the time permission to open employees' attendance. The company lock protects the import. Agent commits require the preview's revision. A fresh preview skips matching days. A different source, basis, item, run or hourly duration for the same employee and date refuses the batch. Saved earnings identify the source and paid date without attendance or roster record IDs. Daily earnings omit clocked minutes. Intake checks each contribution against employment on its work date, including final pay after an employee leaves. A later change to a shift or clock cannot rewrite accepted earnings. New imports also refuse overlaps with shift spans recorded by earlier imports, including across runs and time sources. Existing earnings without recorded spans keep the employee and date duplicate check.
+`people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. AI Connect commits require the preview's revision. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
 
-The `payroll-runs` walkthrough covers published and draft shifts, breaks, hourly rounding and retries. The `people-agent` walkthrough checks the daily preview, a changed source and the saved pay.
+A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
+
+Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The preview includes the source record ID and minutes.
 
 ## Accept contributions and calculate
 
 Give `intake` a `NewContribution` with an employment ID, frozen item ID, company-unique `source_key`, evidence reference, date, exact units and direction. Parse units from decimal text into `rust_decimal::Decimal`. Units must be greater than zero, below `100000000000000`, and have at most six nonzero fractional places. Directions are `earning`, `deduction` and `employer`. Evidence is a nonblank reference of up to 500 characters; Payroll does not verify the underlying source or infer eligibility.
 
-The employee must have been eligible to work in the company on the contribution date. That date must also fall within both the frozen period and item version. Contributions can arrive before or after locking, until calculation. Repeating the same key and facts returns the original row; different facts or another run under that key return `ReplayConflict`. Replays after calculation are refused, matching Bilimbi.
+New contributions require [eligible employment](../workforce/README.md#reading-on-a-callers-connection) on the contribution date. That date must also fall within both the frozen period and item version. Contributions can arrive before or after locking, until calculation. Repeating an accepted key and facts returns the original row even if employment eligibility has since changed. Different facts or another run under that key return `ReplayConflict`. Replays after calculation are refused, matching Bilimbi.
 
 `intake_mapped` selects an item from the frozen Leave or Claims mapping using its source kind, source key and date. The contribution keeps its own replay key. `intake_attendance_allowance` selects a frozen allowance mapping by rule code and always records an earning at the mapped pay-item rate. An empty direction means earning; another direction returns `DirectionConflict`. The mapped browser and AI Connect forms take the source mapping selector. Only the direct intake form takes an item ID. The mapped facade calls replace any item ID on `NewContribution` with the frozen mapping.
 
@@ -89,7 +91,7 @@ A `version: 1` result was calculated before lines were rounded and holds twelve-
 
 ## Review a calculation
 
-Call `decide_run` with `approved` or `rejected` and a nonblank reason of up to 500 characters. `approve_run` and `reject_run` are convenience calls. The reviewer must have `people.payroll.approve` and must be someone who neither created nor locked the run, calculated it, nor authored any contribution. Both outcomes are final. The database enforces reviewer independence and refuses all output updates and deletes, contributions or entries after calculation, calculation before locking, and documents before approval.
+Payroll always requires independent approval before reports, payslips or the approval event become available. Payroll owns this decision. Call `decide_run` with `approved` or `rejected` and a nonblank reason of up to 500 characters. `approve_run` and `reject_run` are convenience calls. The reviewer must have `people.payroll.approve` and must be someone who neither created nor locked the run, calculated it, nor authored any contribution. Both outcomes are final. The database enforces reviewer independence and refuses all output updates and deletes, contributions or entries after calculation, calculation before locking, and documents before approval.
 
 ## Approval event: version 1
 
@@ -126,7 +128,7 @@ let document = payroll.read_document(&scope, company_id, &report.artifact_id).aw
 
 Generation requires both `people.payroll.manage` and `people.payroll.view`. Reads require `people.payroll.view`. Unapproved and rejected runs cannot produce documents. A report must have no employee selection; a payslip must select an employment ID present in the frozen calculation. Current employment changes do not rewrite approved history.
 
-`DocumentOwner` implements Base Artifacts `Owner` and `PdfOwner`. Its stable owner ID is `people/payroll`; its concrete Rust type name is persisted too. **Do not rename this adapter without a data migration.** The renderer re-reads the approved calculation, taking only the employee selection from its input. It prints the currency, digest, frozen lines and totals in Bilimbi's order and wording. Base Artifacts supplies the compact A4 pagination and deterministic PDF serializer. Repeated generation creates separate artifact and provenance IDs with identical PDF bytes.
+`DocumentOwner` implements Base Artifacts `Owner` and `PdfOwner`. Its stable owner ID is `people/payroll`; its concrete Rust type name is persisted too. **Do not rename this adapter without a data migration.** The renderer re-reads the approved calculation, taking only the employee selection from its input. It prints the currency, digest, frozen lines and totals, with minutes divided by 60 as the quantity on hourly lines. Base Artifacts supplies the compact A4 pagination and deterministic PDF serializer. Repeated generation creates separate artifact and provenance IDs with identical PDF bytes.
 
 Base Artifacts must have an effective private storage folder and retention period. An explicitly cleared `artifacts.storage_root` (empty string) or `artifacts.retention_days` (`null`) refuses generation. Configure them through Global settings; Payroll adds no storage setting of its own. Other Base limits, including maximum document size, also apply.
 
@@ -144,7 +146,7 @@ Document provenance and audit evidence remain after the bytes expire or are purg
 
 ## Agent operations
 
-AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses every field the commit reads and shows the row it would save; run operations also check that the run (or the period being frozen) exists in the company and show its period, currency and lock state, so an unknown `run_id` is refused at plan time instead of at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses the write's inputs. Existing run operations check the company and show period, currency and lock state. The [time import](#pay-for-hours-or-days) instead shows the earnings to be added and the revision needed at commit. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
 
 ## What AI Connect reads
 
@@ -194,4 +196,4 @@ Lock setup, Calculate permanently, and both final decisions require confirmation
 
 Contributions, frozen result lines, employee totals and documents use shared FlexTables with column selection, reordering and compact rows. Results show the calculated figures in full (at the currency's decimals for a version 2 result) with the replay digest; its PDF documents group thousands. Approved runs expose Generate report PDF and one payslip action per employee total. These actions submit to the shared `people.payroll.report.generate` and `people.payroll.payslip.generate` operations, which reserve the PDF in `prepare` before linking provenance inside the write transaction. Document links use the existing authorized download route. Read-only access keeps the results and downloads visible and explains who can accept contributions and calculate.
 
-The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture and creates its employment through the Workforce facade, then exercises all three intake calls, replay conflicts, decimal errors, cancelled and altered confirmations, revoked permissions, self-approval refusal, independent approval and rejection, and report/payslip downloads. It leaves a third frozen run ready for browser interaction.
+The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, independent approval and rejection, and report/payslip downloads. The `people-agent` walkthrough exercises the time import's preview and commit path.

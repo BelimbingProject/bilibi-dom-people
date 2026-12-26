@@ -122,7 +122,9 @@ impl Payroll {
                 problem(&match source {
                     TimeSource::Clock => format!("Check the punches on {date} before adding time."),
                     TimeSource::Roster { .. } => {
-                        format!("Check the overlapping published shift on {date} before adding time.")
+                        format!(
+                            "Check the overlapping published shift on {date} before adding time."
+                        )
                     }
                 })
             })?;
@@ -206,7 +208,9 @@ impl Payroll {
                 TimeSource::Clock => {
                     "Check that each selected employee clocked in during this period."
                 }
-                TimeSource::Roster { .. } => "Publish shifts for each selected employee in this period.",
+                TimeSource::Roster { .. } => {
+                    "Publish shifts for each selected employee in this period."
+                }
             }));
         }
         let expected = replay::digest(&json!([

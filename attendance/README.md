@@ -13,6 +13,7 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 | `record_clock` | none, see below | Records one clock fact for a working employee and projects the day; returns the `ClockEvent` |
 | `list_days` | none | The 31 most recent days of one working employee, newest first (`Day`) |
 | `self_days` | `people.attendance.self.view` | The same for the signed-in account's own linked working employee, resolved now; an unlinked account is `NotLinked` |
+| `pay_days_on` | `people.attendance.time.view` | [Clock and roster time for payroll](#time-for-payroll), read on the caller's connection |
 | `list_shift_templates` | none | The company's shift templates, active first then by code |
 | `create_shift_template` | `people.attendance.rules.manage` | Adds one (`NewShiftTemplate`); refusals are `Invalid` field errors |
 | `set_shift_template_status` | `people.attendance.rules.manage` | `active` or `retired`, else `InvalidStatus`; another company's or missing is `NotFound` |
@@ -32,19 +33,23 @@ Every operator write authorizes its capability on every call through the Workfor
 
 `record_clock` is idempotent by company, source and key: a replay with the same employee, type, instant and actor answers the recorded event, and one with different facts is `EventKeyConflict`. The key is 1 to 160 bytes and the source 1 to 32 (`InvalidEvent` otherwise); the type is `in`, `out`, `break_in` or `break_out`; the instant is kept to the second.
 
-A fact's local date is its instant in the company's attendance time zone. A shift belongs to the day of its clock-in: a clock-in opens its own local date; any other event closes the previous day's open shift instead when it falls within the company's maximum shift length of that shift's clock-in, else it lands on its own date. The day is projected from its ordered events: each shift is checked against the maximum separately. The first clock-in and the last clock-out give the raw worked span.
+A fact's local date is its instant in the company's attendance time zone. A clock-in opens its own local date. Other punches go to that date if it has an open shift. Otherwise they go to the previous date if its latest in/out punch is a clock-in within the maximum shift length. They stay on their own date if neither condition applies. The projection checks each shift against the maximum separately.
 
 | Day status | When |
 | --- | --- |
-| `in_progress` | a clock-in and no clock-out yet; reads as `exception_pending` once the maximum shift length has passed |
-| `ready_for_review` | a clock-in and a later clock-out within the maximum length, with `worked_minutes` |
-| `exception_pending` | no clock-in, a clock-out before the clock-in, or one past the maximum length (recorded, but the shift does not close) |
-
-The projection records the raw span. It makes no pay decision.
-
-`pay_days_on` reads time for selected working employees over an inclusive period on the caller's connection. It requires `people.attendance.time.view` and returns only the employment, local date, source record ID and minutes. For a published shift it deducts the template break, including a break window across midnight. Hourly roster pay checks for overlaps with other published shifts, including adjacent dates outside the period. A pending roster edit does not replace the publication. For a completed attendance day it uses the recorded status instead of applying a later shift limit. It adds closed clock intervals, excludes gaps and paired breaks, and counts whole minutes once at the end. An incomplete or ambiguous day has no payable duration. The payroll operation refuses that selection until the punches are resolved.
+| `in_progress` | Valid punch sequence with a shift still open. The day read shows `exception_pending` once the maximum shift length has elapsed since the day's first clock-in. |
+| `ready_for_review` | All shifts close with a later clock-out within the maximum length. `worked_minutes` is the raw span from first clock-in to last clock-out. |
+| `exception_pending` | Invalid sequence, such as an unmatched clock-out, a second clock-in before a clock-out, or a shift beyond the maximum length. The punches remain recorded. |
 
 A fact may carry coordinates (both or neither, within ±90 and ±180, kept to six decimals; `InvalidEvent` otherwise). The fact records the nearest active clocking location whose radius contains the point. When the company's `location_required` rule is on, a fact without coordinates is `LocationRequired` and one outside every active location is `OutsideClockingLocation`. Browser coordinates are browser-reported evidence, not proof against spoofing.
+
+### Time for payroll
+
+`pay_days_on` returns the employment, local date, source record ID, optional whole minutes and shift spans as pairs of Unix timestamps in seconds. It returns only dates in the [eligible employment range](../workforce/README.md#reading-on-a-callers-connection) inside the requested period.
+
+Clock time uses the recorded day status and checks the punch sequence. It sums closed shifts, subtracts paired breaks, excludes gaps between shifts and truncates to whole minutes once per day. Incomplete or ambiguous punches leave the minutes unavailable. Published shift time uses the template on the published roster entry, deducts the scheduled break and assigns overnight shifts to their start date. The current company time zone resolves roster spans to instants.
+
+Clock time and hourly roster time check for overlaps, including rows on the adjacent dates outside the period. Spans describe the full shift from start to end, including breaks, so Payroll can [compare shifts against accepted earnings](../payroll/README.md#pay-for-hours-or-days).
 
 ## Shift templates and clocking locations
 
@@ -66,7 +71,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All live under the Authz domain `people`. Tenant Owner holds the seven a person uses. Staff excludes payroll time and time clock setup, because the secret of a clock can record hours for any employee of its company. Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
+All live under the Authz domain `people`. Tenant Owner holds every human-facing Attendance capability. Staff can manage rules, rosters, adjustments and allowances and use self-service. The time read is also granted to the [Payroll role](../payroll/README.md#permissions-and-writes). Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
 
 | Capability | Opens |
 | --- | --- |
