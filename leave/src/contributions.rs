@@ -1,6 +1,6 @@
 //! What Leave adds to the shared catalogs (Bilimbi
 //! `Bilimbi.People.Leave.Contributions`): the module descriptor with its
-//! three migrations and facade service, the three capabilities under the
+//! four migrations and facade service, the four capabilities under the
 //! `people` Authz domain (and the verb `approve`, which Base does not
 //! declare), and the three company settings. The menu leaves land with their
 //! pages (PL3, PL4).

@@ -595,8 +595,10 @@ impl Leave {
         Ok(())
     }
 
-    /// Cancels one's own pending request at any time, or booked/approved leave
-    /// before its start. Cancelling booked or approved leave restores balance.
+    /// Cancels one's own pending Workflow request by recalling the waiting
+    /// round when this account opened it, a pre-upgrade pending request with
+    /// no Workflow round, or booked/approved leave before its start.
+    /// Cancelling booked or approved leave restores balance.
     pub async fn cancel_request(
         &self,
         db: &mut Db,
