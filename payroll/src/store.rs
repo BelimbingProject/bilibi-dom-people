@@ -77,7 +77,7 @@ impl Kind {
                 "direction",
             ],
             Self::Calculation => &["run_id", "snapshot", "digest"],
-            Self::Decision => &["run_id", "outcome", "reason"],
+            Self::Decision => &["run_id", "outcome", "reason", "actor_name"],
             Self::Entry => &[
                 "run_id",
                 "contribution_id",

@@ -1,4 +1,4 @@
-//! Bilimbi Payroll.DocumentOwner: re-read approved frozen data before rendering.
+//! Bilimbi Payroll.DocumentOwner: re-read final frozen data before rendering.
 //! Keep the owner ID and this concrete type's name stable: Artifacts persists both.
 use crate::{
     replay,
@@ -51,7 +51,7 @@ impl Owner for DocumentOwner {
                 return Ok(());
             }
             let run = reference.and_then(reference_run).ok_or(Error::NotFound)?;
-            client.query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome='approved'", &[&scope.tenant(), &company.get(), &run])
+            client.query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome IN ('approved','finished')", &[&scope.tenant(), &company.get(), &run])
                 .await?.ok_or(Error::NotFound)?;
             Ok(())
         })
@@ -193,7 +193,7 @@ impl DocumentOwner {
             .await?;
         let run = reference_run(reference).ok_or(PayrollError::NotFound)?;
         // One statement reads a consistent view of the immutable approved result.
-        let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome='approved'", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
+        let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome IN ('approved','finished')", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
         let mut result: FrozenResult =
             serde_json::from_value(row.get(2)).map_err(|_| PayrollError::InvalidDocument)?;
         match (reference.kind.as_str(), employee) {
@@ -291,7 +291,7 @@ impl Payroll {
         self.guard(tx, scope, company, MANAGE).await?;
         self.authorize(tx.sql(), scope, company, VIEW).await?;
         store::run_for_update(tx.sql(), scope, company, run).await?;
-        if tx.sql().query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome='approved'", &[&scope.tenant(), &company, &run]).await?.is_none() {
+        if tx.sql().query_opt("SELECT id FROM people_payroll_decisions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND outcome IN ('approved','finished')", &[&scope.tenant(), &company, &run]).await?.is_none() {
             return Err(PayrollError::NotFound);
         }
         store::insert(
@@ -334,7 +334,7 @@ impl Payroll {
         tx.commit().await?;
         Ok(document)
     }
-    /// Every read re-proves current authority and the approved run. Artifacts
+    /// Every read re-proves current authority and the finished run. Artifacts
     /// also checks expiry, lifecycle, private file mode, length and SHA-256.
     pub async fn read_document(
         &self,

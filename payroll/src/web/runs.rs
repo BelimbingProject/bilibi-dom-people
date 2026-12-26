@@ -2,29 +2,13 @@
 mod time;
 mod view;
 use super::*;
-use crate::{RunOutput, APPROVE};
+use crate::RunOutput;
 use bilibi_database::Db;
 use bilibi_ui::{Choice, ErrorSummary};
 use rust_decimal::Decimal;
 
-/// Whether this person prepared any part of the run, so cannot approve it.
-/// Display only: `decide_run` excludes the same people inside its transaction.
-fn prepared_by(output: &RunOutput, person: i64) -> bool {
-    output.run.created_by_actor_id == person
-        || output.run.locked_by_actor_id == Some(person)
-        || output
-            .calculation
-            .as_ref()
-            .is_some_and(|calculation| calculation.created_by_actor_id == person)
-        || output
-            .contributions
-            .iter()
-            .any(|contribution| contribution.created_by_actor_id == person)
-}
-
 pub(crate) const PAGES: &str = "people/payroll.run_pages";
 const MANAGE_REFUSED_ACTION: &str = "change this company's payroll runs";
-const APPROVE_REFUSED_ACTION: &str = "approve this company's payroll runs";
 pub(crate) struct Runs(Arc<Core>);
 impl Runs {
     pub(crate) fn new(
@@ -75,15 +59,11 @@ struct Confirmation {
 }
 enum Action {
     Lock,
-    Calculate,
+    Calculate(i64),
     Time {
         value: Value,
         total: String,
         detail: String,
-    },
-    Decide {
-        outcome: String,
-        reason: String,
     },
 }
 struct RunState {
@@ -94,10 +74,9 @@ struct RunState {
     setup: Option<Setup>,
     output: Option<RunOutput>,
     can_manage: bool,
-    can_approve: bool,
+    policy: Option<i64>,
     can_time: bool,
     employees: std::collections::BTreeMap<i64, String>,
-    prepared: bool,
     flash: Flash,
     drafts: HashMap<String, Draft>,
     tables: HashMap<&'static str, Table>,
@@ -171,8 +150,7 @@ impl RunState {
             can_manage: false,
             can_time: false,
             employees: Default::default(),
-            can_approve: false,
-            prepared: false,
+            policy: None,
             flash: Flash::default(),
             drafts: HashMap::new(),
             tables,
@@ -195,8 +173,7 @@ impl RunState {
         self.can_manage = false;
         self.can_time = false;
         self.employees.clear();
-        self.can_approve = false;
-        self.prepared = false;
+        self.policy = None;
         if let Some(company) = self
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
@@ -204,7 +181,6 @@ impl RunState {
             self.setup = self.core.payroll.setup(db, scope, company).await.ok();
             if self.setup.is_some() {
                 self.can_manage = self.core.payroll.allowed(db, scope, company, MANAGE).await;
-                self.can_approve = self.core.payroll.allowed(db, scope, company, APPROVE).await;
                 if let Some(run) = self.run_id {
                     self.output = self
                         .core
@@ -243,10 +219,23 @@ impl RunState {
                         .await
                         .map_err(|_| Error::Internal)?;
                 }
-                self.prepared = self
-                    .output
-                    .as_ref()
-                    .is_some_and(|output| prepared_by(output, scope.actor().user()));
+                if self.can_manage
+                    && self.output.as_ref().is_some_and(|o| {
+                        o.run.locked_at.is_some()
+                            && o.decision.is_none()
+                            && !o.calculation.as_ref().is_some_and(|c| c.approval_pending)
+                    })
+                {
+                    let c = db.get_mut_to_read().await?;
+                    let tx = c.transaction().await?;
+                    match self.core.payroll.policy_on(&tx, scope, company).await {
+                        Ok(id) => self.policy = Some(id),
+                        Err(_) => self.flash.error(
+                            "Check this company’s payroll approval rule before finishing the run.",
+                        ),
+                    }
+                    tx.commit().await?;
+                }
             }
         }
         if self.output.is_none()
@@ -260,19 +249,9 @@ impl RunState {
         }
         Ok(())
     }
-    async fn authorized(
-        &mut self,
-        db: &bilibi_database::Db,
-        scope: &Scope,
-        approve: bool,
-    ) -> Option<(i64, i64)> {
+    async fn authorized(&mut self, db: &bilibi_database::Db, scope: &Scope) -> Option<(i64, i64)> {
         if let Some(company) = self.company_id {
-            if self
-                .core
-                .payroll
-                .allowed(db, scope, company, if approve { APPROVE } else { MANAGE })
-                .await
-            {
+            if self.core.payroll.allowed(db, scope, company, MANAGE).await {
                 if let Some(run) = self.run_id {
                     return Some((company, run));
                 }
@@ -281,11 +260,8 @@ impl RunState {
             }
         }
         self.pending = None;
-        self.flash.error(&bilibi_ui::forbidden(if approve {
-            APPROVE_REFUSED_ACTION
-        } else {
-            MANAGE_REFUSED_ACTION
-        }));
+        self.flash
+            .error(&bilibi_ui::forbidden(MANAGE_REFUSED_ACTION));
         None
     }
     fn outcome(&mut self, event: &str, result: crate::Result<()>) {
@@ -299,14 +275,9 @@ impl RunState {
                 self.flash
                     .error("Check the contribution fields and exact decimal units.");
             }
-            Err(PayrollError::Unauthorized) => {
-                self.flash
-                    .error(&bilibi_ui::forbidden(if event == "decide" {
-                        APPROVE_REFUSED_ACTION
-                    } else {
-                        MANAGE_REFUSED_ACTION
-                    }))
-            }
+            Err(PayrollError::Unauthorized) => self
+                .flash
+                .error(&bilibi_ui::forbidden(MANAGE_REFUSED_ACTION)),
             Err(PayrollError::Failed(_) | PayrollError::ArtifactFailed(_)) => self
                 .flash
                 .error("Payroll action could not be completed. Try again."),
@@ -365,17 +336,7 @@ impl RunState {
             );
             return Ok(());
         }
-        let approve = match event.as_str() {
-            "decide" => true,
-            "confirm_action" => matches!(
-                self.pending.as_ref().map(|p| &p.action),
-                Some(Action::Decide { .. })
-            ),
-            "add_time" | "intake" | "intake_mapped" | "intake_attendance" | "prepare_lock"
-            | "calculate" | "generate_report" | "generate_payslip" => false,
-            _ => return Err(Error::Invalid),
-        };
-        let Some((company, run)) = self.authorized(db, scope, approve).await else {
+        let Some((company, run)) = self.authorized(db, scope).await else {
             return Ok(());
         };
         match event.as_str() {
@@ -386,7 +347,7 @@ impl RunState {
                     Err(e) => self.outcome("add_time", Err(e)),
                 }
             }
-            "prepare_lock" | "calculate" | "decide" => {
+            "prepare_lock" | "calculate" => {
                 self.load(db, scope).await?;
                 let action = match event.as_str() {
                     "prepare_lock"
@@ -397,33 +358,7 @@ impl RunState {
                     {
                         Some(Action::Lock)
                     }
-                    "calculate"
-                        if self.output.as_ref().is_some_and(|o| {
-                            o.run.locked_at.is_some() && o.calculation.is_none()
-                        }) =>
-                    {
-                        Some(Action::Calculate)
-                    }
-                    "decide"
-                        if self
-                            .output
-                            .as_ref()
-                            .is_some_and(|o| o.calculation.is_some() && o.decision.is_none()) =>
-                    {
-                        let draft = Draft::read(payload, "decision");
-                        let outcome = draft.get("outcome").to_owned();
-                        let reason = draft.get("reason").trim().to_owned();
-                        self.drafts.insert("decide".into(), draft);
-                        if !matches!(outcome.as_str(), "approved" | "rejected")
-                            || reason.is_empty()
-                            || reason.chars().count() > 500
-                        {
-                            self.outcome("decide", Err(PayrollError::InvalidDecision));
-                            None
-                        } else {
-                            Some(Action::Decide { outcome, reason })
-                        }
-                    }
+                    "calculate" => self.policy.map(Action::Calculate),
                     _ => {
                         self.outcome(&event, Err(PayrollError::RunUnavailable));
                         None
@@ -450,21 +385,9 @@ impl RunState {
                                 "people.payroll.run.lock",
                                 serde_json::json!({"company_id": company, "run_id": run}),
                             ),
-                            Action::Calculate => (
+                            Action::Calculate(policy) => (
                                 "people.payroll.run.calculate",
-                                serde_json::json!({"company_id": company, "run_id": run}),
-                            ),
-                            Action::Decide { outcome, reason } => (
-                                if outcome == "approved" {
-                                    "people.payroll.run.approve"
-                                } else {
-                                    "people.payroll.run.reject"
-                                },
-                                serde_json::json!({
-                                    "company_id": company,
-                                    "run_id": run,
-                                    "reason": reason,
-                                }),
+                                serde_json::json!({"company_id": company, "run_id": run, "expected_policy":policy}),
                             ),
                         };
                         let result = self
@@ -493,7 +416,7 @@ impl RunState {
                     self.drafts.remove("add_time");
                     self.flash.success("Time added to payroll.");
                 } else {
-                    self.outcome(if approve { "decide" } else { &event }, result);
+                    self.outcome(&event, result);
                 }
             }
             "intake" | "intake_mapped" | "intake_attendance" => {
@@ -591,7 +514,7 @@ impl RunState {
     }
     fn field(&self, event: &str, namespace: &str, key: &str, label: &str) -> Field {
         let mut field = Field::in_form(namespace, key)
-            .id(if matches!(event, "intake" | "decide") {
+            .id(if event == "intake" {
                 format!("{namespace}_{key}")
             } else {
                 format!("{event}_{key}")

@@ -1,10 +1,12 @@
-//! Bilimbi Payroll.calculate, run_output and independent final decisions.
+//! Bilimbi Payroll.calculate, run_output and Workflow submission.
 use crate::{
     replay,
     store::{self, Kind},
     *,
 };
-use bilibi_database::{Db, MutationTransaction};
+use bilibi_database::{Change, Db, MutationTransaction};
+use bilibi_principal_directory::{PrincipalKind, PrincipalRef, Query};
+use bilibi_workflow::ApprovalOutcome;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -22,7 +24,10 @@ impl Payroll {
             .mutations
             .begin(c, scope.mutation_context("people.payroll.calculate"))
             .await?;
-        match self.calculate_in(&mut tx, scope, company, run_id).await? {
+        match self
+            .calculate_in(&mut tx, scope, company, run_id, None)
+            .await?
+        {
             Applied::Wrote(calculation) => {
                 tx.commit().await?;
                 Ok(calculation)
@@ -39,6 +44,7 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         run_id: i64,
+        expected: Option<i64>,
     ) -> Result<Applied<Calculation>> {
         self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
@@ -46,9 +52,20 @@ impl Payroll {
             return Err(PayrollError::RunNotLocked);
         }
         if let Some(previous) =
-            store::one_for_run(tx.sql(), scope, company, Kind::Calculation, run_id).await?
+            store::one_for_run::<Calculation>(tx.sql(), scope, company, Kind::Calculation, run_id)
+                .await?
         {
-            return Ok(Applied::Unchanged(previous));
+            if previous.approval_pending
+                || store::one_for_run::<Decision>(tx.sql(), scope, company, Kind::Decision, run_id)
+                    .await?
+                    .is_some()
+            {
+                return Ok(Applied::Unchanged(previous));
+            }
+            // A pre-upgrade calculation or a recalled request still needs submission.
+            return self
+                .submit_calculation(tx, scope, company, &run, previous, expected)
+                .await;
         }
         let inputs: Vec<Contribution> =
             store::for_run(tx.sql(), scope, company, Kind::Contribution, run_id).await?;
@@ -75,7 +92,8 @@ impl Payroll {
             json!({"run_id":run_id,"snapshot":snapshot,"digest":digest}),
         )
         .await?;
-        Ok(Applied::Wrote(calculation))
+        self.submit_calculation(tx, scope, company, &run, calculation, expected)
+            .await
     }
     pub async fn run_output(
         &self,
@@ -109,77 +127,112 @@ impl Payroll {
         tx.commit().await?;
         Ok(output)
     }
-    /// Approve or reject once with a reason. Author, locker, calculator and
-    /// every contribution author are excluded, even with APPROVE permission.
-    pub async fn decide_run(
+    pub(super) async fn policy_on(
         &self,
-        db: &mut Db,
+        sql: &tokio_postgres::Transaction<'_>,
         scope: &Scope,
         company: i64,
-        run_id: i64,
-        outcome: &str,
-        reason: &str,
-    ) -> Result<Decision> {
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(c, scope.mutation_context("people.payroll.decide_run"))
+    ) -> Result<i64> {
+        let policy = self
+            .workflow
+            .optional_approval_submission_policy_on(sql, scope, approval::CASE_KEY, company)
             .await?;
-        let decision = self
-            .decide_run_in(&mut tx, scope, company, run_id, outcome, reason)
-            .await?;
-        tx.commit().await?;
-        Ok(decision)
+        Ok(policy.map_or(0, |(id, _)| id))
     }
-    pub(crate) async fn decide_run_in(
+    async fn submit_calculation(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+        mut calculation: Calculation,
+        expected: Option<i64>,
+    ) -> Result<Applied<Calculation>> {
+        let case = approval::CASE_KEY;
+        let policy = self.policy_on(tx.sql(), scope, company).await?;
+        if expected.is_some_and(|id| id != policy) {
+            return Err(PayrollError::RuleChanged);
+        }
+        if policy != 0 {
+            let key = format!("payroll:{}:{}", run.id, calculation.approval_round);
+            let request = self
+                .workflow
+                .submit_approval_in(tx, scope, case, run.id, &key, calculation.approval_request)
+                .await?;
+            link(tx, scope, company, &mut calculation, Some(request), true).await?;
+        } else {
+            self.finish(tx, scope, company, run, &calculation, "finished", "")
+                .await?;
+        }
+        Ok(Applied::Wrote(calculation))
+    }
+
+    pub(super) async fn apply_review(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company: i64,
         run_id: i64,
+        outcome: ApprovalOutcome,
+        reason: &str,
+    ) -> Result<()> {
+        self.guard(
+            tx,
+            scope,
+            company,
+            if outcome == ApprovalOutcome::Recalled {
+                MANAGE
+            } else {
+                APPROVE
+            },
+        )
+        .await?;
+        let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
+        let mut calculation =
+            store::one_for_run::<Calculation>(tx.sql(), scope, company, Kind::Calculation, run_id)
+                .await?
+                .filter(|c| c.approval_pending)
+                .ok_or(PayrollError::NotDecidable)?;
+        let request = calculation.approval_request;
+        link(tx, scope, company, &mut calculation, request, false).await?;
+        let outcome = match outcome {
+            ApprovalOutcome::Recalled => return Ok(()),
+            ApprovalOutcome::Approved => "approved",
+            ApprovalOutcome::Rejected => "rejected",
+        };
+        self.finish(tx, scope, company, &run, &calculation, outcome, reason)
+            .await
+    }
+
+    async fn finish(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+        calculation: &Calculation,
         outcome: &str,
         reason: &str,
-    ) -> Result<Decision> {
-        self.guard(tx, scope, company, APPROVE).await?;
-        if !matches!(outcome, "approved" | "rejected")
-            || reason.trim().is_empty()
-            || reason.trim().chars().count() > 500
-        {
-            return Err(PayrollError::InvalidDecision);
-        }
-        let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
-        let calculation: Calculation =
-            store::one_for_run(tx.sql(), scope, company, Kind::Calculation, run_id)
-                .await?
-                .ok_or(PayrollError::NotDecidable)?;
-        let actor = scope.actor().user();
-        if actor == run.created_by_actor_id
-            || Some(actor) == run.locked_by_actor_id
-            || actor == calculation.created_by_actor_id
-            || store::one_for_run::<Decision>(tx.sql(), scope, company, Kind::Decision, run_id)
-                .await?
-                .is_some()
-        {
-            return Err(PayrollError::NotDecidable);
-        }
-        if tx.sql().query_one("SELECT EXISTS(SELECT 1 FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND run_id=$3 AND created_by_actor_id=$4)",&[&scope.tenant(),&company,&run_id,&actor]).await?.get::<_,bool>(0) {return Err(PayrollError::NotDecidable);}
-        let payload = if outcome == "approved" {
-            self.step_up
-                .require(scope, STEP_UP_APPROVE, &format!("run:{run_id}"))
-                .await?;
-            Some(approved_payload(company, &run, &calculation)?)
-        } else {
-            None
-        };
-        let decision = store::insert(
+    ) -> Result<()> {
+        let run_id = run.id;
+        let principal = PrincipalRef::new(PrincipalKind::User, scope.actor().user())
+            .map_err(|_| Error::Invalid)?;
+        let name = self
+            .directory
+            .rank(tx.sql(), scope, &[principal], &Query::default())
+            .await
+            .map_err(|_| Error::Internal)?
+            .label(principal);
+        let _: Decision = store::insert(
             tx,
             scope,
             company,
             Kind::Decision,
-            json!({"run_id":run_id,"outcome":outcome,"reason":reason.trim()}),
+            json!({"run_id":run_id,"outcome":outcome,"reason":reason.trim(),"actor_name":name}),
         )
         .await?;
-        if let Some(payload) = payload {
+        if outcome != "rejected" {
+            let payload = approved_payload(company, run, calculation)?;
             self.events
                 .record(
                     tx,
@@ -192,30 +245,30 @@ impl Payroll {
                 )
                 .await?;
         }
-        Ok(decision)
+        Ok(())
     }
-    pub async fn approve_run(
-        &self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        company: i64,
-        run: i64,
-        reason: &str,
-    ) -> Result<Decision> {
-        self.decide_run(db, scope, company, run, "approved", reason)
-            .await
-    }
-    pub async fn reject_run(
-        &self,
-        db: &mut bilibi_database::Db,
-        scope: &Scope,
-        company: i64,
-        run: i64,
-        reason: &str,
-    ) -> Result<Decision> {
-        self.decide_run(db, scope, company, run, "rejected", reason)
-            .await
-    }
+}
+
+async fn link(
+    tx: &mut MutationTransaction<'_>,
+    scope: &Scope,
+    company: i64,
+    calc: &mut Calculation,
+    request: Option<i64>,
+    pending: bool,
+) -> Result<()> {
+    let (tenant, id) = (scope.tenant(), calc.id);
+    let old = json!({"approval_request":calc.approval_request,"approval_pending":calc.approval_pending,"approval_round":calc.approval_round});
+    let round = calc.approval_round + i64::from(!pending);
+    tx.mutate(move |sql|Box::pin(async move {
+        if sql.execute("UPDATE people_payroll_calculations SET approval_request=$4, approval_pending=$5, approval_round=$6 WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND approval_pending<>$5", &[&tenant,&company,&id,&request,&pending,&round]).await?!=1 {return Err(Error::Conflict);}
+        let new=json!({"approval_request":request,"approval_pending":pending,"approval_round":round});
+        Ok(((),vec![Change{kind:Kind::Calculation.table().into(),id,old,new}]))
+    })).await?;
+    calc.approval_request = request;
+    calc.approval_pending = pending;
+    calc.approval_round = round;
+    Ok(())
 }
 fn approved_payload(company: i64, run: &Run, calculation: &Calculation) -> Result<Value> {
     let mut components: BTreeMap<(String, String), Decimal> = BTreeMap::new();

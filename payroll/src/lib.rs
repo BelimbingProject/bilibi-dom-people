@@ -3,6 +3,7 @@
 mod agent;
 mod agent_input;
 mod agent_reads;
+mod approval;
 mod calculation;
 mod contributions;
 mod documents;
@@ -43,6 +44,8 @@ pub(crate) enum Applied<T> {
 }
 /// Resolve through SERVICE. Every call uses the sealed caller's scope.
 pub struct Payroll {
+    workflow: Arc<bilibi_workflow::Engine>,
+    directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     step_up: Arc<bilibi_step_up::StepUp>,

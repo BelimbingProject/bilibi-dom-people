@@ -3,7 +3,7 @@
 //! and the facade checks it again.
 use crate::{
     agent::{facade, refusal, run_plan},
-    Payroll, PayrollError, RunOutput, APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
+    Payroll, PayrollError, RunOutput, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{Channels, Handler, Operation, OperationFuture};
 use bilibi_database::Db;
@@ -91,7 +91,7 @@ pub(super) const RUN: Operation = Operation {
         schema["required"] = json!(["run_id"]);
         schema
     },
-    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount appear once calculated), totals [{employee_id, employee, earning, deduction, net, employer}], decision, documents and next."),
+    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount appear once calculated), totals [{employee_id, employee, earning, deduction, net, employer}], decision, approval_request, documents and next."),
     handler: Handler::Read(&RUN_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -336,7 +336,12 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
         answer["decision"] = json!(output
             .decision
             .as_ref()
-            .map(|decision| json!({"outcome": decision.outcome, "reason": decision.reason, "decided_at": decision.inserted_at})));
+            .map(|decision| json!({"outcome": decision.outcome, "by":decision.actor_name,"reason": decision.reason, "decided_at": decision.inserted_at})));
+        answer["approval_request"] = json!(output
+            .calculation
+            .as_ref()
+            .filter(|c| c.approval_pending)
+            .and_then(|c| c.approval_request));
         answer["documents"] = json!(documents);
         answer["next"] = json!(next(payroll, db, scope, company.id, &output).await);
         Ok(answer.into())
@@ -352,7 +357,6 @@ async fn next(
     company: i64,
     output: &RunOutput,
 ) -> Vec<&'static str> {
-    let me = scope.user();
     let run = &output.run;
     let mut next = vec![];
     if payroll.allowed(db, scope, company, MANAGE).await {
@@ -370,33 +374,23 @@ async fn next(
                 "people.payroll.run.intake_attendance",
                 "people.payroll.run.lock",
             ]);
-        } else if output.calculation.is_none() && !output.contributions.is_empty() {
+        } else if output.decision.is_none()
+            && !output
+                .calculation
+                .as_ref()
+                .is_some_and(|c| c.approval_pending)
+            && !output.contributions.is_empty()
+        {
             next.push("people.payroll.run.calculate");
         } else if output
             .decision
             .as_ref()
-            .is_some_and(|d| d.outcome == "approved")
+            .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"))
         {
             next.extend([
                 "people.payroll.payslip.generate",
                 "people.payroll.report.generate",
             ]);
-        }
-    }
-    if let Some(calculation) = output
-        .calculation
-        .as_ref()
-        .filter(|_| output.decision.is_none())
-    {
-        let prepared = run.created_by_actor_id == me
-            || run.locked_by_actor_id == Some(me)
-            || calculation.created_by_actor_id == me
-            || output
-                .contributions
-                .iter()
-                .any(|c| c.created_by_actor_id == me);
-        if !prepared && payroll.allowed(db, scope, company, APPROVE).await {
-            next.extend(["people.payroll.run.approve", "people.payroll.run.reject"]);
         }
     }
     next

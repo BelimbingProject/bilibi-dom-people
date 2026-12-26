@@ -47,9 +47,9 @@ pub enum PayrollError {
     NoContributions,
     #[error("Payroll action refused: :employee_not_found")]
     EmployeeNotFound,
-    #[error("Payroll action refused: :invalid_decision")]
-    InvalidDecision,
-    #[error("Payroll action refused: :not_decidable")]
+    #[error("Review the current approval rule before finishing payroll.")]
+    RuleChanged,
+    #[error("Open the latest payroll run to check its status.")]
     NotDecidable,
     #[error("The amount exceeds the exact decimal range. Reduce the units or rate.")]
     DecimalRange,
