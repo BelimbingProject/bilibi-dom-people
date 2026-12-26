@@ -717,6 +717,32 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )?;
         send(db, &mut *time, &manager, json!({"type":"cancel_action"})).await?;
         send(db, &mut *time, &manager, add.clone()).await?;
+        if basis == "clock_hours" {
+            let key = bilibi_people_attendance::TIME_VIEW;
+            use bilibi_authz::grants::Direct;
+            grants
+                .set_direct(db, &admin, 1, key, Some(Direct::Deny))
+                .await?;
+            let denied = send(db, &mut *time, &manager, json!({"type":"confirm_action"})).await?;
+            prove(
+                "revoking time access also cancels reviewed earnings",
+                !denied.contains("id=\"time-pay\"")
+                    && must(payroll.run_output(db, &manager, 1, id).await)?
+                        .contributions
+                        .is_empty(),
+            )?;
+            grants
+                .set_direct(
+                    db,
+                    &admin,
+                    1,
+                    key,
+                    Some(Direct::Allow(bilibi_authz::Reach::All)),
+                )
+                .await?;
+            time = mount(db, &pages, &manager, id).await?;
+            send(db, &mut *time, &manager, add.clone()).await?;
+        }
         let receipt = send(
             db,
             &mut *time,

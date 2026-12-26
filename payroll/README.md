@@ -61,7 +61,7 @@ A run freezes the rate versions effective in its period. Calculation prices each
 
 In **Payroll runs**, select a run, then choose employees, the time source and a frozen pay item under **Pay from attendance or shifts**. Review the amount and add the earnings. Each contribution is permanent. The review prevents adding the wrong people or rate to an immutable run.
 
-- **Clocked hours** and **Days worked** use complete attendance days. Check missing punches first. Clocked hours exclude paired breaks and gaps between shifts.
+- **Clocked hours** and **Clocked days** use complete attendance days. Check missing punches first. Clocked hours exclude paired breaks and gaps between shifts.
 - **Published shifts** use the roster as published, including overnight shifts on their start date. Rest days and unpublished entries do not count. Hourly pay excludes the scheduled break.
 - Daily pay counts one unit per local day. Hourly pay uses the exact whole minutes at the hourly rate divided by 60, rounded once per day to currency precision. The six-place hours shown as units are for display. Employee rates override the item on the dates they cover. There is no overtime premium.
 
