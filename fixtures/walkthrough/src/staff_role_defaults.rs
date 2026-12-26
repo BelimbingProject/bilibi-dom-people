@@ -605,6 +605,11 @@ async fn run_proof(url: &str) -> Result<()> {
             "only Tenant Owner and Tenant Admin hold people.leave.approval.manage by default",
         )?;
         check(
+            bilibi_authz::holds(&**conn, &ada, "workflow.approvals.view").await?
+                && bilibi_authz::holds(&**conn, &dana, "workflow.approvals.view").await?,
+            "People manager and Tenant Admin hold workflow.approvals.view to open Workflow leave requests and rules",
+        )?;
+        check(
             !bilibi_authz::holds_owner_authority(&**conn, &dana, ada_user).await?,
             "Tenant Admin is not outranked by People manager",
         )?;

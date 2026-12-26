@@ -21,7 +21,6 @@ pub(super) struct Approvals {
     user: i64,
     own_employee: Option<i64>,
     can_manage_rules: bool,
-    opens_inbox: bool,
     approval_off: bool,
     table: Table,
     flash: Flash,
@@ -38,7 +37,6 @@ impl Approvals {
             user: 0,
             own_employee: None,
             can_manage_rules: false,
-            opens_inbox: false,
             approval_off: false,
             table: Table::new(
                 "leave-approvals",
@@ -59,7 +57,6 @@ impl Approvals {
         self.user = scope.user();
         self.own_employee = None;
         self.can_manage_rules = false;
-        self.opens_inbox = super::opens_workflow_inbox(db, scope).await?;
         self.approval_off = false;
         {
             let client = db.get().await?;
@@ -148,15 +145,11 @@ impl Approvals {
                         } else {
                             "View approval"
                         };
-                        if self.opens_inbox {
-                            render(&ActionLink {
-                                href: &format!("/workflow/approvals/{wf_id}"),
-                                body: Html::text(label),
-                                ..ActionLink::default()
-                            })?
-                        } else {
-                            super::request_link(company, r.id, label.into(), self.workspace)?
-                        }
+                        render(&ActionLink {
+                            href: &format!("/workflow/approvals/{wf_id}"),
+                            body: Html::text(label),
+                            ..ActionLink::default()
+                        })?
                     }
                     _ => super::request_link(company, r.id, "Details".into(), self.workspace)?,
                 };

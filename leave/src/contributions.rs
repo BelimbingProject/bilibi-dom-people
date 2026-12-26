@@ -103,6 +103,8 @@ inventory::submit! {
 // modules"). `view` and `manage` are verbs Base already declares; `approve`
 // is not, so Leave declares it (the vocabulary refuses a key whose last
 // segment no module declared). Bilimbi grants none of these to a seed role.
+const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
+
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/leave.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
@@ -115,10 +117,24 @@ inventory::submit! {
         ],
         roles: &[
             bilibi_authz::RoleDefinition::extension("tenant_owner", &CAPABILITIES),
-            bilibi_authz::RoleDefinition::extension("tenant_admin", &CAPABILITIES),
+            bilibi_authz::RoleDefinition::extension(
+                "tenant_admin",
+                &[
+                    APPROVAL_MANAGE,
+                    SELF_VIEW,
+                    REQUESTS_APPROVE,
+                    POLICIES_MANAGE,
+                    WORKFLOW_APPROVALS_VIEW,
+                ],
+            ),
             bilibi_authz::RoleDefinition::extension(
                 bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
-                &[SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE],
+                &[
+                    SELF_VIEW,
+                    REQUESTS_APPROVE,
+                    POLICIES_MANAGE,
+                    WORKFLOW_APPROVALS_VIEW,
+                ],
             ),
             bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, POLICIES_MANAGE]),
         ],
@@ -166,7 +182,6 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("confirm_cancel","people.leave.request.cancel"),
         ("confirm_record","people.leave.request.cancel"),
         ("send_for_approval","people.leave.request.send"),
-        ("decide_record","people.leave.request.decide"),
     ], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 
