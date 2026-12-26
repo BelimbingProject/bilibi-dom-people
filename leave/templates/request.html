@@ -1,4 +1,4 @@
-{# Common home for Bilimbi Leave request facts and decisions. #}
+{# Common home for Bilimbi Leave request facts and Workflow status. #}
 {% import "components.html" as ui %}
 {% import "feedback.html" as feedback %}
 {% import "workspace.html" as workspace %}
@@ -7,7 +7,8 @@
 {% call workspace::announce(kind="people/leave",record_id=id) %}{% endcall %}
 {% call ui::page(id="leave-request",variant=bilibi_ui::PageVariant::Detail) %}
 {% call ui::back_link(href=back) %}{% endcall %}
-{% call ui::header() %}Leave request{% endcall %}
-{{ facts }}{{ actions }}{{ confirmation }}
+{% call ui::header(actions=actions) %}Leave request{% endcall %}
+{% call ui::card(id="leave-request-card") %}{{ facts }}{% endcall %}
+{{ confirmation }}
 {% endcall %}
 </div>

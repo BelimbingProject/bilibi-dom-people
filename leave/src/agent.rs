@@ -151,7 +151,6 @@ struct RequestInput {
     hours: Option<String>,
     reason: Option<String>,
     request_key: Option<String>,
-    note: Option<String>,
 }
 impl RequestInput {
     fn new_request(&self) -> bilibi_agent_api::Result<crate::NewRequest> {
@@ -203,29 +202,36 @@ impl WriteHandler for RequestWrite {
         Box::pin(async move {
             let input: RequestInput =
                 serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
-            let cap = if matches!(self.0, "submit" | "cancel") {
-                crate::SELF_VIEW
-            } else {
-                crate::REQUESTS_APPROVE
-            };
             bilibi_people_workforce::authorization::authorize_company_proof(
                 client,
                 scope,
                 input.company_id,
-                cap,
+                crate::SELF_VIEW,
             )
             .await
             .map_err(LeaveError::from)
             .map_err(refusal)?;
             let leave = facade()?;
             let connection = client.sql_client().await?;
+            let tx = client.transaction().ok_or(Error::Internal)?;
+            let requires_approval = leave
+                .approval_policy_on(tx, scope, input.company_id)
+                .await
+                .map_err(refusal)?
+                != 0;
             let record = if self.0 == "submit" {
                 let request = input.new_request()?;
                 let summary = leave
                     .self_summary_on(connection, scope, input.company_id, None)
                     .await
                     .map_err(refusal)?;
-                json!({"leave_year":summary.leave_year,"leave_type_id":request.leave_type_id,"starts_on":request.starts_on.to_string(),"ends_on":request.ends_on.to_string()})
+                json!({
+                    "leave_year": summary.leave_year,
+                    "leave_type_id": request.leave_type_id,
+                    "starts_on": request.starts_on.to_string(),
+                    "ends_on": request.ends_on.to_string(),
+                    "requires_approval": requires_approval,
+                })
             } else {
                 let row = leave
                     .request_on(
@@ -236,11 +242,13 @@ impl WriteHandler for RequestWrite {
                     )
                     .await
                     .map_err(refusal)?;
-                if self.0 != "cancel" && row.request.status != "pending" {
-                    return Err(refusal(LeaveError::NotPending));
-                }
-                if self.0 == "reject" && input.note.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                    return Err(refusal(LeaveError::NoteRequired));
+                if self.0 == "send" {
+                    if row.request.status != "pending" {
+                        return Err(refusal(LeaveError::NotPending));
+                    }
+                    if !row.request.approval_pending && !requires_approval {
+                        return Err(refusal(LeaveError::LegacyReviewRequired));
+                    }
                 }
                 json!(row)
             };
@@ -277,19 +285,13 @@ impl WriteHandler for RequestWrite {
                         )
                         .await
                 }
-                action => {
+                _ => {
                     leave
-                        .decide_request_in(
+                        .send_legacy_request_in(
                             tx,
                             scope,
                             input.company_id,
                             input.request_id.ok_or(Error::Invalid)?,
-                            if action == "approve" {
-                                crate::Decision::Approve
-                            } else {
-                                crate::Decision::Reject
-                            },
-                            input.note.as_deref(),
                         )
                         .await
                 }
@@ -301,8 +303,8 @@ impl WriteHandler for RequestWrite {
 }
 fn request_schema(submit: bool) -> Value {
     json!({"type":"object","required":if submit{vec!["company_id","leave_type_id","starts_on","ends_on","request_key"]}else{vec!["company_id","request_id"]},"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.leave.my.get (your own) or people.leave.request.list (waiting for you)."},"leave_type_id":{"type":"integer","minimum":1,"description":"leave_type.id of an active type in people.leave.my.get."},
-        "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"note":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160,"description":"Any new text for this request; repeat it only to retry the same one."}
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.leave.my.get."},"leave_type_id":{"type":"integer","minimum":1,"description":"leave_type.id of an active type in people.leave.my.get."},
+        "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160,"description":"Any new text for this request; repeat it only to retry the same one."}
     }})
 }
 macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$cap:ident $(, say: [$($say:literal),+])?) => {
@@ -310,11 +312,9 @@ macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$c
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/leave.request_operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions {operations:&[
     crate::agent_reads::MY,
-    crate::agent_reads::WAITING,
-    request_operation!("people.leave.request.submit","Submit a leave request","submit",SELF_VIEW, say: ["apply for leave", "take a day off", "book a holiday or sick leave"]),
+    request_operation!("people.leave.request.submit","Book or submit a leave request","submit",SELF_VIEW, say: ["apply for leave", "book leave", "take a day off", "book a holiday or sick leave"]),
     request_operation!("people.leave.request.cancel","Cancel a leave request","cancel",SELF_VIEW),
-    request_operation!("people.leave.request.approve","Approve a leave request","approve",REQUESTS_APPROVE, say: ["let someone take leave"]),
-    request_operation!("people.leave.request.reject","Reject a leave request","reject",REQUESTS_APPROVE),
+    request_operation!("people.leave.request.send","Send a pre-upgrade leave request for approval","send",SELF_VIEW),
 ],guides:&[]}) }
 pub(super) fn page_error(error: bilibi_agent_api::Error) -> LeaveError {
     match error {
@@ -325,12 +325,19 @@ pub(super) fn page_error(error: bilibi_agent_api::Error) -> LeaveError {
                 LeaveError::SelfApproval,
                 LeaveError::NotPending,
                 LeaveError::NotCancellable,
+                LeaveError::LegacyReviewRequired,
                 LeaveError::NoteRequired,
                 LeaveError::YearClosed,
                 LeaveError::CompanyArchived,
                 LeaveError::NotLinked,
                 LeaveError::EmployeeUnavailable,
                 LeaveError::LeaveTypeUnavailable,
+                LeaveError::InsufficientBalance,
+                LeaveError::OverlappingRequest,
+                LeaveError::NoWorkingDays,
+                LeaveError::SpansLeaveYears,
+                LeaveError::TooFarBack,
+                LeaveError::RequestKeyConflict,
             ] {
                 if fields
                     .values()

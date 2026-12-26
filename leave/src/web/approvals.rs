@@ -1,13 +1,14 @@
-//! Bilimbi Leave approvals is a shortcut queue into the common request home.
+//! Bilimbi Leave approvals is a shortcut queue into Workflow decisions and the
+//! common request home.
 use super::{dates, quantity, render, row, type_name, unit, Core, Flash, Table};
-use crate::{LeaveType, PendingRequest, REQUESTS_APPROVE};
+use crate::{LeaveType, PendingRequest, APPROVAL_MANAGE, REQUESTS_APPROVE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Choice, EmptyState, FilterToolbar, Html, ToolbarControl,
+    params, ActionLink, Button, Choice, EmptyState, FilterToolbar, Html, ToolbarControl,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -17,6 +18,10 @@ pub(super) struct Approvals {
     companies: Vec<CompanySummary>,
     requests: Vec<PendingRequest>,
     types: Vec<LeaveType>,
+    user: i64,
+    own_employee: Option<i64>,
+    can_manage_rules: bool,
+    approval_off: bool,
     table: Table,
     flash: Flash,
     pub(super) workspace: bool,
@@ -29,6 +34,10 @@ impl Approvals {
             companies: vec![],
             requests: vec![],
             types: vec![],
+            user: 0,
+            own_employee: None,
+            can_manage_rules: false,
+            approval_off: false,
             table: Table::new(
                 "leave-approvals",
                 "approvals_grid",
@@ -44,17 +53,24 @@ impl Approvals {
             workspace: false,
         })
     }
-    pub(super) async fn load(&mut self, db: &Db, scope: &Scope, changed: bool) -> Result<()> {
-        let client = db.get().await?;
-        self.companies =
-            authorization::company_choices(&**client, scope, REQUESTS_APPROVE, self.company_id)
-                .await
-                .unwrap_or_default();
+    pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope, changed: bool) -> Result<()> {
+        self.user = scope.user();
+        self.own_employee = None;
+        self.can_manage_rules = false;
+        self.approval_off = false;
+        {
+            let client = db.get().await?;
+            self.companies =
+                authorization::company_choices(&**client, scope, REQUESTS_APPROVE, self.company_id)
+                    .await
+                    .unwrap_or_default();
+        }
         if self.company_id.is_none() {
             self.company_id = scope
                 .current_company()
                 .map(|id| id.get())
-                .filter(|id| self.companies.iter().any(|c| c.id == *id));
+                .filter(|id| self.companies.iter().any(|c| c.id == *id))
+                .or_else(|| self.companies.first().map(|c| c.id));
         }
         self.requests.clear();
         self.types.clear();
@@ -75,6 +91,37 @@ impl Approvals {
                 .list_types(db, scope, company)
                 .await
                 .unwrap_or_default();
+            {
+                let client = db.get().await?;
+                self.own_employee = self
+                    .core
+                    .leave
+                    .workforce
+                    .linked_employee(&**client, scope, company)
+                    .await
+                    .ok()
+                    .flatten();
+                self.can_manage_rules =
+                    authorization::allowed(&**client, scope, company, APPROVAL_MANAGE).await;
+            }
+            if self.requests.is_empty() {
+                self.approval_off = if self.can_manage_rules {
+                    matches!(
+                        self.core
+                            .leave
+                            .workflow
+                            .approval_policy(db, scope, crate::approval::CASE_KEY, company)
+                            .await,
+                        Err(Error::NotFound)
+                    )
+                } else {
+                    self.core
+                        .leave
+                        .requires_approval(db, scope, company)
+                        .await
+                        .is_ok_and(|on| !on)
+                };
+            }
         }
         if changed {
             self.table
@@ -83,12 +130,30 @@ impl Approvals {
         Ok(())
     }
     pub(super) fn render(&self) -> Result<String> {
+        let company = self.company_id.unwrap_or(0);
         let rows = self
             .requests
             .iter()
             .map(|row_| {
                 let r = &row_.request;
-                Ok(row("leave-approval", r.id)
+                let review = match r.approval_request {
+                    Some(wf_id) if r.approval_pending => {
+                        let label = if r.requested_by_user_id != self.user
+                            && self.own_employee != Some(r.employee_id)
+                        {
+                            "Review"
+                        } else {
+                            "View approval"
+                        };
+                        render(&ActionLink {
+                            href: &format!("/workflow/approvals/{wf_id}"),
+                            body: Html::text(label),
+                            ..ActionLink::default()
+                        })?
+                    }
+                    _ => super::request_link(company, r.id, "Details".into(), self.workspace)?,
+                };
+                let mut flex = row("leave-approval", r.id)
                     .slot(
                         "employee",
                         Html::text(row_.employee_name.as_deref().unwrap_or("—")),
@@ -96,12 +161,7 @@ impl Approvals {
                     .slot("type", Html::text(type_name(&self.types, r.leave_type_id)))
                     .slot(
                         "dates",
-                        super::request_link(
-                            self.company_id.unwrap_or(0),
-                            r.id,
-                            dates(r),
-                            self.workspace,
-                        )?,
+                        super::request_link(company, r.id, dates(r), self.workspace)?,
                     )
                     .slot(
                         "quantity",
@@ -110,12 +170,25 @@ impl Approvals {
                     .slot(
                         "reason",
                         Html::text(r.reason.as_deref().unwrap_or_default()),
-                    ))
+                    );
+                flex.actions = review;
+                Ok(flex)
             })
             .collect::<Result<Vec<_>>>()?;
-        View {
-            flash: self.flash.map(),
-            filters: render(&FilterToolbar::new(
+        let mut empty = if self.approval_off {
+            EmptyState::missing("Approval is off for new leave requests.", "")
+        } else {
+            EmptyState::missing("No leave requests are waiting for a decision.", "")
+        };
+        if self.approval_off && self.can_manage_rules {
+            empty.action = render(&Button {
+                href: "/workflow/approval-rules",
+                body: Html::text("Approval rules"),
+                ..Button::default()
+            })?;
+        }
+        let filters = if self.companies.len() > 1 {
+            render(&FilterToolbar::new(
                 "leave-queue-company",
                 vec![ToolbarControl::select(
                     "leave-queue-company-id",
@@ -127,12 +200,14 @@ impl Approvals {
                         .map(|c| Choice::new(&c.name, c.id.to_string()))
                         .collect(),
                 )],
-            ))?,
-            table: self.table.render(
-                "Pending requests",
-                rows,
-                EmptyState::missing("No leave requests are waiting for a decision.", ""),
-            )?,
+            ))?
+        } else {
+            Html::EMPTY
+        };
+        View {
+            flash: self.flash.map(),
+            filters,
+            table: self.table.render("Pending requests", rows, empty)?,
         }
         .render()
         .map_err(|_| Error::Internal)

@@ -1,6 +1,6 @@
 //! What Leave adds to the shared catalogs (Bilimbi
 //! `Bilimbi.People.Leave.Contributions`): the module descriptor with its
-//! three migrations and facade service, the three capabilities under the
+//! four migrations and facade service, the four capabilities under the
 //! `people` Authz domain (and the verb `approve`, which Base does not
 //! declare), and the three company settings. The menu leaves land with their
 //! pages (PL3, PL4).
@@ -14,14 +14,21 @@ use std::sync::Arc;
 
 /// Sees and requests one's own leave (`/people/leave/my`).
 pub const SELF_VIEW: &str = "people.leave.self.view";
-/// Sees a company's pending requests and decides them (`/people/leave/requests`).
+/// Sees a company's pending requests and decides them through Workflow (`/people/leave/requests`).
 pub const REQUESTS_APPROVE: &str = "people.leave.requests.approve";
+/// Publishes or turns off a company's leave approval rule (`/workflow/approval-rules`).
+pub const APPROVAL_MANAGE: &str = "people.leave.approval.manage";
 /// Edits a company's leave year, rules, types and policies, grants
 /// entitlements, records ledger entries and runs carry-forward
 /// (`/people/leave/policies`).
 pub const POLICIES_MANAGE: &str = "people.leave.policies.manage";
 /// Every Leave capability.
-pub const CAPABILITIES: [&str; 3] = [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE];
+pub const CAPABILITIES: [&str; 4] = [
+    APPROVAL_MANAGE,
+    SELF_VIEW,
+    REQUESTS_APPROVE,
+    POLICIES_MANAGE,
+];
 
 /// The month a company's leave year begins (1 to 12; default January).
 pub const YEAR_START_MONTH_KEY: &str = "people.leave.year_start_month";
@@ -46,24 +53,29 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &[
             "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids",
-            "base/settings", "base/tenancy", "base/datetime", "base/queue", "base/menu", "base/ui", "core/company",
+            "base/principal_directory", "base/settings", "base/tenancy", "base/datetime", "base/queue",
+            "base/menu", "base/ui", "base/workflow", "core/company",
             "people/settings", "people/workforce", "people/reference_data",
         ],
         migrations: &[
             ("people-leave-001-core", include_str!("../migrations/001-core.sql")),
             ("people-leave-002-applications", include_str!("../migrations/002-applications.sql")),
             ("people-leave-003-carry-forward-skips", include_str!("../migrations/003-carry-forward-skips.sql")),
+            ("people-leave-004-workflow", include_str!("../migrations/004-workflow.sql")),
         ],
         services: &[Service {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Leave {
+                    workflow: services.get(bilibi_workflow::SERVICE)?,
+                    directory: services.get("base/principal_directory.directory")?,
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
                     settings: services.get("base/settings.store")?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                     reference_data: services.get(bilibi_people_reference_data::SERVICE)?,
                     queue: services.get("base/queue.store")?,
                 });
+                crate::approval::bind(facade.clone(), services.get("base/tenancy.authentication")?)?;
                 crate::agent::bind(facade.clone())?;
                 Ok(facade)
             },
@@ -91,17 +103,38 @@ inventory::submit! {
 // modules"). `view` and `manage` are verbs Base already declares; `approve`
 // is not, so Leave declares it (the vocabulary refuses a key whose last
 // segment no module declared). Bilimbi grants none of these to a seed role.
+const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
+
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/leave.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
         verbs: &["approve"],
-        capabilities: &[C::tenant(SELF_VIEW), C::tenant(REQUESTS_APPROVE), C::tenant(POLICIES_MANAGE)],
+        capabilities: &[
+            C::tenant(APPROVAL_MANAGE),
+            C::tenant(SELF_VIEW),
+            C::tenant(REQUESTS_APPROVE),
+            C::tenant(POLICIES_MANAGE),
+        ],
         roles: &[
             bilibi_authz::RoleDefinition::extension("tenant_owner", &CAPABILITIES),
-            bilibi_authz::RoleDefinition::extension("tenant_admin", &CAPABILITIES),
+            bilibi_authz::RoleDefinition::extension(
+                "tenant_admin",
+                &[
+                    APPROVAL_MANAGE,
+                    SELF_VIEW,
+                    REQUESTS_APPROVE,
+                    POLICIES_MANAGE,
+                    WORKFLOW_APPROVALS_VIEW,
+                ],
+            ),
             bilibi_authz::RoleDefinition::extension(
                 bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
-                &CAPABILITIES,
+                &[
+                    SELF_VIEW,
+                    REQUESTS_APPROVE,
+                    POLICIES_MANAGE,
+                    WORKFLOW_APPROVALS_VIEW,
+                ],
             ),
             bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, POLICIES_MANAGE]),
         ],
@@ -145,8 +178,10 @@ inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, crate::worker::WO
 
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::web::PAGES, contracts: &[
-        ("submit_request","people.leave.request.submit"),("confirm_cancel","people.leave.request.cancel"),
-        ("confirm_record","people.leave.request.cancel"),("confirm_record","people.leave.request.approve"),("confirm_record","people.leave.request.reject"),
+        ("submit_request","people.leave.request.submit"),
+        ("confirm_cancel","people.leave.request.cancel"),
+        ("confirm_record","people.leave.request.cancel"),
+        ("send_for_approval","people.leave.request.send"),
     ], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 

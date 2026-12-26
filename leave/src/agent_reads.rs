@@ -10,7 +10,7 @@ use bilibi_tenancy::Scope;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const REQUEST_STATUSES: [&str; 4] = ["pending", "approved", "rejected", "cancelled"];
+const REQUEST_STATUSES: [&str; 5] = ["pending", "booked", "approved", "rejected", "cancelled"];
 /// Who stored a request, which no Leave page names.
 const STAMPS: [&str; 3] = [
     "requested_by_user_id",
@@ -19,22 +19,21 @@ const STAMPS: [&str; 3] = [
 ];
 
 static MY_READ: PageRead = PageRead::new(MODULE, my);
-static WAITING_READ: PageRead =
-    PageRead::opened_by(MODULE, "people.leave.request.approve", waiting);
+static WAITING_READ: PageRead = PageRead::opened_by(MODULE, "people.leave.request.decide", waiting);
 static POLICY_READ: PageRead =
     PageRead::opened_by(MODULE, "people.leave.policy.type.create", policies);
 
 pub(super) const MY: Operation = Operation {
     key: "people.leave.my.get",
     title: "My leave: balances, types and requests",
-    summary: "The signed-in person's leave balances, the leave types they can ask for, their requests and this year's balance history. Read it before applying for leave or cancelling a request.",
-    keywords: &["leave", "balance", "days", "left", "annual", "apply", "holiday", "vacation", "time off", "my"],
+    summary: "Your leave balances, eligible leave types, approval mode, requests and balance history for booking or cancelling leave.",
+    keywords: &["leave", "balance", "days", "left", "annual", "apply", "book", "holiday", "vacation", "time off", "my"],
     capability: SELF_VIEW,
     input: || page::input(json!({
         "status": page::one_of(&REQUEST_STATUSES),
         "leave_type_id": page::id("Only this leave type."),
     })),
-    output: || page::returns("company_id, leave_year and its dates, balances [{leave_type: {id, code, name, unit, paid, balance_required, status}, available, balance, pending, taken, entitlement, ...}], requests [{id, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, status, reason, decision_note, next}] (latest 50), entries and approvers (names of people who can approve leave requests in this company). people.leave.request.submit takes leave_type.id of an active type. next lists the operations open on a request now."),
+    output: || page::returns("company_id, requires_approval, leave_year and its dates, balances [{leave_type: {id, code, name, unit, paid, balance_required, status}, available, balance, pending, taken, entitlement, ...}], requests [{id, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, status, reason, decision_note, decided_by_name, approval_request, approval_pending, next}] (latest 50), entries and approvers (names of people who can approve leave requests when approval is on). people.leave.request.submit books leave directly when requires_approval is false, or submits to Workflow when true."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -42,17 +41,30 @@ pub(super) const MY: Operation = Operation {
 pub(super) const WAITING: Operation = Operation {
     key: "people.leave.request.list",
     title: "Leave requests waiting for approval",
-    summary: "Leave requests the signed-in person can approve or reject, in every company they approve for, earliest start first.",
-    keywords: &["leave", "request", "pending", "waiting", "approval", "approve", "team", "who is away"],
+    summary: "Pending leave requests across companies you approve for, earliest start first.",
+    keywords: &[
+        "leave",
+        "request",
+        "pending",
+        "waiting",
+        "approval",
+        "approve",
+        "team",
+        "who is away",
+    ],
     capability: REQUESTS_APPROVE,
-    input: || page::paged_input(json!({
-        "employee_id": page::id("Only this employee."),
-        "leave_type_id": page::id("Only this leave type."),
-        "from": page::date("Only leave ending on or after this day."),
-        "to": page::date("Only leave starting on or before this day."),
-        "query": page::query("Part of an employee's name or number."),
-    })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, next}. id is the request_id to decide on. next is empty on the person's own request, which someone else decides. Earliest starts_on first across companies. Covers only the 200 earliest-starting pending requests of each company."),
+    input: || {
+        page::paged_input(json!({
+            "employee_id": page::id("Only this employee."),
+            "leave_type_id": page::id("Only this leave type."),
+            "from": page::date("Only leave ending on or after this day."),
+            "to": page::date("Only leave starting on or before this day."),
+            "query": page::query("Part of an employee's name or number."),
+        }))
+    },
+    output: || {
+        page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, approval_request, approval, next}. When next offers people.leave.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats and reason_required for that decision. Earliest starts_on first across companies. Covers the 200 earliest-starting pending requests of each company.")
+    },
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -94,11 +106,12 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
                 leave.self_requests(db, scope, id).await?,
                 leave.today(db, scope, id).await?,
                 leave.list_types(db, scope, id).await?,
+                leave.requires_approval(db, scope, id).await?,
             ))
         };
-        let (summary, requests, today, types) = read.await.map_err(refusal)?;
+        let (summary, requests, today, types, requires_approval) = read.await.map_err(refusal)?;
         let own = own_employee(leave, db, scope, id).await?;
-        let approvers = {
+        let approvers = if requires_approval {
             let client = db.get().await.map_err(bilibi_database::Error::from)?;
             leave
                 .workforce
@@ -112,15 +125,20 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
                 )
                 .await
                 .map_err(|error| refusal(error.into()))?
+        } else {
+            Vec::new()
         };
         let names = type_names(&types);
         let mut rows = page::rows(&requests);
         for (row, request) in rows.iter_mut().zip(&requests) {
-            row["next"] = if request.cancellable(today) {
-                json!(["people.leave.request.cancel"])
-            } else {
-                json!([])
-            };
+            let mut next = Vec::new();
+            if request.status == "pending" && !request.approval_pending && requires_approval {
+                next.push("people.leave.request.send");
+            }
+            if request.cancellable(today, scope.user()) {
+                next.push("people.leave.request.cancel");
+            }
+            row["next"] = json!(next);
         }
         page::without(&mut rows, &STAMPS);
         page::name(&mut rows, "leave_type_id", "leave_type", &names);
@@ -135,6 +153,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             .filter(|balance| wanted.is_none_or(|id| balance.leave_type.id == id))
             .collect();
         Ok(company.head(json!({
+            "requires_approval": requires_approval,
             "leave_year": summary.leave_year,
             "starts_on": summary.starts_on.to_string(),
             "ends_on": summary.ends_on.to_string(),
@@ -162,17 +181,38 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
                 .list_types(db, scope, company.id)
                 .await
                 .map_err(refusal)?;
-            let own = own_employee(leave, db, scope, company.id).await?;
             let mut rows = page::rows(&requests);
             for (row, pending) in rows.iter_mut().zip(&requests) {
-                row["next"] = if pending.request.decidable_by(scope.user(), own) {
-                    json!([
-                        "people.leave.request.approve",
-                        "people.leave.request.reject"
-                    ])
-                } else {
-                    json!([])
+                let detail = match pending.request.approval_request {
+                    Some(wf_id) if pending.request.approval_pending => {
+                        leave.workflow.approval_detail(db, scope, wf_id).await.ok()
+                    }
+                    _ => None,
                 };
+                if let Some((item, seat)) = detail.and_then(|item| {
+                    let seat = item.seats.first()?.clone();
+                    Some((item, seat))
+                }) {
+                    let stage = item
+                        .request
+                        .stages
+                        .get(item.request.stage_index)
+                        .map_or("", |s| s.key.as_str());
+                    row["approval"] = json!({
+                        "request": item.request.id,
+                        "version": item.request.version,
+                        "subject_version": item.subject_version,
+                        "routing_version": item.request.routing_version,
+                        "stage": stage,
+                        "seat": seat,
+                        "seats": item.seats,
+                        "reason_required": item.approval_reason_required,
+                    });
+                    row["next"] = json!(["people.leave.request.decide"]);
+                } else {
+                    row["approval"] = Value::Null;
+                    row["next"] = json!([]);
+                }
             }
             page::name(
                 &mut rows,
@@ -192,7 +232,6 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
     })
 }
 
-/// The employee the account is linked to, who never decides their own leave.
 async fn own_employee(
     leave: &Leave,
     db: &Db,

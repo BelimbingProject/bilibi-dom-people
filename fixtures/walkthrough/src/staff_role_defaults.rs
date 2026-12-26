@@ -19,8 +19,7 @@ use bilibi_people_claims::{
     NewPolicy as NewClaimPolicy, NewRequest as NewClaim,
 };
 use bilibi_people_leave::{
-    Decision as LeaveDecision, Leave, LeaveError, NewEntry, NewLeaveType,
-    NewRequest as NewLeaveRequest,
+    Leave, LeaveError, NewEntry, NewLeaveType, NewRequest as NewLeaveRequest,
 };
 use bilibi_people_workforce::{NewEmployment, Workforce, PEOPLE_MANAGER_ROLE};
 use bilibi_person::{PersonInput, PersonKind, PersonService};
@@ -467,6 +466,7 @@ async fn run_proof(url: &str) -> Result<()> {
         .await
         .map_err(|e| fail(format!("create_policy: {e}")))?;
 
+    crate::leave_review::upgrade(db, 1, company).await?;
     let mut ada_leave_req = NewLeaveRequest::new(leave_type.id, monday, "ada-pending-leave");
     ada_leave_req.reason = Some("Manager conference".into());
     let ada_leave = leave
@@ -557,6 +557,7 @@ async fn run_proof(url: &str) -> Result<()> {
 
     grants.reconcile(db).await?;
 
+    crate::leave_review::upgrade(db, 1, company).await?;
     let sam = login_scope(db, &services, "sam.staff@example.test").await?;
     let ada = login_scope(db, &services, "ada.manager@example.test").await?;
     let dana = login_scope(db, &services, "dana.admin@example.test").await?;
@@ -594,6 +595,19 @@ async fn run_proof(url: &str) -> Result<()> {
                 && bilibi_authz::holds(&**conn, &pat, bilibi_people_claims::APPROVE).await?
                 && bilibi_authz::holds(&**conn, &pat, bilibi_people_claims::REIMBURSE).await?,
             "custom HR role and direct grant survive reconcile untouched",
+        )?;
+        check(
+            bilibi_authz::holds(&**conn, &dana, bilibi_people_leave::APPROVAL_MANAGE).await?
+                && !bilibi_authz::holds(&**conn, &ada, bilibi_people_leave::APPROVAL_MANAGE)
+                    .await?
+                && !bilibi_authz::holds(&**conn, &sam, bilibi_people_leave::APPROVAL_MANAGE)
+                    .await?,
+            "only Tenant Owner and Tenant Admin hold people.leave.approval.manage by default",
+        )?;
+        check(
+            bilibi_authz::holds(&**conn, &ada, "workflow.approvals.view").await?
+                && bilibi_authz::holds(&**conn, &dana, "workflow.approvals.view").await?,
+            "People manager and Tenant Admin hold workflow.approvals.view to open Workflow leave requests and rules",
         )?;
         check(
             !bilibi_authz::holds_owner_authority(&**conn, &dana, ada_user).await?,
@@ -782,17 +796,8 @@ async fn run_proof(url: &str) -> Result<()> {
     )?;
     check(
         matches!(
-            leave
-                .decide_request(
-                    db,
-                    &sam,
-                    company,
-                    ada_leave.id,
-                    LeaveDecision::Approve,
-                    None
-                )
-                .await,
-            Err(LeaveError::Unauthorized)
+            crate::leave_review::vote(db, &services, &sam, company, ada_leave.id, true, "").await,
+            Err(Error::Forbidden)
         ),
         "Staff cannot approve another employee's leave request",
     )?;
@@ -921,20 +926,52 @@ async fn run_proof(url: &str) -> Result<()> {
         "People manager's own submitted claim shows other approvers (Dana Admin) and excludes self",
     )?;
 
+    crate::leave_review::vote(
+        db,
+        &services,
+        &ada,
+        company,
+        sam_leave.id,
+        true,
+        "Enjoy your day off",
+    )
+    .await?;
     let decided_leave = leave
-        .decide_request(
+        .request(db, &sam, company, sam_leave.id)
+        .await
+        .map_err(fail)?;
+    check(
+        decided_leave.request.status == "approved"
+            && decided_leave.request.decided_by_name.as_deref() == Some("Ada Manager"),
+        "People manager approves Staff's leave request",
+    )?;
+    crate::leave_review::withdraw(db, &services, "dana.admin@example.test", PASSWORD, company)
+        .await?;
+    let direct_html = render_page(
+        db,
+        &services,
+        "people/leave.pages",
+        "my",
+        &sam,
+        &empty_map,
+        &empty_map,
+    )
+    .await?;
+    let direct_leave = leave
+        .submit_request(
             db,
-            &ada,
+            &sam,
             company,
-            sam_leave.id,
-            LeaveDecision::Approve,
-            Some("Enjoy your day off"),
+            &NewLeaveRequest::new(leave_type.id, tuesday, "sam-direct-leave"),
         )
         .await
         .map_err(fail)?;
     check(
-        decided_leave.status == "approved",
-        "People manager approves Staff's leave request",
+        direct_leave.status == "booked"
+            && direct_leave.decided_by_name.as_deref() == Some("Sam Staff")
+            && direct_html.contains("Book leave")
+            && !direct_html.contains("can approve leave requests."),
+        "withdrawn rule lets Staff book leave directly without approver noise",
     )?;
     let decided_claim = claims
         .approve_request(db, &ada, company, sam_claim.id, &ClaimApproval::default())
@@ -1147,6 +1184,7 @@ async fn seed_browser(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
 
+    crate::leave_review::upgrade(db, 1, company).await?;
     let sam = login_scope(db, &services, "sam.staff@example.test").await?;
     let mut leave_req = NewLeaveRequest::new(leave_type.id, monday, "sam-browser-leave");
     leave_req.reason = Some("Dentist appointment".into());

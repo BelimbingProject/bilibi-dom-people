@@ -102,6 +102,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             eprintln!("PL3 empty-company employment: {error}");
             Error::Internal
         })?;
+    crate::leave_review::upgrade(db, 1, 1).await?;
     let today = leave.today(db, &manager, 1).await.map_err(failed)?;
     let mut future = today.checked_add(8.days()).map_err(|_| Error::Internal)?;
     while future.weekday().to_monday_one_offset() > 5 {

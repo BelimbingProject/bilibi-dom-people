@@ -455,24 +455,57 @@ async fn leave(
         .today(db, manager, crate::COMPANY)
         .await
         .map_err(fail)?;
+    let direct_day = today.checked_add(199.days()).map_err(fail)?.to_string();
     let day = today.checked_add(200.days()).map_err(fail)?.to_string();
 
     let my = door
         .read(db, staff, "people.leave.my.get", json!({}))
         .await?;
+    check(
+        my["requires_approval"] == false && my["approvers"] == json!([]),
+        "leave: approval is off by default with no approver list noise",
+    )?;
     let known = my["balances"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|balance| balance["leave_type"]["code"] == "ai-reads")
         .ok_or_else(|| fail(format!("no balance of the new type in {my}")))?;
+    let submit = "people.leave.request.submit";
+    let booked = door
+        .write(
+            db,
+            staff,
+            staff_session,
+            submit,
+            json!({
+                "company_id": my["company_id"],
+                "leave_type_id": known["leave_type"]["id"],
+                "starts_on": direct_day,
+                "ends_on": direct_day,
+                "request_key": "ai-reads-direct",
+            }),
+        )
+        .await?;
+    check(
+        booked["status"] == "booked" && booked["decided_by_name"].is_string(),
+        format!("leave: books in one step with actor name when no rule is published: {booked}"),
+    )?;
+
+    crate::leave_review::publish(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        crate::COMPANY,
+    )
+    .await?;
     let request = |key: &str| {
         json!({
             "company_id": my["company_id"], "leave_type_id": known["leave_type"]["id"],
             "starts_on": day, "ends_on": day, "request_key": key,
         })
     };
-    let submit = "people.leave.request.submit";
     let saved = door
         .write(db, staff, staff_session, submit, request("ai-reads-staff"))
         .await?;
@@ -499,7 +532,7 @@ async fn leave(
     check(
         theirs["employee_name"].is_string()
             && theirs["leave_type"] == "AI reads walkthrough"
-            && offers(theirs, "people.leave.request.approve"),
+            && offers(theirs, "people.leave.request.decide"),
         format!("leave: the waiting request names who and what: {theirs}"),
     )?;
     let none = json!({"query": "nobody has this name"});
@@ -507,12 +540,24 @@ async fn leave(
         door.read(db, manager, list, none).await? == json!([]),
         "leave: a name nobody has finds nothing",
     )?;
+    let approval = &theirs["approval"];
     door.write(
         db,
         manager,
         manager_session,
-        "people.leave.request.approve",
-        json!({"company_id": theirs["company_id"], "request_id": theirs["id"]}),
+        "people.leave.request.decide",
+        json!({
+            "request": approval["request"],
+            "stage": approval["stage"],
+            "seat": approval["seat"],
+            "version": approval["version"],
+            "subject_version": approval["subject_version"],
+            "routing_version": approval["routing_version"],
+            "key": "ai-reads-leave-approve",
+            "approve": true,
+            "reason": "",
+            "input": {},
+        }),
     )
     .await?;
     let after = door.read(db, manager, list, filter).await?;

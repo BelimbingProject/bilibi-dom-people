@@ -714,4 +714,22 @@ impl Workforce {
         }
         Ok(out)
     }
+
+    /// The Core Person behind an employment row of `(tenant, company_id)`, at
+    /// any employment status, so Workflow approval adapters (including named
+    /// maintenance) can record the subject employee as a beneficiary without
+    /// querying Workforce's table directly.
+    pub async fn employee_person(
+        &self,
+        client: &(impl GenericClient + Sync),
+        tenant: i64,
+        company_id: i64,
+        employee_id: i64,
+    ) -> Result<Option<i64>> {
+        Ok(
+            crate::employments::find(client, tenant, company_id, employee_id)
+                .await?
+                .map(|row| row.employment.person_id),
+        )
+    }
 }
