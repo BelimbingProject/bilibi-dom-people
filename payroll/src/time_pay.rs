@@ -9,7 +9,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,7 +98,20 @@ impl Payroll {
             .iter()
             .map(|d| format!("time:{}:{}", d.employee_id, d.on_date))
             .collect();
-        let prior = store::by_source_keys(client, scope, company, &keys).await?;
+        let prior = store::time_contributions(client, scope, company, &keys, ids).await?;
+        let by_key: BTreeMap<_, _> = prior
+            .iter()
+            .map(|entry| (entry.record.source_key.as_str(), entry))
+            .collect();
+        let mut paid_spans = BTreeMap::<i64, Vec<(i64, i64)>>::new();
+        for entry in &prior {
+            if let Some(spans) = &entry.spans {
+                paid_spans
+                    .entry(entry.record.employee_id)
+                    .or_default()
+                    .extend_from_slice(spans);
+            }
+        }
         let mut additions = vec![];
         let mut lines = vec![];
         let mut amount = Decimal::ZERO;
@@ -147,7 +160,8 @@ impl Payroll {
             } else {
                 format!("{origin} · daily")
             };
-            if let Some(old) = prior.get(&key) {
+            if let Some(entry) = by_key.get(key.as_str()) {
+                let old = &entry.record;
                 if old.run_id != run.id
                     || old.item_id != item.id
                     || old.evidence != evidence
@@ -156,6 +170,10 @@ impl Payroll {
                     || old.direction != "earning"
                     || old.hourly_minutes != hourly_minutes
                     || replay::decimal(&old.units)? != units
+                    || entry
+                        .spans
+                        .as_ref()
+                        .is_some_and(|spans| *spans != day.spans)
                 {
                     return Err(problem(&format!(
                         "Time for {date} is already in run #{} with different details.",
@@ -164,12 +182,23 @@ impl Payroll {
                 }
                 continue;
             }
+            if paid_spans.get(&day.employee_id).is_some_and(|prior| {
+                day.spans.iter().any(|&(start, end)| {
+                    prior
+                        .iter()
+                        .any(|&(paid_start, paid_end)| start < paid_end && paid_start < end)
+                })
+            }) {
+                return Err(problem(&format!(
+                    "Time for {date} overlaps time already added to payroll."
+                )));
+            }
             amount = replay::add(amount, paid)?;
             lines.push(json!({"employee_id":day.employee_id,"date":date,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
             additions.push(
                 json!({"run_id":run.id,"employee_id":day.employee_id,"item_id":item.id,
                 "source_key":key,"evidence":evidence,"on_date":date,"units":units.to_string(),
-                "hourly_minutes":hourly_minutes,"direction":"earning"}),
+                "hourly_minutes":hourly_minutes,"paid_time_spans":day.spans,"direction":"earning"}),
             );
         }
         if !missing.is_empty() {
@@ -180,7 +209,14 @@ impl Payroll {
                 TimeSource::Roster { .. } => "Publish shifts for each selected employee in this period.",
             }));
         }
-        let expected = replay::digest(&json!([company, run.id, item.id, input.basis, lines]));
+        let expected = replay::digest(&json!([
+            company,
+            run.id,
+            item.id,
+            input.basis,
+            lines,
+            additions
+        ]));
         if input.expected.as_ref().is_some_and(|e| *e != expected) {
             return Err(problem(
                 "Time changed. Check the new amount before adding it.",

@@ -1,9 +1,9 @@
 //! Only time needed to pay selected employees, on the caller's transaction.
-use crate::{shifts, Attendance, AttendanceError, Result, TIME_VIEW};
+use crate::{access, rules, shifts, Attendance, AttendanceError, Result, TIME_VIEW};
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
-use jiff::civil::Date;
+use jiff::{civil::Date, tz::TimeZone};
 use std::collections::BTreeMap;
 use tokio_postgres::GenericClient;
 
@@ -19,6 +19,7 @@ pub struct PayDay {
     pub source_id: i64,
     /// Missing for an incomplete day. Never silently treat it as zero pay.
     pub minutes: Option<i32>,
+    pub spans: Vec<(i64, i64)>,
 }
 
 impl Attendance {
@@ -39,9 +40,19 @@ impl Attendance {
         if working.len() != employees.len() {
             return Err(AttendanceError::NotFound);
         }
-        let (query, templates) = match source {
-            TimeSource::Clock => (CLOCK, vec![]),
-            TimeSource::Roster { .. } => (ROSTER, shifts::list(client, scope, company).await?),
+        let (query, roster) = match source {
+            TimeSource::Clock => (CLOCK, None),
+            TimeSource::Roster { hourly } => {
+                let target =
+                    access::current_company(&self.workforce, client, scope, company).await?;
+                let rules = rules::read(client, &self.settings, scope, &target).await?;
+                let zone =
+                    TimeZone::get(&rules.timezone).map_err(|_| AttendanceError::InvalidRules)?;
+                (
+                    ROSTER,
+                    Some((shifts::list(client, scope, company).await?, zone, hourly)),
+                )
+            }
         };
         let rows = client
             .query(
@@ -61,15 +72,22 @@ impl Attendance {
         for row in rows {
             let employee_id = row.get(0);
             let day = days.len();
-            let minutes = match source {
-                TimeSource::Roster { hourly } => {
+            let on_date: String = row.get(1);
+            let date = on_date.parse::<Date>().map_err(|_| Error::Internal)?;
+            let payable = working[&employee_id].contains(&date);
+            let mut spans = Vec::new();
+            let minutes = match &roster {
+                Some((templates, zone, hourly)) => {
                     let template: i64 = row.get(3);
                     let shift = templates
                         .iter()
                         .find(|s| s.id == template)
                         .ok_or(Error::Internal)?;
                     let duration = shift.span_minutes();
-                    if hourly {
+                    if payable {
+                        spans.push(roster_span(date, shift.start_minute, duration, zone)?);
+                    }
+                    if *hourly {
                         let local_day = i64::from(row.get::<_, i32>(4));
                         let start = local_day * 1440 + i64::from(shift.start_minute);
                         intervals.entry(employee_id).or_default().push((
@@ -80,20 +98,30 @@ impl Attendance {
                     }
                     Some(duration - shift.break_length_minutes())
                 }
-                TimeSource::Clock => worked(
-                    &row.get::<_, Vec<String>>(3),
-                    &row.get::<_, Vec<i64>>(4),
-                    row.get(5),
-                    day,
-                    intervals.entry(employee_id).or_default(),
-                ),
+                None => {
+                    let minutes = worked(
+                        &row.get::<_, Vec<String>>(3),
+                        &row.get::<_, Vec<i64>>(4),
+                        row.get(5),
+                        &mut spans,
+                    );
+                    intervals
+                        .entry(employee_id)
+                        .or_default()
+                        .extend(spans.iter().map(|&(start, end)| (start, end, day)));
+                    minutes
+                }
             };
-            days.push(PayDay {
-                employee_id,
-                on_date: row.get(1),
-                source_id: row.get(2),
-                minutes,
-            });
+            days.push((
+                payable,
+                PayDay {
+                    employee_id,
+                    on_date,
+                    source_id: row.get(2),
+                    minutes,
+                    spans,
+                },
+            ));
         }
         for spans in intervals.values_mut() {
             spans.sort_unstable();
@@ -101,8 +129,8 @@ impl Attendance {
             for &(start, end, day) in spans.iter() {
                 if let Some((last_end, last_day)) = furthest {
                     if start < last_end {
-                        days[day].minutes = None;
-                        days[last_day].minutes = None;
+                        days[day].1.minutes = None;
+                        days[last_day].1.minutes = None;
                     }
                     if end <= last_end {
                         continue;
@@ -111,24 +139,43 @@ impl Attendance {
                 furthest = Some((end, day));
             }
         }
-        days.into_iter()
-            .filter_map(|day| {
-                let date = match day.on_date.parse::<Date>() {
-                    Ok(date) => date,
-                    Err(_) => return Some(Err(Error::Internal.into())),
-                };
-                working[&day.employee_id].contains(&date).then_some(Ok(day))
-            })
-            .collect()
+        Ok(days
+            .into_iter()
+            .filter_map(|(payable, day)| payable.then_some(day))
+            .collect())
     }
+}
+
+fn roster_span(date: Date, start: i32, duration: i32, zone: &TimeZone) -> Result<(i64, i64)> {
+    let timestamp = |minute: i32| -> Result<i64> {
+        let (date, minute) = if minute >= 1440 {
+            (
+                date.tomorrow().map_err(|_| AttendanceError::InvalidTime)?,
+                minute - 1440,
+            )
+        } else {
+            (date, minute)
+        };
+        let local = date.at((minute / 60) as i8, (minute % 60) as i8, 0, 0);
+        Ok(zone
+            .to_ambiguous_zoned(local)
+            .compatible()
+            .map_err(|_| AttendanceError::InvalidTime)?
+            .timestamp()
+            .as_second())
+    };
+    let (start, end) = (timestamp(start)?, timestamp(start + duration)?);
+    if start >= end {
+        return Err(AttendanceError::InvalidTime);
+    }
+    Ok((start, end))
 }
 
 fn worked(
     events: &[String],
     seconds: &[i64],
     ready: bool,
-    day: usize,
-    spans: &mut Vec<(i64, i64, usize)>,
+    spans: &mut Vec<(i64, i64)>,
 ) -> Option<i32> {
     let mut shift_start = None;
     let mut work_start = None;
@@ -145,7 +192,7 @@ fn worked(
             }
             "out" => {
                 if let Some(start) = shift_start.take().filter(|start| at > *start) {
-                    spans.push((start, at, day));
+                    spans.push((start, at));
 
                     if let Some(from) = work_start {
                         total += at - from;
@@ -177,7 +224,7 @@ fn worked(
         // Even an unfinished day proves a span up to its last punch.
         // Include that span in overlap detection across the period boundary.
         if let Some(&end) = seconds.last().filter(|&&at| at > start) {
-            spans.push((start, end, day));
+            spans.push((start, end));
         }
         return None;
     }

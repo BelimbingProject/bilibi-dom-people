@@ -105,6 +105,32 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
+    let july_end = date(2040, 7, 31);
+    let august_start = date(2040, 8, 1);
+    attendance
+        .plan_roster_entry(
+            db,
+            manager,
+            1,
+            employee,
+            july_end,
+            RosterValue::Shift(shift.id),
+        )
+        .await
+        .map_err(failure)?;
+    attendance
+        .publish_roster(db, manager, 1, july_end, july_end)
+        .await
+        .map_err(failure)?;
+    for (day, value) in [
+        (july_end, RosterValue::Rest),
+        (august_start, RosterValue::Shift(early.id)),
+    ] {
+        attendance
+            .plan_roster_entry(db, manager, 1, employee, day, value)
+            .await
+            .map_err(failure)?;
+    }
     let after_employment = date(2040, 6, 13);
     attendance
         .plan_roster_entry(
@@ -157,6 +183,8 @@ pub(super) async fn prepare(
         ("2040-06-01T06:00:00Z", EventType::Out),
         ("2040-06-01T05:00:00Z", EventType::In),
         ("2040-06-01T13:00:00Z", EventType::Out),
+        ("2040-08-01T07:00:00Z", EventType::In),
+        ("2040-08-01T15:00:00Z", EventType::Out),
     ] {
         attendance
             .record_clock(

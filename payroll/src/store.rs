@@ -73,6 +73,7 @@ impl Kind {
                 "on_date",
                 "units",
                 "hourly_minutes",
+                "paid_time_spans",
                 "direction",
             ],
             Self::Calculation => &["run_id", "snapshot", "digest"],
@@ -97,7 +98,9 @@ impl Kind {
     fn projection(self) -> String {
         let base = "to_jsonb(t) - 'tenant_id' - 'company_id'";
         match self {
-            Self::Contribution => format!("{base} || jsonb_build_object('on_date',to_char(t.on_date,'YYYY-MM-DD'),'units',t.units::text)"),
+            Self::Contribution => format!(
+                "{base} - 'paid_time_spans' || jsonb_build_object('on_date',to_char(t.on_date,'YYYY-MM-DD'),'units',t.units::text)"
+            ),
             Self::Entry => format!("{base} || jsonb_build_object('amount',t.amount::text)"),
             Self::Calculation | Self::Decision | Self::Document => base.to_owned(),
             Self::Period => format!("{base} || jsonb_build_object('starts_on',to_char(t.starts_on,'YYYY-MM-DD'),'ends_on',to_char(t.ends_on,'YYYY-MM-DD'),'pay_on',to_char(t.pay_on,'YYYY-MM-DD'))"),
@@ -170,8 +173,8 @@ pub(crate) async fn insert<T: DeserializeOwned>(
                 "hourly_minutes" => "::integer",
                 _ => "",
             };
-            if *field == "snapshot" {
-                "($4::jsonb->'snapshot')".to_owned()
+            if matches!(*field, "snapshot" | "paid_time_spans") {
+                format!("($4::jsonb->'{field}')")
             } else {
                 format!("($4::jsonb->>'{field}'){cast}")
             }
@@ -302,15 +305,35 @@ pub(crate) async fn run_for_update(
     decode(row.get(0))
 }
 
-pub(crate) async fn by_source_keys(
+pub(crate) struct TimeContribution {
+    pub record: crate::Contribution,
+    pub spans: Option<Vec<(i64, i64)>>,
+}
+
+pub(crate) async fn time_contributions(
     client: &(impl GenericClient + Sync),
     scope: &Scope,
     company: i64,
     keys: &[String],
-) -> Result<std::collections::BTreeMap<String, crate::Contribution>> {
-    client.query(&format!("SELECT {} FROM people_payroll_contributions t WHERE tenant_id=$1 AND company_id=$2 AND source_key=ANY($3)", Kind::Contribution.projection()),
-        &[&scope.tenant(),&company,&keys]).await?.into_iter().map(|row| {
-            let record:crate::Contribution = decode(row.get(0))?;
-            Ok((record.source_key.clone(),record))
-        }).collect()
+    employees: &[i64],
+) -> Result<Vec<TimeContribution>> {
+    client
+        .query(
+            &format!(
+                "SELECT {}, paid_time_spans FROM people_payroll_contributions t
+        WHERE tenant_id=$1 AND company_id=$2
+          AND (source_key=ANY($3) OR (employee_id=ANY($4) AND paid_time_spans IS NOT NULL))",
+                Kind::Contribution.projection()
+            ),
+            &[&scope.tenant(), &company, &keys, &employees],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(TimeContribution {
+                record: decode(row.get(0))?,
+                spans: row.get::<_, Option<Value>>(1).map(decode).transpose()?,
+            })
+        })
+        .collect()
 }

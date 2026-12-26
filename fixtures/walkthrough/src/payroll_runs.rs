@@ -3,7 +3,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
-use bilibi_people_attendance::{Attendance, NewAllowanceRule};
+use bilibi_people_attendance::{Attendance, NewAllowanceRule, RuleChanges};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
 use bilibi_people_leave::{Leave, NewLeaveType};
 use bilibi_people_payroll::{
@@ -403,7 +403,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
     crate::payroll_time::prepare(db, &manager, &attendance, &payroll, employee, item.id).await?;
     let mut run_ids = vec![];
-    for month in 1..=6 {
+    for month in 1..=8 {
+        let last = date(2040, month, if matches!(month, 5 | 7) { 31 } else { 28 });
         let period = must(
             payroll
                 .create_period(
@@ -413,8 +414,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     &NewPeriod {
                         code: format!("py5_period_{month}"),
                         starts_on: date(2040, month, 1),
-                        ends_on: date(2040, month, if month == 5 { 31 } else { 28 }),
-                        pay_on: date(2040, month, if month == 5 { 31 } else { 28 }),
+                        ends_on: last,
+                        pay_on: last,
                     },
                 )
                 .await,
@@ -727,6 +728,78 @@ pub(super) async fn run(url: &str) -> Result<()> {
     }
     attendance
         .publish_roster(db, &manager, 1, date(2040, 5, 31), date(2040, 6, 1))
+        .await
+        .map_err(|_| Error::Internal)?;
+    attendance
+        .put_rules(
+            db,
+            &manager,
+            1,
+            &RuleChanges {
+                timezone: Some("America/Chicago".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    let july = run_ids[6];
+    let august = run_ids[7];
+    let mut july_page = mount(db, &pages, &manager, july).await?;
+    let mut august_page = mount(db, &pages, &manager, august).await?;
+    let mut add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":"clock_hours"});
+    let clock_review = send(db, &mut *august_page, &manager, add.clone()).await?;
+    prove(
+        "August clock time is reviewable before July is paid",
+        clock_review.contains("payroll-time-confirm"),
+    )?;
+    add["time[basis]"] = json!("roster_hours");
+    send(db, &mut *july_page, &manager, add.clone()).await?;
+    let july_paid = send(
+        db,
+        &mut *july_page,
+        &manager,
+        json!({"type":"confirm_action"}),
+    )
+    .await?;
+    prove(
+        "July overnight shift was added",
+        july_paid.contains("Time added to payroll."),
+    )?;
+    attendance
+        .publish_roster(db, &manager, 1, date(2040, 7, 31), date(2040, 8, 1))
+        .await
+        .map_err(|_| Error::Internal)?;
+    let refused = "Time for 2040-08-01 overlaps time already added to payroll.";
+    let clock_commit = send(
+        db,
+        &mut *august_page,
+        &manager,
+        json!({"type":"confirm_action"}),
+    )
+    .await?;
+    prove(
+        "a pending clock review cannot pay time added from the July roster",
+        clock_commit.contains(refused),
+    )?;
+    let roster_review = send(db, &mut *august_page, &manager, add).await?;
+    prove(
+        "republishing the roster cannot release hours already added to payroll",
+        roster_review.contains(refused)
+            && !roster_review.contains("payroll-time-confirm")
+            && must(payroll.run_output(db, &manager, 1, august).await)?
+                .contributions
+                .is_empty(),
+    )?;
+    attendance
+        .put_rules(
+            db,
+            &manager,
+            1,
+            &RuleChanges {
+                timezone: Some("UTC".into()),
+                ..Default::default()
+            },
+        )
         .await
         .map_err(|_| Error::Internal)?;
     let mut final_earning = bilibi_people_payroll::NewContribution {
