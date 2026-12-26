@@ -34,7 +34,7 @@ Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `compa
 2. `people.payroll.run.calculate` computes each line exactly. It needs at least one contribution, and a retry returns the same stored calculation.
 3. `people.payroll.run.approve` or `people.payroll.run.reject` records the final decision with a reason. The approver must hold the approval permission (the Payroll role gives it) and must not have created, locked, calculated or contributed to the run.
 
-Each run plan checks that the run exists in the company and shows its period, currency and lock state before anything is written.
+Plans for manual and mapped intake, attendance allowance intake, locking, calculation and approval decisions check that the run exists in the company and show its period, currency and lock state. For time imports, review the proposed earnings in the `add_time` preview described in step 3. Use `people.payroll.run.get` to check the period and lock state.
 
 ## 5. Payslips and reports
 
