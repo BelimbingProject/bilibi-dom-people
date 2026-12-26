@@ -114,7 +114,8 @@ impl Payroll {
                 .find(|r| replay::in_force(r, day.employee_id, item.id, date))
                 .map_or(&item.amount, |r| &r.rate);
             let units = if hourly {
-                bilibi_currency::Places::UNIT_PRICE
+                // Contribution units have six places. Their display precision differs from a unit price.
+                bilibi_currency::Places::new(6)
                     .line(Decimal::from(minutes) / Decimal::from(60), Decimal::ONE)
                     .ok_or(PayrollError::DecimalRange)?
             } else {
