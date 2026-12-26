@@ -20,6 +20,7 @@
 //!
 //! See `README.md`.
 mod access;
+mod adjustment_decide;
 mod adjustment_reads;
 mod adjustments;
 mod agent_errors;
@@ -45,6 +46,7 @@ mod web;
 mod workflow;
 mod workflow_agent;
 
+pub use adjustment_decide::Decision;
 pub use adjustments::{AdjustmentRequest, NewAdjustment, PendingAdjustment};
 pub use allowances::{AllowanceRule, NewAllowanceRule};
 pub use clock::{ClockEvent, ClockInput, Day, DayStatus, EventType, DAYS_SHOWN};

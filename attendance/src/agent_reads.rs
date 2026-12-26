@@ -45,7 +45,7 @@ pub(super) const WAITING: Operation = Operation {
         "to": page::date("Only punches on or before this day."),
         "query": page::query("Part of an employee's name or number, or of the reason."),
     })),
-    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, approval_request, approval_pending, approval, next}. next offers people.attendance.adjustment.decide with approval {request, version, stage, seat, action} when the caller holds an open Workflow seat. Oldest proposed_at first across companies."),
+    output: || page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, event_type, proposed_at, on_date, timezone, reason, status, approval_request, approval_pending, approval, next}. next offers people.attendance.adjustment.decide with approval {request, version, stage, seat, action} when the caller holds an open Workflow seat, or people.attendance.adjustment.decide_legacy for a pending punch with no Workflow round. Oldest proposed_at first across companies."),
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -232,7 +232,9 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
                 row["employee_name"] = json!(pending.employee_name);
                 let mut next = json!([]);
                 row["approval"] = Value::Null;
-                if !mine && request.approval_pending {
+                if !mine && !request.approval_pending && request.approval_request.is_none() {
+                    next = json!(["people.attendance.adjustment.decide_legacy"]);
+                } else if !mine && request.approval_pending {
                     if let Some(wf_id) = request.approval_request {
                         if let Ok(detail) =
                             attendance.workflow.approval_detail(db, scope, wf_id).await

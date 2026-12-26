@@ -2,7 +2,7 @@
 -- and one-step direct recording when no company rule is published.
 
 ALTER TABLE people_attendance_corrections
-  ADD COLUMN decided_by_name varchar(200),
+  ADD COLUMN decided_by_name text,
   ADD COLUMN approval_request bigint,
   ADD COLUMN approval_pending boolean NOT NULL DEFAULT false,
   ADD COLUMN approval_round bigint NOT NULL DEFAULT 0;

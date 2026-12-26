@@ -210,7 +210,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, MAX_SHIFT_KEY, provenance!()
 inventory::submit! { Contribution::new(DEFINITIONS, LOCATION_REQUIRED_KEY, provenance!(), &Setting::Definition(Definition {
     value_type: ValueType::Boolean, scopes: &[ScopeKind::Company], default: || json!(false),
     nullable: false, encrypted: false, minimum: None, maximum: None, validator: None,
-    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for time clocks and approved adjustments.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
+    editor: Some(Editor { group: "People", label: "Require a clocking location", help: "Require coordinates inside an active clocking location, except for time clocks and recorded or approved missed punches.", capability: Some(RULES_MANAGE), reveal_duration_ms: 5_000 }),
 })) }
 
 inventory::submit! { Contribution::new(DEFINITIONS, ADJUSTMENT_WINDOW_KEY, provenance!(), &Setting::Definition(Definition {
@@ -224,6 +224,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
     service: crate::web::PAGES, contracts: &[
         ("plan", "people.attendance.roster.plan"),
         ("confirm_publish", "people.attendance.roster.publish"),
+        ("confirm_decision", "people.attendance.adjustment.decide_legacy"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }

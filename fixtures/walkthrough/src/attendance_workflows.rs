@@ -1,7 +1,7 @@
 //! PA2 executable proof against the disposable People walkthrough database.
 use super::*;
 use bilibi_people_attendance::{
-    AllowanceRule, NewAdjustment, NewAllowanceRule, RosterValue, ADJUSTMENTS_APPROVE,
+    AllowanceRule, Decision, NewAdjustment, NewAllowanceRule, RosterValue, ADJUSTMENTS_APPROVE,
     ALLOWANCES_MANAGE, APPROVAL_MANAGE, ROSTER_MANAGE,
 };
 fn must<T: std::fmt::Debug>(step: &str, result: bilibi_people_attendance::Result<T>) -> Result<T> {
@@ -543,6 +543,155 @@ pub async fn run(url: &str) -> Result<()> {
                 },
             )
             .await,
+    )?;
+    let legacy_at = Timestamp::from_second(at.as_second() - 7200).map_err(|_| Error::Invalid)?;
+    let legacy_zone = crate::zone();
+    let legacy_on = legacy_at.to_zoned(legacy_zone.clone()).date().to_string();
+    let legacy_zone_name = legacy_zone.iana_name().unwrap_or("Etc/UTC").to_owned();
+    let legacy_at_text = legacy_at.to_string();
+    let legacy_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO people_attendance_corrections \
+             (tenant_id, company_id, employee_id, request_key, event_type, proposed_at, on_date, timezone, reason, status, requested_by_user_id, approval_request, approval_pending, approval_round) \
+             VALUES ($1, $2, $3, 'pa2-legacy', 'in', $4::text::timestamptz, $5::text::date, $6, 'Legacy missed punch', 'pending', $7, NULL, false, 0) \
+             RETURNING id",
+            &[
+                &TENANT,
+                &COMPANY,
+                &employee,
+                &legacy_at_text,
+                &legacy_on,
+                &legacy_zone_name,
+                &STAFF,
+            ],
+        )
+        .await?
+        .get(0);
+    refused_as(
+        "impersonated session cannot decide a legacy punch",
+        attendance
+            .decide_adjustment(
+                db,
+                &impersonated_staff,
+                COMPANY,
+                legacy_id,
+                Decision::Approve,
+                None,
+            )
+            .await,
+        |e| matches!(e, AttendanceError::Unauthorized),
+    )?;
+    refused_as(
+        "requester cannot decide a legacy punch",
+        attendance
+            .decide_adjustment(db, &staff, COMPANY, legacy_id, Decision::Approve, None)
+            .await,
+        |e| matches!(e, AttendanceError::SelfApproval),
+    )?;
+    let legacy = must(
+        "approve pre-Workflow pending punch",
+        attendance
+            .decide_adjustment(db, &manager, COMPANY, legacy_id, Decision::Approve, None)
+            .await,
+    )?;
+    check(
+        "legacy approval records the punch without a Workflow round",
+        legacy.status == "approved"
+            && !legacy.approval_pending
+            && legacy.approval_request.is_none()
+            && legacy.approval_round == 0
+            && legacy.decided_by_name.is_some()
+            && legacy.applied_clock_event_id.is_some(),
+    )?;
+    {
+        let clock_id = legacy.applied_clock_event_id.ok_or(Error::NotFound)?;
+        let event_key = format!("request:{legacy_id}");
+        let exempt: bool = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT latitude IS NULL AND longitude IS NULL AND source = 'adjustment' \
+                 AND event_key = $2 FROM people_attendance_clock_facts WHERE id = $1",
+                &[&clock_id, &event_key],
+            )
+            .await?
+            .get(0);
+        check(
+            "approved missed punch skips coordinates while location is required",
+            exempt,
+        )?;
+    }
+    refused_as(
+        "direct decision refuses a Workflow round",
+        attendance
+            .decide_adjustment(
+                db,
+                &manager,
+                COMPANY,
+                submitted.id,
+                Decision::Reject,
+                Some("No"),
+            )
+            .await,
+        |e| matches!(e, AttendanceError::NotPending),
+    )?;
+    let reject_at = Timestamp::from_second(at.as_second() - 5400).map_err(|_| Error::Invalid)?;
+    let reject_at_text = reject_at.to_string();
+    let reject_on = reject_at.to_zoned(legacy_zone).date().to_string();
+    let reject_id: i64 = db
+        .get()
+        .await?
+        .query_one(
+            "INSERT INTO people_attendance_corrections \
+             (tenant_id, company_id, employee_id, request_key, event_type, proposed_at, on_date, timezone, reason, status, requested_by_user_id, approval_request, approval_pending, approval_round) \
+             VALUES ($1, $2, $3, 'pa2-legacy-reject', 'out', $4::text::timestamptz, $5::text::date, $6, 'Legacy clock-out', 'pending', $7, NULL, false, 0) \
+             RETURNING id",
+            &[
+                &TENANT,
+                &COMPANY,
+                &employee,
+                &reject_at_text,
+                &reject_on,
+                &legacy_zone_name,
+                &STAFF,
+            ],
+        )
+        .await?
+        .get(0);
+    refused_as(
+        "legacy rejection needs a note",
+        attendance
+            .decide_adjustment(
+                db,
+                &manager,
+                COMPANY,
+                reject_id,
+                Decision::Reject,
+                Some(" "),
+            )
+            .await,
+        |e| matches!(e, AttendanceError::NoteRequired),
+    )?;
+    let rejected_legacy = must(
+        "reject pre-Workflow pending punch",
+        attendance
+            .decide_adjustment(
+                db,
+                &manager,
+                COMPANY,
+                reject_id,
+                Decision::Reject,
+                Some("Time not supported"),
+            )
+            .await,
+    )?;
+    check(
+        "legacy rejection writes no clock event",
+        rejected_legacy.status == "rejected"
+            && rejected_legacy.applied_clock_event_id.is_none()
+            && rejected_legacy.decided_by_name.is_some(),
     )?;
     refused_as(
         "self clock needs coordinates",

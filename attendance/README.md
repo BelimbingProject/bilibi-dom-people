@@ -64,7 +64,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 | `people.attendance.timezone` | `Etc/UTC` | Local date and time for clock events, rosters and requests; a convertible IANA name (`bilibi_datetime::valid_timezone`) |
 | `people.attendance.self_clock_enabled` | off | Linked employee accounts may clock themselves |
 | `people.attendance.max_shift_hours` | 16 | Hours after clock-in that a shift stays open (1 to 24) |
-| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location; time clocks and approved adjustments are exempt |
+| `people.attendance.location_required` | off | Clock events need coordinates inside an active clocking location, except for time clocks and recorded or approved missed punches |
 | `people.attendance.adjustment_window_days` | 7 | Days, counting today, for which an employee may request an adjustment (1 to 366) |
 
 `put_rules` validates the given values (`InvalidRules`: the sentence a page shows is "Enter a valid time zone, a shift length of 1 to 24 hours, and an adjustment window of 1 to 366 days.") and stores each one at the company target in one transaction under the company lock.

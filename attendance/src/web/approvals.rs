@@ -1,15 +1,16 @@
-//! Bilimbi `Attendance.Web.ApprovalsLive`: queue of pending Workflow missed-punch requests.
+//! Bilimbi `Attendance.Web.ApprovalsLive`: Workflow review, plus direct decisions for punches saved before Workflow.
 use super::{refusal, render, row, text, Core, Flash, Table};
-use crate::{AttendanceError, PendingAdjustment, ADJUSTMENTS_APPROVE, APPROVAL_MANAGE};
+use crate::{AttendanceError, Decision, PendingAdjustment, ADJUSTMENTS_APPROVE, APPROVAL_MANAGE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ActionLink, Button, Choice, EmptyState, FilterToolbar, FlashMap, Html, ToolbarControl,
+    params, ActionLink, Button, ButtonVariant, Choice, ConfirmDialog, EmptyState, Field,
+    FilterToolbar, FlashMap, Form, Html, InputKind, ToolbarControl,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
@@ -25,6 +26,14 @@ struct View<'a> {
     filters: Html,
     state: Html,
     table: Html,
+    confirm: Html,
+}
+
+struct PendingDecision {
+    company: i64,
+    request: i64,
+    decision: Decision,
+    note: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +54,8 @@ pub(super) struct Approvals {
     user: i64,
     approval_off: bool,
     can_open_rules: bool,
+    pending: Option<PendingDecision>,
+    notes: HashMap<i64, String>,
     table: Table,
     flash: Flash,
 }
@@ -62,6 +73,8 @@ impl Approvals {
             user: 0,
             approval_off: false,
             can_open_rules: false,
+            pending: None,
+            notes: HashMap::new(),
             flash: Flash::default(),
             table: Table::new(
                 "attendance-approvals",
@@ -201,6 +214,8 @@ impl Approvals {
         scope: &Scope,
         chosen: Option<i64>,
     ) -> Result<()> {
+        self.pending = None;
+        self.notes.clear();
         self.load(db, scope, false).await?;
         if self.companies.iter().any(|c| Some(c.id) == chosen) {
             self.company_id = chosen;
@@ -210,10 +225,17 @@ impl Approvals {
         Ok(())
     }
 
-    async fn event(&mut self, db: &mut Db, scope: &Scope, payload: &Value) -> Result<bool> {
+    async fn event(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &Value,
+    ) -> Result<bool> {
         match text(payload, "type").as_str() {
             "clear-flash" => self.flash.clear(payload),
             "approvals_grid" => self.table.event(payload)?,
+            "dismiss_decision" => self.pending = None,
             "select_company" => {
                 let chosen = params::positive_id(payload.get("company_id").and_then(Value::as_str));
                 self.apply_company_choice(db, scope, chosen).await?;
@@ -226,10 +248,104 @@ impl Approvals {
                 self.apply_company_choice(db, scope, chosen).await?;
                 return Ok(true);
             }
-            "approve" | "reject" | "confirm_decision" | "decision_note" | "dismiss_decision" => {
-                if self.authorized(db, scope).await?.is_some() {
+            "decision_note" => {
+                if self.authorized(db, scope).await?.is_none() {
+                    return Ok(true);
+                }
+                let form = params::form_values_checked(payload, "decision", params::FIELD_LIMIT)
+                    .map_err(Error::refused)?;
+                if let Some(id) = params::positive_id(form.get("request_id").map(String::as_str)) {
+                    if self
+                        .requests
+                        .iter()
+                        .any(|r| r.request.id == id && legacy_pending(&r.request))
+                    {
+                        self.notes
+                            .insert(id, form.get("note").cloned().unwrap_or_default());
+                    }
+                }
+            }
+            "approve" | "reject" => {
+                let Some(company) = self.authorized(db, scope).await? else {
+                    return Ok(true);
+                };
+                let decision = match text(payload, "type").as_str() {
+                    "approve" => Decision::Approve,
+                    "reject" => Decision::Reject,
+                    _ => return Err(Error::Invalid),
+                };
+                let id = params::positive_id(payload.get("request_id").and_then(Value::as_str));
+                self.load(db, scope, false).await?;
+                let Some(row) = self.requests.iter().find(|r| Some(r.request.id) == id) else {
+                    self.flash.error("This request has already been decided.");
+                    return Ok(true);
+                };
+                let request = &row.request;
+                if request.approval_pending || request.approval_request.is_some() {
                     self.flash
                         .error("Open Review on the request to decide it in Workflow.");
+                    return Ok(true);
+                }
+                if request.requested_by_user_id == self.user
+                    || self.own_employee == Some(request.employee_id)
+                {
+                    self.flash
+                        .error("You cannot decide your own attendance request.");
+                    return Ok(true);
+                }
+                let note = self.notes.get(&request.id).cloned().unwrap_or_default();
+                if decision == Decision::Reject && note.trim().is_empty() {
+                    self.flash.error("Add a note explaining the rejection.");
+                } else if note.chars().count() > 500 {
+                    self.flash.error("Keep the note within 500 characters.");
+                } else {
+                    self.pending = Some(PendingDecision {
+                        company,
+                        request: request.id,
+                        decision,
+                        note,
+                    });
+                }
+                return Ok(true);
+            }
+            "confirm_decision" => {
+                let Some(company) = self.authorized(db, scope).await? else {
+                    return Ok(true);
+                };
+                if let Some(pending) = self.pending.take() {
+                    if pending.company != company {
+                        self.flash.error("The request could not be decided.");
+                        return Ok(true);
+                    }
+                    let mut input = json!({
+                        "company_id": company,
+                        "id": pending.request,
+                        "decision": pending.decision.as_str(),
+                    });
+                    if !pending.note.is_empty() {
+                        input["note"] = Value::String(pending.note.clone());
+                    }
+                    match self
+                        .core
+                        .submit(
+                            db,
+                            scope,
+                            credential,
+                            "confirm_decision",
+                            "people.attendance.adjustment.decide_legacy",
+                            input,
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            self.notes.remove(&pending.request);
+                            self.flash.success(match pending.decision {
+                                Decision::Approve => "Request approved.",
+                                Decision::Reject => "Request rejected.",
+                            });
+                        }
+                        Err(error) => self.flash.error(&decision_refusal(&refusal(error)?)),
+                    }
                 }
                 return Ok(true);
             }
@@ -263,6 +379,7 @@ impl Approvals {
             filters,
             state: Html::EMPTY,
             table: Html::EMPTY,
+            confirm: Html::EMPTY,
         };
         if self.companies.is_empty() && self.company_id.is_none() {
             view.state = render(
@@ -288,8 +405,8 @@ impl Approvals {
             let mut rows = Vec::with_capacity(self.requests.len());
             for r in &self.requests {
                 let request = &r.request;
-                let actions = match request.approval_request {
-                    Some(wf_id) if request.approval_pending => {
+                let actions = if request.approval_pending {
+                    if let Some(wf_id) = request.approval_request {
                         has_actions = true;
                         let label = if request.requested_by_user_id != self.user
                             && self.own_employee != Some(request.employee_id)
@@ -303,8 +420,17 @@ impl Approvals {
                             body: Html::text(label),
                             ..ActionLink::default()
                         })?
+                    } else {
+                        Html::EMPTY
                     }
-                    _ => Html::EMPTY,
+                } else if legacy_pending(request)
+                    && request.requested_by_user_id != self.user
+                    && self.own_employee != Some(request.employee_id)
+                {
+                    has_actions = true;
+                    self.legacy_actions(request)?
+                } else {
+                    Html::EMPTY
                 };
                 let mut item = row("adjustment", request.id)
                     .slot(
@@ -337,8 +463,82 @@ impl Approvals {
             view.table =
                 self.table
                     .render_with_actions("Pending requests", rows, has_actions, empty)?;
+            if let Some(pending) = &self.pending {
+                if let Some(row) = self
+                    .requests
+                    .iter()
+                    .find(|r| r.request.id == pending.request && legacy_pending(&r.request))
+                {
+                    let approve = pending.decision == Decision::Approve;
+                    let note = if pending.note.is_empty() {
+                        "No note."
+                    } else {
+                        pending.note.as_str()
+                    };
+                    view.confirm = render(&ConfirmDialog {
+                        id: "attendance-decision-confirm",
+                        consequence: if approve {
+                            "Approve this attendance request?"
+                        } else {
+                            "Reject this attendance request?"
+                        },
+                        detail: &format!(
+                            "{}, {}. {}",
+                            row.employee_name.as_deref().unwrap_or("Employee"),
+                            clock_text(&row.request),
+                            note
+                        ),
+                        confirm: if approve { "Approve" } else { "Reject" },
+                        working: "Deciding…",
+                        confirm_event: "confirm_decision",
+                        cancel_event: "dismiss_decision",
+                    })?;
+                }
+            }
         }
         view.render().map_err(|_| Error::Internal)
+    }
+
+    fn legacy_actions(&self, request: &crate::AdjustmentRequest) -> Result<Html> {
+        let id = request.id.to_string();
+        let mut fields = render(
+            &Field::in_form("decision", "request_id")
+                .kind(InputKind::Hidden)
+                .value(&id),
+        )?;
+        fields.push(&render(
+            &Field::in_form("decision", "note")
+                .id(format!("attendance-note-{id}"))
+                .label("Decision note")
+                .wrapper_class("mb-0")
+                .placeholder("Note (required to reject)")
+                .attr("maxlength", "500")
+                .value(self.notes.get(&request.id).cloned().unwrap_or_default()),
+        )?);
+        let mut buttons = Html::EMPTY;
+        for (decision, label) in [("approve", "Approve"), ("reject", "Reject")] {
+            buttons.push(&render(&Button {
+                button_type: "button",
+                event: decision,
+                name: "request_id",
+                value: &id,
+                variant: if decision == "approve" {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                body: Html::text(label),
+                ..Button::default()
+            })?);
+        }
+        render(&Form {
+            id: &format!("adjustment-decision-{id}"),
+            event: "decision_note",
+            change: true,
+            class: "block",
+            body: fields,
+            actions: buttons,
+        })
     }
 }
 
@@ -346,10 +546,15 @@ impl LiveState<Scope, Error> for Approvals {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             let changed = match request.input {
-                LiveInput::Event(payload) => self.event(request.db, request.scope, payload).await?,
+                LiveInput::Event(payload) => {
+                    self.event(request.db, request.scope, request.credential, payload)
+                        .await?
+                }
                 LiveInput::Params(params) => {
                     self.company_id =
                         params::positive_id(params.get("company_id").map(String::as_str));
+                    self.pending = None;
+                    self.notes.clear();
                     true
                 }
                 LiveInput::Refresh => true,
@@ -366,6 +571,26 @@ impl LiveState<Scope, Error> for Approvals {
                 ..LiveBody::default()
             })
         })
+    }
+}
+
+fn legacy_pending(request: &crate::AdjustmentRequest) -> bool {
+    request.status == "pending" && !request.approval_pending && request.approval_request.is_none()
+}
+
+fn decision_refusal(error: &AttendanceError) -> String {
+    match error {
+        AttendanceError::NoteRequired => "Add a note explaining the rejection.".into(),
+        AttendanceError::NoteTooLong => "Keep the note within 500 characters.".into(),
+        AttendanceError::SelfApproval => "You cannot decide your own attendance request.".into(),
+        AttendanceError::NotPending => "This request has already been decided.".into(),
+        AttendanceError::EmployeeUnavailable => {
+            "The employee is no longer working in this company.".into()
+        }
+        AttendanceError::EventKeyConflict => "The clock event could not be recorded.".into(),
+        AttendanceError::Unauthorized => no_permission(),
+        AttendanceError::CompanyArchived => "This company is archived and read-only".into(),
+        _ => "The request could not be decided.".into(),
     }
 }
 

@@ -52,7 +52,7 @@ pub struct PendingAdjustment {
     pub employee_name: Option<String>,
 }
 
-async fn request(
+pub(crate) async fn request(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -71,7 +71,7 @@ pub(crate) enum Applied<T> {
     Unchanged(T),
 }
 
-async fn update_request(
+pub(crate) async fn update_request(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
@@ -665,76 +665,13 @@ impl Attendance {
                 if req.requested_by_user_id == scope.user() || own_employee {
                     return Err(Refusal::SelfApproval);
                 }
-                let (status, event) = if matches!(outcome, ApprovalOutcome::Approved) {
-                    access::require_employee(
-                        &self.workforce,
-                        tx.sql(),
-                        scope,
-                        company_id,
-                        req.employee_id,
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        Refusal::NotFound => Refusal::EmployeeUnavailable,
-                        other => other,
-                    })?;
-                    let company =
-                        access::current_company(&self.workforce, tx.sql(), scope, company_id)
-                            .await?;
-                    let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
-                    let input = ClockInput::new(
-                        format!("request:{}", req.id),
-                        EventType::parse(&req.event_type).ok_or(Refusal::InvalidEvent)?,
-                        clock::ADJUSTMENT_SOURCE,
-                        req.proposed_at.parse().map_err(|_| Refusal::InvalidTime)?,
-                    );
-                    let event = clock::normalize(&input, &rules.timezone)?;
-                    let clock_id = clock::write(
-                        tx,
-                        scope,
-                        company_id,
-                        req.employee_id,
-                        event,
-                        None,
-                        rules.max_shift_hours,
-                    )
-                    .await?
-                    .event
-                    .id;
-                    ("approved", Some(clock_id))
+                let status = if matches!(outcome, ApprovalOutcome::Approved) {
+                    "approved"
                 } else {
-                    ("rejected", None)
+                    "rejected"
                 };
-                let actor_name = self.account_name(tx.sql(), scope, scope.user()).await?;
-                let saved = update_request(
-                    tx,
-                    scope,
-                    company_id,
-                    old,
-                    status,
-                    Some(actor_name),
-                    note,
-                    event,
-                )
-                .await?;
-                action(
-                    tx,
-                    scope,
-                    if status == "approved" {
-                        "people.attendance.adjustment_approved"
-                    } else {
-                        "people.attendance.adjustment_rejected"
-                    },
-                    json!({
-                        "company_id": company_id,
-                        "request_id": id,
-                        "employee_id": saved.employee_id,
-                        "event_type": saved.event_type,
-                        "proposed_at": saved.proposed_at,
-                        "applied_clock_event_id": saved.applied_clock_event_id,
-                    }),
-                )
-                .await?;
+                self.record_decision(tx, scope, company_id, old, &req, status, note)
+                    .await?;
                 Ok(())
             }
         }
@@ -785,4 +722,4 @@ const BIND_WORKFLOW_REQUEST: &str = concat!(
     "WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(r)",
 );
 
-const REQUEST_SUBJECT: &str = "SELECT employee_id FROM people_attendance_corrections WHERE tenant_id=$1 AND company_id=$2 AND id=$3";
+pub(crate) const REQUEST_SUBJECT: &str = "SELECT employee_id FROM people_attendance_corrections WHERE tenant_id=$1 AND company_id=$2 AND id=$3";
