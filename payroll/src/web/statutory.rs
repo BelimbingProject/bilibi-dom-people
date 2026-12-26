@@ -245,11 +245,10 @@ impl State {
                     choices,
                     "",
                 )?);
-                body.push(
-                    &self.form_with_extra(
-                        "payroll-epf-floor",
-                        "epf_floor",
-                        vec![
+                body.push(&self.form_with_extra(
+                    "payroll-epf-floor",
+                    "epf_floor",
+                    vec![
                             self.field(
                                 "epf_floor",
                                 "record",
@@ -259,10 +258,9 @@ impl State {
                             .kind(InputKind::Date)
                             .required(),
                         ],
-                        picker,
-                        "Save EPF basis",
-                    )?,
-                );
+                    picker,
+                    "Save EPF basis",
+                )?);
             }
             let items = || {
                 data.items

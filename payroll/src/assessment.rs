@@ -1,15 +1,14 @@
 //! One assessment per employee and scheme over already rounded earnings.
 //! No live catalogue, setting or employee read enters a calculation.
 use crate::{
-    PayrollError, Result,
     replay::{add, decimal},
     schedule::{Basis, Election, EpfFloor, FloorChoice, Profile, Table},
-    store,
+    store, PayrollError, Result,
 };
 use bilibi_database::Error;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
