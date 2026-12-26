@@ -541,17 +541,19 @@ impl WriteHandler for PayrollWrite {
                         .await
                         .map_err(refusal)?;
                     planned["run"] = run_plan(&run);
-                    if self.action == "calculate" {
-                        let policy = payroll
-                            .policy_on(
+                    if self.action == "calculate" && run.locked_at.is_some() {
+                        let review = payroll
+                            .review_finish(
                                 client.transaction().ok_or(Error::Internal)?,
                                 scope,
                                 company_id,
+                                &run,
                             )
                             .await
                             .map_err(refusal)?;
-                        planned["expected_policy"] = json!(policy);
-                        planned["requires_approval"] = json!(policy != 0);
+                        planned["expected"] = json!(review.expected);
+                        planned["requires_approval"] = json!(review.requires_approval);
+                        planned["net"] = json!(review.net);
                     }
                 }
                 "item" => {
@@ -816,10 +818,10 @@ impl WriteHandler for PayrollWrite {
                 "calculate" => {
                     let input = parse::<CalculateInput>(value)?;
                     let expected = input
-                        .expected_policy
+                        .expected
                         .ok_or_else(|| refusal(PayrollError::RuleChanged))?;
                     let row = payroll
-                        .calculate_in(tx, scope, input.company_id, input.run_id, Some(expected))
+                        .calculate_in(tx, scope, input.company_id, input.run_id, Some(&expected))
                         .await
                         .map_err(refusal)?;
                     let (row, receipt) = saved(row, |row| row.id);

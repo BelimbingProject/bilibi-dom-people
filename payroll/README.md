@@ -151,7 +151,7 @@ Document provenance and audit evidence remain after the bytes expire or are purg
 
 ## Agent operations
 
-AI Connect uses the same operations as the payroll pages. Preview `people.payroll.run.calculate` and pass the returned `expected_policy` on commit. A change to the published rule requires another preview. The run read returns the pending `approval_request`. Workflow provides `people.payroll.run.decide`, `people.payroll.run.recall` and `people.payroll.run.rules`. See [Pay for hours or days](#pay-for-hours-or-days) for the time import preview.
+AI Connect uses the same operations as the payroll pages. Preview `people.payroll.run.calculate` and pass the returned `expected` on commit. A change to contributions or the published rule requires another preview. The run read returns the pending `approval_request`. Workflow provides `people.payroll.run.decide`, `people.payroll.run.recall` and `people.payroll.run.rules`. See [Pay for hours or days](#pay-for-hours-or-days) for the time import preview.
 
 ## What AI Connect reads
 

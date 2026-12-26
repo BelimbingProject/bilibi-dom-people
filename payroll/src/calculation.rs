@@ -10,7 +10,71 @@ use bilibi_workflow::ApprovalOutcome;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+pub(super) struct FinishReview {
+    pub expected: String,
+    pub net: String,
+    pub requires_approval: bool,
+}
+fn revision(run: i64, policy: i64, round: i64, digest: &str) -> String {
+    replay::digest(&json!([run, policy, round, digest]))
+}
+
 impl Payroll {
+    // Preview uses the same rates, rounding and ordered input snapshot as the
+    // write. A changed contribution or company rule invalidates confirmation.
+    pub(super) async fn review_finish(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+    ) -> Result<FinishReview> {
+        self.authorize(sql, scope, company, VIEW).await?;
+        let policy = self.policy_on(sql, scope, company).await?;
+        let (snapshot, digest, round) =
+            match store::one_for_run::<Calculation>(sql, scope, company, Kind::Calculation, run.id)
+                .await?
+            {
+                Some(calc) => (calc.snapshot, calc.digest, calc.approval_round),
+                None => {
+                    let (snapshot, digest) =
+                        self.calculate_snapshot(sql, scope, company, run).await?;
+                    (snapshot, digest, 1)
+                }
+            };
+        let totals = snapshot["result"]["totals"]
+            .as_array()
+            .ok_or(Error::Internal)?;
+        let mut net = Decimal::ZERO;
+        for total in totals {
+            let value = replay::decimal(total["net"].as_str().ok_or(Error::Internal)?)?;
+            net = net.checked_add(value).ok_or(PayrollError::DecimalRange)?;
+        }
+        Ok(FinishReview {
+            net: net.to_string(),
+            requires_approval: policy != 0,
+            expected: revision(run.id, policy, round, &digest),
+        })
+    }
+    async fn calculate_snapshot(
+        &self,
+        sql: &tokio_postgres::Transaction<'_>,
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+    ) -> Result<(Value, String)> {
+        let inputs: Vec<Contribution> =
+            store::for_run(sql, scope, company, Kind::Contribution, run.id).await?;
+        if inputs.is_empty() {
+            return Err(PayrollError::NoContributions);
+        }
+        let places = self.places(sql, scope, &run.currency).await?;
+        let result = replay::calculate(run, &inputs, places)?;
+        let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});
+        let digest = replay::digest(&snapshot);
+        Ok((snapshot, digest))
+    }
+
     /// Calculate once; a retry returns the stored calculation without audit writes.
     pub async fn calculate(
         &self,
@@ -44,7 +108,7 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         run_id: i64,
-        expected: Option<i64>,
+        expected: Option<&str>,
     ) -> Result<Applied<Calculation>> {
         self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
@@ -67,15 +131,9 @@ impl Payroll {
                 .submit_calculation(tx, scope, company, &run, previous, expected)
                 .await;
         }
-        let inputs: Vec<Contribution> =
-            store::for_run(tx.sql(), scope, company, Kind::Contribution, run_id).await?;
-        if inputs.is_empty() {
-            return Err(PayrollError::NoContributions);
-        }
-        let places = self.places(tx.sql(), scope, &run.currency).await?;
-        let result = replay::calculate(&run, &inputs, places)?;
-        let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});
-        let digest = replay::digest(&snapshot);
+        let (snapshot, digest) = self
+            .calculate_snapshot(tx.sql(), scope, company, &run)
+            .await?;
         // Entries precede Calculation: the database stage trigger closes intake
         // and result lines as soon as the immutable calculation is inserted.
         for line in snapshot["result"]["lines"]
@@ -116,7 +174,7 @@ impl Payroll {
         let run = store::get(&tx, scope, company, Kind::Run, run_id)
             .await?
             .ok_or(PayrollError::NotFound)?;
-        let output = RunOutput {
+        let mut output = RunOutput {
             run,
             contributions: store::for_run(&tx, scope, company, Kind::Contribution, run_id).await?,
             calculation: store::one_for_run(&tx, scope, company, Kind::Calculation, run_id).await?,
@@ -125,6 +183,12 @@ impl Payroll {
             entries: store::for_run(&tx, scope, company, Kind::Entry, run_id).await?,
         };
         tx.commit().await?;
+        if let Some(decision) = output.decision.as_mut().filter(|d| d.actor_name.is_none()) {
+            decision.actor_name = Some(
+                self.account_name(&**c, scope, decision.created_by_actor_id)
+                    .await?,
+            );
+        }
         Ok(output)
     }
     pub(super) async fn policy_on(
@@ -146,11 +210,19 @@ impl Payroll {
         company: i64,
         run: &Run,
         mut calculation: Calculation,
-        expected: Option<i64>,
+        expected: Option<&str>,
     ) -> Result<Applied<Calculation>> {
         let case = approval::CASE_KEY;
         let policy = self.policy_on(tx.sql(), scope, company).await?;
-        if expected.is_some_and(|id| id != policy) {
+        if expected.is_some_and(|review| {
+            review
+                != revision(
+                    run.id,
+                    policy,
+                    calculation.approval_round,
+                    &calculation.digest,
+                )
+        }) {
             return Err(PayrollError::RuleChanged);
         }
         if policy != 0 {
@@ -204,6 +276,20 @@ impl Payroll {
             .await
     }
 
+    async fn account_name(
+        &self,
+        sql: &(impl GenericClient + Sync),
+        scope: &Scope,
+        id: i64,
+    ) -> Result<String> {
+        let principal = PrincipalRef::new(PrincipalKind::User, id).map_err(|_| Error::Invalid)?;
+        Ok(self
+            .directory
+            .rank(sql, scope, &[principal], &Query::default())
+            .await
+            .map_err(|_| Error::Internal)?
+            .label(principal))
+    }
     async fn finish(
         &self,
         tx: &mut MutationTransaction<'_>,
@@ -215,14 +301,9 @@ impl Payroll {
         reason: &str,
     ) -> Result<()> {
         let run_id = run.id;
-        let principal = PrincipalRef::new(PrincipalKind::User, scope.actor().user())
-            .map_err(|_| Error::Invalid)?;
         let name = self
-            .directory
-            .rank(tx.sql(), scope, &[principal], &Query::default())
-            .await
-            .map_err(|_| Error::Internal)?
-            .label(principal);
+            .account_name(tx.sql(), scope, scope.actor().user())
+            .await?;
         let _: Decision = store::insert(
             tx,
             scope,

@@ -31,7 +31,7 @@ Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `compa
 ## 4. Lock and finish a run
 
 1. `people.payroll.run.lock` locks the setup permanently. You can add contributions until calculation.
-2. Preview `people.payroll.run.calculate` after adding at least one contribution. Commit with the preview’s `expected_policy`. When `requires_approval` is false, this finishes the run in your name. Otherwise it submits the run to Workflow. If the rule changes, preview again.
+2. Preview `people.payroll.run.calculate` after adding at least one contribution. Commit with the preview’s `expected`. When `requires_approval` is false, this finishes the run in your name. Otherwise it submits the run to Workflow. If the amounts or the rule change, preview again.
 3. Read `people.payroll.run.get` for the decision or pending `approval_request`. Use Workflow’s offered `people.payroll.run.decide` operation to approve or reject. The reviewer must have payroll approval permission and must not have created, locked, calculated or contributed to the run.
 
 Manage company rules with `people.payroll.run.rules`. Withdrawing a rule leaves pending requests open. Use `people.payroll.run.recall` to take back a waiting request.

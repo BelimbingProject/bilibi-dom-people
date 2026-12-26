@@ -43,11 +43,11 @@ pub enum PayrollError {
     DirectionConflict,
     #[error("Payroll action refused: :run_not_locked")]
     RunNotLocked,
-    #[error("Payroll action refused: :no_contributions")]
+    #[error("Add a contribution before finishing payroll.")]
     NoContributions,
     #[error("Payroll action refused: :employee_not_found")]
     EmployeeNotFound,
-    #[error("Review the current approval rule before finishing payroll.")]
+    #[error("Review the pay amounts and approval rule again.")]
     RuleChanged,
     #[error("Open the latest payroll run to check its status.")]
     NotDecidable,

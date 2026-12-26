@@ -98,7 +98,7 @@ pub(crate) struct PayslipInput {
 pub(crate) struct CalculateInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
-    pub(crate) expected_policy: Option<i64>,
+    pub(crate) expected: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,7 +229,7 @@ pub(crate) fn payslip_schema() -> Value {
 }
 pub(crate) fn calculate_schema() -> Value {
     let mut schema = run_schema();
-    schema["properties"]["expected_policy"] = json!({"type":"integer","minimum":0,"description":"Copy expected_policy from the preview to finish the run."});
+    schema["properties"]["expected"] = json!({"type":"string","maxLength":64,"description":"Copy expected from the preview to finish the run."});
     schema
 }
 pub(crate) fn intake_schema() -> Value {

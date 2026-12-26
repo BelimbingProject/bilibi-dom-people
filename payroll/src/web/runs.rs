@@ -59,7 +59,7 @@ struct Confirmation {
 }
 enum Action {
     Lock,
-    Calculate(i64),
+    Calculate(crate::calculation::FinishReview),
     Time {
         value: Value,
         total: String,
@@ -222,6 +222,7 @@ impl RunState {
                 if self.can_manage
                     && self.output.as_ref().is_some_and(|o| {
                         o.run.locked_at.is_some()
+                            && !o.contributions.is_empty()
                             && o.decision.is_none()
                             && !o.calculation.as_ref().is_some_and(|c| c.approval_pending)
                     })
@@ -358,7 +359,24 @@ impl RunState {
                     {
                         Some(Action::Lock)
                     }
-                    "calculate" => self.policy.map(Action::Calculate),
+                    "calculate" if self.policy.is_some() => {
+                        let output = self.output.as_ref().ok_or(Error::Invalid)?;
+                        let c = db.get_mut_to_read().await?;
+                        let tx = c.transaction().await?;
+                        let review = self
+                            .core
+                            .payroll
+                            .review_finish(&tx, scope, company, &output.run)
+                            .await;
+                        tx.commit().await?;
+                        match review {
+                            Ok(quote) => Some(Action::Calculate(quote)),
+                            Err(e) => {
+                                self.outcome(&event, Err(e));
+                                None
+                            }
+                        }
+                    }
                     _ => {
                         self.outcome(&event, Err(PayrollError::RunUnavailable));
                         None
@@ -385,9 +403,9 @@ impl RunState {
                                 "people.payroll.run.lock",
                                 serde_json::json!({"company_id": company, "run_id": run}),
                             ),
-                            Action::Calculate(policy) => (
+                            Action::Calculate(review) => (
                                 "people.payroll.run.calculate",
-                                serde_json::json!({"company_id": company, "run_id": run, "expected_policy":policy}),
+                                serde_json::json!({"company_id": company, "run_id": run, "expected":review.expected}),
                             ),
                         };
                         let result = self

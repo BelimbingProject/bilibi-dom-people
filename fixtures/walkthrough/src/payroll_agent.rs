@@ -470,18 +470,20 @@ async fn run(url: &str) -> Result<()> {
         .map_err(fail)?;
     let rule = &preview["results"][0]["preview"]["result"];
     check(
-        rule["requires_approval"] == false && rule["expected_policy"] == 0,
+        rule["requires_approval"] == false
+            && rule["net"] == "175.00"
+            && rule["expected"].is_string(),
         "no published payroll rule",
     )?;
-    finish[0].input["expected_policy"] = json!(123);
+    finish[0].input["expected"] = json!("unreviewed");
     check(
         plans
             .commit(&mut db, &manager, &authority, &finish)
             .await
             .is_err(),
-        "stale rule refused",
+        "unreviewed calculation refused",
     )?;
-    finish[0].input["expected_policy"] = rule["expected_policy"].clone();
+    finish[0].input["expected"] = rule["expected"].clone();
     plans
         .commit(&mut db, &manager, &authority, &finish)
         .await
