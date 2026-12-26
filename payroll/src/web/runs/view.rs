@@ -343,7 +343,7 @@ impl RunState {
         }
         view.render().map_err(|_| Error::Internal)
     }
-    fn employee_label(&self, id: i64) -> String {
+    pub(super) fn employee_label(&self, id: i64) -> String {
         self.employees
             .get(&id)
             .cloned()
@@ -447,7 +447,7 @@ impl RunState {
                 id: &format!("{id}-section"),
                 title,
                 body: self.form(id, event, fields, "Accept contribution")?,
-                open: self.drafts.contains_key(event),
+                open: !self.can_time || self.drafts.contains_key(event),
                 ..Default::default()
             })?);
         }
@@ -460,8 +460,8 @@ impl RunState {
         let (consequence, detail, confirm, id) = match &pending.action {
             Action::Time { total, detail, .. } => (
                 format!("Add {total} to run #{}?", pending.run),
-                format!("{detail}. These earnings cannot be removed."),
-                "Add earnings",
+                detail.clone(),
+                "Add permanently",
                 "payroll-time-confirm",
             ),
             Action::Lock => (

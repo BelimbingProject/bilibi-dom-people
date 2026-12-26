@@ -60,7 +60,7 @@ impl RunState {
             })
             .options(vec![
                 Choice::new("Clocked hours", "clock_hours"),
-                Choice::new("Days worked", "clock_days"),
+                Choice::new("Clocked days", "clock_days"),
                 Choice::new("Published shifts by hour", "roster_hours"),
                 Choice::new("Published shifts by day", "roster_days"),
             ])
@@ -121,18 +121,28 @@ impl RunState {
             text(&plan, "currency"),
             group_decimal(&text(&plan, "amount"))
         );
-        let detail = format!(
-            "{} · {} {} · {} {}",
-            text(&plan, "item"),
-            input.employee_ids.len(),
-            if input.employee_ids.len() == 1 {
-                "employee"
-            } else {
-                "employees"
-            },
-            count,
-            if count == 1 { "day" } else { "days" }
-        );
+        let lines = plan["lines"].as_array().ok_or(Error::Internal)?;
+        let people: std::collections::BTreeSet<_> = lines
+            .iter()
+            .filter_map(|line| line["employee_id"].as_i64())
+            .collect();
+        let who = if people.len() == 1 {
+            self.employee_label(*people.first().ok_or(Error::Internal)?)
+        } else {
+            format!("{} employees", people.len())
+        };
+        let quantity = if input.basis.ends_with("_hours") {
+            let minutes: u64 = lines
+                .iter()
+                .filter_map(|line| line["minutes"].as_u64())
+                .sum();
+            format!("{} h {} min", minutes / 60, minutes % 60)
+        } else if count == 1 {
+            "1 day".into()
+        } else {
+            format!("{count} days")
+        };
+        let detail = format!("{who} · {} · {quantity}", text(&plan, "item"));
         Ok(Confirmation {
             company,
             run,

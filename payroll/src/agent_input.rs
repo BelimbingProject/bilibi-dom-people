@@ -280,7 +280,7 @@ pub(crate) fn time_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "run_id":{"type":"integer","minimum":1},
         "item_id":{"type":"integer","minimum":1,"description":"A frozen hourly or daily pay item from people.payroll.run.get."},
-        "employee_ids":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"integer","minimum":1}},
+        "employee_ids":{"type":"array","description":"Choose 1 to 100 different employees.","items":{"type":"integer","minimum":1}},
         "basis":{"type":"string","enum":["clock_hours","clock_days","roster_hours","roster_days"]},
         "expected":{"type":"string","description":"Time revision from a previous preview."}
     }})
