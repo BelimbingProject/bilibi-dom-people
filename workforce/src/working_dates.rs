@@ -86,7 +86,7 @@ impl Workforce {
             .employments_working_during(client, scope, company, ids, period)
             .await?;
         let mut labels = BTreeMap::new();
-        for chunk in rows.chunks(LOOKUP_LIMIT) {
+        for chunk in rows.chunks(crate::LOOKUP_LIMIT) {
             let people = chunk.iter().map(|row| row.person_id).collect::<Vec<_>>();
             let names = directory::names(client, scope, &self.directory, &people).await?;
             for row in chunk {
