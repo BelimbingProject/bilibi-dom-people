@@ -148,7 +148,7 @@ pub(crate) fn schedule_schema() -> Value {
         "choice":{"type":"string","description":"Profile key, wage basis, manual share scheme, or recorded participation choice. Empty clears the selected setting."},
         "employee_id":{"type":"integer","minimum":1},
         "item_id":{"type":"integer","minimum":1},
-        "setting":{"enum":["manual_share","participation"]},
+        "setting":{"type":"string","enum":["manual_share","participation"]},
         "effective_on":{"type":"string","format":"date","description":"For participation, the recorded filing or effective date. Choices are opt_out, other_employer and this_employer."}
     }})
 }
