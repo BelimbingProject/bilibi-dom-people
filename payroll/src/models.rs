@@ -146,6 +146,7 @@ pub struct NewAttendanceAllowanceMapping {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Setup {
+    pub schedule: crate::Election,
     pub country: String,
     pub currencies: Vec<String>,
     pub classifications: Vec<Classification>,
@@ -228,7 +229,8 @@ pub struct ResultLine {
     pub inserted_at: String,
     pub updated_at: String,
     pub run_id: i64,
-    pub contribution_id: i64,
+    pub contribution_id: Option<i64>,
+    pub statutory_code: Option<String>,
     pub employee_id: i64,
     pub direction: String,
     pub amount: String,

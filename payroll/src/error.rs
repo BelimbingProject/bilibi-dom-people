@@ -17,6 +17,16 @@ pub enum PayrollError {
     Locked,
     #[error("Enter a country identifier and uppercase three-letter currency codes.")]
     InvalidSettings,
+    #[error("Choose the schedule’s country and currency in Payroll setup.")]
+    ScheduleCountry,
+    #[error("Choose a contribution group or pay item from Payroll setup.")]
+    ScheduleChoice,
+    #[error("Choose a full calendar month for monthly contributions.")]
+    ScheduleMonth,
+    #[error("Choose a period covered by the published contribution tables.")]
+    ScheduleDate,
+    #[error("Rename the pay item that shares a code with a statutory contribution.")]
+    ScheduleConflict,
     #[error("Choose a classification covering the item dates, an allowed currency, and an amount with at most six decimal places.")]
     InvalidItem,
     #[error("Choose an available Leave or Claims source and an item covering the mapping dates.")]

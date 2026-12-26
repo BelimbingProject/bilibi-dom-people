@@ -14,6 +14,7 @@ impl Payroll {
         self.authorize(&**c, scope, company, VIEW).await?;
         let (country, currencies) = self.configuration(&**c, scope, company).await?;
         Ok(Setup {
+            schedule: self.election(&**c, scope, company).await?,
             country,
             currencies,
             classifications: store::list(&**c, scope, company, Kind::Classification).await?,

@@ -1,0 +1,105 @@
+//! One assessment per employee and scheme over already rounded earnings.
+//! No live catalogue, setting or employee read enters a calculation.
+use crate::{
+    replay::{add, decimal},
+    schedule::{Basis, Election, Profile, Table},
+    store, PayrollError, Result,
+};
+use bilibi_database::Error;
+use rust_decimal::{Decimal, RoundingStrategy};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+struct Frozen {
+    election: Election,
+    profiles: BTreeMap<String, Profile>,
+    tables: BTreeMap<String, Table>,
+    bases: BTreeMap<String, Basis>,
+    ordinary: String,
+}
+
+impl Table {
+    fn shares(&self, wages: Decimal) -> Result<[Decimal; 2]> {
+        let cents = wages
+            .checked_mul(Decimal::ONE_HUNDRED)
+            .ok_or(PayrollError::DecimalRange)?;
+        let index = self
+            .bands
+            .partition_point(|[limit, ..]| Decimal::from(*limit) < cents);
+        if index < self.bands.len() || self.above.is_none() {
+            let [_, employer, employee] = *self
+                .bands
+                .get(index.min(self.bands.len().saturating_sub(1)))
+                .ok_or(Error::Internal)?;
+            return Ok([Decimal::new(employer, 2), Decimal::new(employee, 2)]);
+        }
+        let [employer, employee] = self.above.ok_or(Error::Internal)?;
+        let share = |points| {
+            wages
+                .checked_mul(Decimal::new(points, 4))
+                .ok_or(PayrollError::DecimalRange)
+        };
+        let own = share(employee)?;
+        match self.round_up.as_deref() {
+            Some("each") => Ok([share(employer)?.ceil(), own.ceil()]),
+            Some("total") => {
+                // Round the remittance once. Charge only the employee's
+                // percentage to cents, leaving the balance to the employer.
+                let total = share(employer + employee)?.ceil();
+                let deduction =
+                    own.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero);
+                Ok([total - deduction, deduction])
+            }
+            _ => Err(Error::Internal.into()),
+        }
+    }
+}
+
+pub(super) fn apply(
+    data: &Value,
+    lines: &mut Vec<Value>,
+    totals: &mut BTreeMap<i64, [Decimal; 3]>,
+) -> Result<()> {
+    let frozen: Frozen = store::decode(data.clone())?;
+    let policy = &frozen.election;
+    let mut bases = BTreeMap::new();
+    for line in lines.iter().filter(|l| l["direction"] == "earning") {
+        let employee = line["employee_id"].as_i64().ok_or(Error::Internal)?;
+        let item = line["item_id"].as_i64().ok_or(Error::Internal)?;
+        let basis = policy.items.get(&item).unwrap_or(&frozen.ordinary);
+        let amount = decimal(line["amount"].as_str().ok_or(Error::Internal)?)?;
+        for code in &frozen.bases.get(basis).ok_or(Error::Internal)?.schemes {
+            let wages = bases.entry((employee, code)).or_insert(Decimal::ZERO);
+            *wages = add(*wages, amount)?;
+        }
+    }
+    for ((employee, code), wages) in bases {
+        if wages.is_zero() {
+            continue;
+        }
+        let profile = policy.employees.get(&employee).unwrap_or(&policy.profile);
+        let schemes = &frozen.profiles.get(profile).ok_or(Error::Internal)?.schemes;
+        let Some(table) = schemes.get(code) else {
+            continue;
+        };
+        let [employer, employee_share] = frozen
+            .tables
+            .get(table)
+            .ok_or(Error::Internal)?
+            .shares(wages)?;
+        let sums = totals.get_mut(&employee).ok_or(Error::Internal)?;
+        for (direction, index, amount) in
+            [("deduction", 1, employee_share), ("employer", 2, employer)]
+        {
+            if amount.is_zero() {
+                continue;
+            }
+            sums[index] = add(sums[index], amount)?;
+            let value = format!("{amount:.2}");
+            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":format!("{wages:.2}"),"direction":direction,"amount":value,"units":"1","rate":value}));
+        }
+    }
+    Ok(())
+}

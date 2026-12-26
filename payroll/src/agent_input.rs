@@ -141,6 +141,14 @@ pub(crate) struct AllowanceInput {
     pub(crate) direction: String,
 }
 
+pub(crate) fn schedule_schema() -> Value {
+    json!({"type":"object","required":["company_id","choice"],"properties":{
+        "company_id":{"type":"integer","minimum":1},
+        "choice":{"type":"string","description":"Profile key from payroll setup for the company or employee, or basis key for one item. Empty turns off the company schedule or restores the selected default."},
+        "employee_id":{"type":"integer","minimum":1},
+        "item_id":{"type":"integer","minimum":1}
+    }})
+}
 pub(crate) fn settings_schema() -> Value {
     json!({"type":"object","required":["company_id","country","currencies"],"properties":{
         "company_id":{"type":"integer","minimum":1},

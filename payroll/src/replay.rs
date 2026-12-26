@@ -94,6 +94,9 @@ pub(crate) fn calculate(run: &Run, inputs: &[Contribution], places: Places) -> R
             .or_insert([Decimal::ZERO; 3]);
         sums[index] = add(sums[index], paid)?;
     }
+    if let Some(schedule) = run.snapshot.get("schedule") {
+        crate::assessment::apply(schedule, &mut lines, &mut totals)?;
+    }
     // Sums of rounded lines, written with the currency's decimals.
     let total = |sum: Decimal| {
         places

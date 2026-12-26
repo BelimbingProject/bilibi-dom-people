@@ -81,6 +81,7 @@ impl Kind {
             Self::Entry => &[
                 "run_id",
                 "contribution_id",
+                "statutory_code",
                 "employee_id",
                 "direction",
                 "amount",

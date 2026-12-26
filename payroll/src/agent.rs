@@ -91,6 +91,11 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::OverlappingVersion,
         PayrollError::Locked,
         PayrollError::InvalidSettings,
+        PayrollError::ScheduleCountry,
+        PayrollError::ScheduleMonth,
+        PayrollError::ScheduleChoice,
+        PayrollError::ScheduleDate,
+        PayrollError::ScheduleConflict,
         PayrollError::InvalidItem,
         PayrollError::InvalidMapping,
         PayrollError::InvalidAttendanceMapping,
@@ -329,6 +334,14 @@ impl WriteHandler for PayrollWrite {
             // Parse every field the commit reads, then echo the row it would save
             // and check the referenced records exist. Previews only read.
             let (company_id, mut planned) = match self.action {
+                "schedule" => {
+                    let input = parse::<crate::schedule::Selection>(value)?;
+                    let election = facade()?
+                        .select_schedule(client.sql_client().await?, scope, &input)
+                        .await
+                        .map_err(refusal)?;
+                    return Ok(json!({"company_id":input.company_id,"schedule":election}).into());
+                }
                 "add_time" => {
                     let input = parse::<crate::time_pay::TimeInput>(value)?;
                     let plan = facade()?
@@ -528,10 +541,22 @@ impl WriteHandler for PayrollWrite {
                     {
                         return Err(refusal(PayrollError::RunUnavailable));
                     }
-                    planned["period"] = json!(payroll
+                    let period = payroll
                         .period_on(connection, scope, company_id, period_id)
                         .await
-                        .map_err(refusal)?);
+                        .map_err(refusal)?;
+                    let election = payroll
+                        .election(connection, scope, company_id)
+                        .await
+                        .map_err(refusal)?;
+                    if election
+                        .freeze(&country, &currency, &period)
+                        .map_err(refusal)?
+                        .is_some()
+                    {
+                        planned["schedule"] = json!(election);
+                    }
+                    planned["period"] = json!(period);
                     planned["country"] = json!(country);
                 }
                 "lock" | "calculate" | "intake" | "intake_mapped" | "intake_attendance" => {
@@ -637,6 +662,14 @@ impl WriteHandler for PayrollWrite {
         Box::pin(async move {
             let payroll = facade()?;
             match self.action {
+                "schedule" => {
+                    let input = parse::<crate::schedule::Selection>(value)?;
+                    let election = payroll
+                        .save_schedule(tx, scope, &input)
+                        .await
+                        .map_err(refusal)?;
+                    Ok(json!({"company_id":input.company_id,"schedule":election}).into())
+                }
                 "add_time" => {
                     let input = parse::<crate::time_pay::TimeInput>(value)?;
                     Ok(payroll
@@ -1045,6 +1078,7 @@ inventory::submit! {
         operations: &[
             crate::agent_reads::SETUP,
             crate::agent_reads::ATTENDANCE,
+            payroll_op!("people.payroll.schedule.set", "Set statutory contributions for new pay runs", "schedule", MANAGE, schedule_schema, &[], say:["statutory deductions","social insurance"]),
             payroll_op!("people.payroll.settings.replace", "Replace payroll settings", "settings", MANAGE, settings_schema, &[]),
             payroll_op!("people.payroll.classification.create", "Add a pay classification", "classification", MANAGE, version_schema, &[]),
             payroll_op!("people.payroll.item.create", "Add a pay item", "item", MANAGE, item_schema, &[]),

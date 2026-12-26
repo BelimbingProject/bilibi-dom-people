@@ -148,7 +148,7 @@ impl Payroll {
             .as_array()
             .ok_or(Error::Internal)?
         {
-            let _:ResultLine=store::insert(tx,scope,company,Kind::Entry,json!({"run_id":run_id,"contribution_id":line["id"],"employee_id":line["employee_id"],"direction":line["direction"],"amount":line["amount"]})).await?;
+            let _:ResultLine=store::insert(tx,scope,company,Kind::Entry,json!({"run_id":run_id,"contribution_id":line["id"],"statutory_code":line["statutory_code"],"employee_id":line["employee_id"],"direction":line["direction"],"amount":line["amount"]})).await?;
         }
         let calculation = store::insert(
             tx,
