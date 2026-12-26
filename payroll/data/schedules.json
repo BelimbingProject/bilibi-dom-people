@@ -104,6 +104,7 @@
     },
     "bonus": {
       "label": "Annual bonus",
+      "bonus": true,
       "schemes": [
         "EPF"
       ]
@@ -138,6 +139,7 @@
   },
   "tables": {
     "A": {
+      "bonus_crossing": [500000, 1300],
       "bands": [
         [1000, 0, 0],
         [2000, 300, 300],
@@ -548,6 +550,7 @@
       "round_up": "total"
     },
     "C": {
+      "bonus_crossing": [500000, 650],
       "bands": [
         [1000, 0, 0],
         [2000, 200, 200],

@@ -404,17 +404,12 @@ fn approved_payload(company: i64, run: &Run, calculation: &Calculation) -> Resul
         .as_array()
         .ok_or(Error::Internal)?
     {
-        // Keep the version 1 settlement contract disjoint even when a
-        // company calls a loan deduction EIS or uses a reserved prefix.
-        let item = line["item_code"].as_str().ok_or(Error::Internal)?;
-        let code = if let Some(scheme) = line["statutory_code"].as_str() {
-            format!("statutory:{scheme}")
-        } else if run.snapshot.get("schedule").is_some()
-            && (item.starts_with("statutory:") || item.starts_with("item:"))
-        {
-            format!("item:{item}")
-        } else {
-            item.to_owned()
+        let code = match line["statutory_code"].as_str() {
+            Some(scheme) => format!("{}{scheme}", crate::input::STATUTORY_PREFIX),
+            None => line["item_code"]
+                .as_str()
+                .ok_or(Error::Internal)?
+                .to_owned(),
         };
         let key = (
             code,

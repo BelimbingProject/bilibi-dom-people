@@ -27,6 +27,8 @@ pub enum PayrollError {
     ScheduleDate,
     #[error("Choose a different item because payroll already calculates this contribution.")]
     ScheduleConflict,
+    #[error("Use manual contributions because a pay item already uses the statutory: prefix.")]
+    ReservedCode,
     #[error("Contribution rules changed. Review the run setup again.")]
     ScheduleChanged,
     #[error("Choose a classification covering the item dates, an allowed currency, and an amount with at most six decimal places.")]

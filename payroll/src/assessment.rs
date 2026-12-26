@@ -48,7 +48,12 @@ pub(super) fn check_manual_share(run: &crate::Run, input: &crate::NewContributio
         return Ok(());
     };
     let policy: Frozen = store::decode(schedule.clone())?;
-    if let Some(scheme) = policy.election.manual_shares.get(&input.item_id) {
+    let code = run.snapshot["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == input.item_id))
+        .and_then(|item| item["code"].as_str())
+        .ok_or(PayrollError::IntakeUnavailable)?;
+    if let Some(scheme) = policy.election.manual_shares.get(code) {
         if policy.table_for(input.employee_id, scheme)?.is_some() {
             return Err(PayrollError::ScheduleConflict);
         }
@@ -57,7 +62,16 @@ pub(super) fn check_manual_share(run: &crate::Run, input: &crate::NewContributio
 }
 
 impl Table {
-    fn shares(&self, wages: Decimal, places: u32) -> Result<[Decimal; 2]> {
+    fn shares(&self, wages: Decimal, bonus: Decimal, places: u32) -> Result<[Decimal; 2]> {
+        let crossing = self.bonus_crossing.and_then(|[ceiling, points]| {
+            let ceiling = Decimal::new(ceiling, places);
+            (wages > ceiling && wages - bonus <= ceiling).then_some(points)
+        });
+        let share = |points| {
+            wages
+                .checked_mul(Decimal::new(points, 4))
+                .ok_or(PayrollError::DecimalRange)
+        };
         let index = self
             .bands
             .partition_point(|[limit, ..]| Decimal::new(*limit, places) < wages);
@@ -66,17 +80,17 @@ impl Table {
                 .bands
                 .get(index.min(self.bands.len().saturating_sub(1)))
                 .ok_or(Error::Internal)?;
-            return Ok([
-                Decimal::new(employer, places),
-                Decimal::new(employee, places),
-            ]);
+            // The employee stays in the published band. Its whole-ringgit
+            // amount makes rounding the employer balance equivalent to
+            // rounding the combined remittance up once.
+            let employer = match crossing {
+                Some(rate) => share(rate)?.ceil(),
+                None => Decimal::new(employer, places),
+            };
+            return Ok([employer, Decimal::new(employee, places)]);
         }
         let [employer, employee] = self.above.ok_or(Error::Internal)?;
-        let share = |points| {
-            wages
-                .checked_mul(Decimal::new(points, 4))
-                .ok_or(PayrollError::DecimalRange)
-        };
+        let employer = crossing.unwrap_or(employer);
         let own = share(employee)?;
         match self.round_up.as_deref() {
             Some("total") => {
@@ -108,23 +122,30 @@ pub(super) fn apply(
         let item = line["item_id"].as_i64().ok_or(Error::Internal)?;
         let basis = policy.items.get(&item).unwrap_or(&frozen.ordinary);
         let amount = decimal(line["amount"].as_str().ok_or(Error::Internal)?)?;
-        for code in &frozen.bases.get(basis).ok_or(Error::Internal)?.schemes {
-            let wages = bases.entry((employee, code)).or_insert(Decimal::ZERO);
+        let basis = frozen.bases.get(basis).ok_or(Error::Internal)?;
+        for code in &basis.schemes {
+            let (wages, bonus) = bases
+                .entry((employee, code))
+                .or_insert((Decimal::ZERO, Decimal::ZERO));
             *wages = add(*wages, amount)?;
+            if basis.bonus {
+                *bonus = add(*bonus, amount)?;
+            }
         }
     }
-    for ((employee, code), wages) in bases {
+    for ((employee, code), (wages, bonus)) in bases {
         if wages.is_zero() {
             continue;
         }
         let Some(table) = frozen.table_for(employee, code)? else {
             continue;
         };
-        let [employer, employee_share] = frozen
-            .tables
-            .get(table)
-            .ok_or(Error::Internal)?
-            .shares(wages, places.get())?;
+        let [employer, employee_share] =
+            frozen
+                .tables
+                .get(table)
+                .ok_or(Error::Internal)?
+                .shares(wages, bonus, places.get())?;
         let sums = totals.get_mut(&employee).ok_or(Error::Internal)?;
         for (direction, index, amount) in
             [("deduction", 1, employee_share), ("employer", 2, employer)]

@@ -13,30 +13,55 @@ impl Payroll {
         let c = db.get().await.map_err(Error::from)?;
         self.authorize(&**c, scope, company, VIEW).await?;
         let (country, currencies) = self.configuration(&**c, scope, company).await?;
-        let mut schedule = self.election(&**c, scope, company).await?;
-        let rates: Vec<EmployeeRate> =
-            store::list(&**c, scope, company, Kind::EmployeeRate).await?;
-        if schedule.profile.is_empty() {
-            schedule.retain_employees(|_| false);
+        // Viewing pay does not grant access to coverage and participation.
+        let schedule = if self.authorize(&**c, scope, company, MANAGE).await.is_ok() {
+            Some(self.election(&**c, scope, company).await?)
         } else {
-            let employees = self.workforce.employee_labels(&**c, scope, company).await?;
-            let rated: std::collections::BTreeSet<_> =
-                rates.iter().map(|rate| rate.employee_id).collect();
-            schedule.retain_employees(|id| employees.contains_key(&id) || rated.contains(&id));
-        }
+            None
+        };
+        let periods: Vec<Period> = store::list(&**c, scope, company, Kind::Period).await?;
         let mut runs = self.runs_on(&**c, scope, company).await?;
         for run in &mut runs {
             crate::schedule::project_snapshot(&mut run.snapshot);
         }
+        // Include former employees still owed final pay in an open wage month.
+        let mut coverage_employees = std::collections::BTreeMap::new();
+        if schedule.as_ref().is_some_and(|s| !s.profile.is_empty()) {
+            let frozen: std::collections::BTreeSet<_> = runs
+                .iter()
+                .filter(|r| r.currency == schedule::BOOK.currency)
+                .map(|r| r.period_id)
+                .collect();
+            let mut open = periods.iter().filter(|p| !frozen.contains(&p.id));
+            if let Some(first) = open.next() {
+                let (from, to) = open.fold((&first.starts_on, &first.ends_on), |(from, to), p| {
+                    (from.min(&p.starts_on), to.max(&p.ends_on))
+                });
+                let range = (
+                    from.parse().map_err(|_| Error::Internal)?,
+                    to.parse().map_err(|_| Error::Internal)?,
+                );
+                match self
+                    .workforce
+                    .working_labels(&**c, scope, company, range, None)
+                    .await
+                {
+                    Ok(names) => coverage_employees = names,
+                    Err(bilibi_people_workforce::WorkforceError::Unauthorized) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         Ok(Setup {
             schedule,
+            coverage_employees,
             country,
             currencies,
             classifications: store::list(&**c, scope, company, Kind::Classification).await?,
             items: store::list(&**c, scope, company, Kind::Item).await?,
-            periods: store::list(&**c, scope, company, Kind::Period).await?,
+            periods,
             mappings: store::list(&**c, scope, company, Kind::Mapping).await?,
-            rates,
+            rates: store::list(&**c, scope, company, Kind::EmployeeRate).await?,
             runs,
         })
     }
@@ -222,7 +247,7 @@ impl Payroll {
         new: &NewItem,
     ) -> Result<Item> {
         self.guard(tx, scope, company, MANAGE).await?;
-        let code = input::text(&new.code, "code", 60)?;
+        let code = input::item_code(&new.code)?;
         let name = input::text(&new.name, "name", 120)?;
         input::dates(new.effective_from, new.effective_to)?;
         let from = new.effective_from.to_string();

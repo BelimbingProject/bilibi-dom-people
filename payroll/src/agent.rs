@@ -96,6 +96,7 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::ScheduleChoice,
         PayrollError::ScheduleDate,
         PayrollError::ScheduleConflict,
+        PayrollError::ReservedCode,
         PayrollError::ScheduleChanged,
         PayrollError::InvalidItem,
         PayrollError::InvalidMapping,
@@ -372,6 +373,7 @@ impl WriteHandler for PayrollWrite {
                 }
                 "item" => {
                     let input = parse::<ItemInput>(value)?;
+                    crate::input::item_code(&input.code).map_err(refusal)?;
                     (
                         input.company_id,
                         json!({

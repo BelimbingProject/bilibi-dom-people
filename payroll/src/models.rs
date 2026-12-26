@@ -146,7 +146,8 @@ pub struct NewAttendanceAllowanceMapping {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Setup {
-    pub schedule: crate::Election,
+    pub schedule: Option<crate::Election>,
+    pub coverage_employees: BTreeMap<i64, String>,
     pub country: String,
     pub currencies: Vec<String>,
     pub classifications: Vec<Classification>,

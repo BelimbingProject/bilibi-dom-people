@@ -41,11 +41,16 @@ pub(super) struct Profile {
 }
 #[derive(Deserialize, Serialize)]
 pub(super) struct Basis {
+    #[serde(default)]
+    pub bonus: bool,
     pub label: String,
     pub schemes: Vec<String>,
 }
 #[derive(Deserialize, Serialize)]
 pub(super) struct Table {
+    /// Regular wage ceiling in minor units, employer rate in basis points
+    /// when a bonus takes eligible pay over that ceiling.
+    pub bonus_crossing: Option<[i64; 2]>,
     /// Inclusive wage ceiling, employer share, employee share in minor units.
     pub bands: Vec<[i64; 3]>,
     /// Basis points beyond the table. No rates means the last band is capped.
@@ -78,7 +83,8 @@ pub struct Election {
     pub profile: String,
     pub employees: BTreeMap<i64, String>,
     pub items: BTreeMap<i64, String>,
-    pub manual_shares: BTreeMap<i64, String>,
+    /// The company's pay item code identifies all dated versions.
+    pub manual_shares: BTreeMap<String, String>,
     participation: BTreeMap<i64, BTreeMap<String, Participation>>,
 }
 #[derive(Deserialize)]
@@ -100,9 +106,9 @@ pub(super) fn valid(value: &Value) -> bool {
             && e.items
                 .iter()
                 .all(|(k, v)| *k > 0 && v != &BOOK.ordinary && BOOK.bases.contains_key(v))
-            && e.manual_shares
-                .iter()
-                .all(|(id, code)| *id > 0 && BOOK.bases[&BOOK.ordinary].schemes.contains(code))
+            && e.manual_shares.iter().all(|(item, code)| {
+                !item.trim().is_empty() && BOOK.bases[&BOOK.ordinary].schemes.contains(code)
+            })
             && e.participation.iter().all(|(id, dates)| {
                 *id > 0
                     && dates
@@ -197,7 +203,7 @@ impl Payroll {
                     return Err(PayrollError::InvalidItem);
                 }
                 if setting.is_some() {
-                    set_choice(&mut election.manual_shares, id, choice);
+                    set_choice(&mut election.manual_shares, item.code, choice);
                 } else {
                     if choice == &BOOK.ordinary {
                         return Err(PayrollError::ScheduleChoice);
@@ -260,7 +266,7 @@ impl Payroll {
     }
 }
 
-fn set_choice(map: &mut BTreeMap<i64, String>, id: i64, choice: &str) {
+fn set_choice<T: Ord>(map: &mut BTreeMap<T, String>, id: T, choice: &str) {
     if choice.is_empty() {
         map.remove(&id);
     } else {
@@ -269,11 +275,6 @@ fn set_choice(map: &mut BTreeMap<i64, String>, id: i64, choice: &str) {
 }
 
 impl Election {
-    pub(super) fn retain_employees(&mut self, allowed: impl Fn(i64) -> bool) {
-        self.employees.retain(|id, _| allowed(*id));
-        self.participation.retain(|id, _| allowed(*id));
-    }
-
     pub(super) fn participation_rows(&self) -> impl Iterator<Item = (i64, &str, &str)> {
         self.participation.iter().flat_map(|(&id, dates)| {
             dates.iter().map(move |(on, status)| {

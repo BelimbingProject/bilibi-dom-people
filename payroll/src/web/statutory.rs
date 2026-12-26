@@ -56,7 +56,9 @@ impl State {
         )
     }
     pub(super) fn statutory(&self, data: &Setup) -> Result<Html> {
-        let election = &data.schedule;
+        let Some(election) = &data.schedule else {
+            return Ok(Html::EMPTY);
+        };
         let active = !election.profile.is_empty();
         if !active && !BOOK.available(&data.country, &data.currencies) {
             return Ok(Html::EMPTY);
@@ -79,7 +81,7 @@ impl State {
             );
             options
         };
-        if self.can_manage {
+        {
             let picker = self.picker(
                 "schedule",
                 "choice",
@@ -94,21 +96,27 @@ impl State {
                 picker,
                 "Save default",
             )?);
-        } else {
-            body.push(&Html::text(
-                BOOK.profiles
-                    .get(&election.profile)
-                    .map_or("Manual contributions", |p| p.label.as_str()),
-            ));
         }
         if !active {
             return setup::card("", body);
         }
+        let mut people = data.coverage_employees.clone();
+        for (id, name) in &self.employees {
+            if let Ok(id) = id.parse::<i64>() {
+                people.insert(id, name.clone());
+            }
+        }
+        let label = |id: &i64| {
+            people
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| format!("Employee {id}"))
+        };
         let mut overrides = Vec::new();
         for (id, key) in &election.employees {
             overrides.push(
                 row("employee-group", *id)
-                    .slot("name", Html::text(&self.employee_label(*id)))
+                    .slot("name", Html::text(&label(id)))
                     .slot("choice", Html::text(&BOOK.profiles[key].label)),
             );
         }
@@ -119,17 +127,17 @@ impl State {
                     .slot("choice", Html::text(&basis_label(&BOOK.bases[key]))),
             );
         }
-        for (id, code) in &election.manual_shares {
+        for (index, (item, code)) in election.manual_shares.iter().enumerate() {
             overrides.push(
-                row("manual-share", *id)
-                    .slot("name", Html::text(&setup::item_name(&data.items, *id)))
+                row("manual-share", index as i64)
+                    .slot("name", Html::text(item))
                     .slot("choice", Html::text(&format!("Manual share · {code}"))),
             );
         }
         for (index, (id, on, status)) in election.participation_rows().enumerate() {
             overrides.push(
                 row("participation", index as i64)
-                    .slot("name", Html::text(&self.employee_label(id)))
+                    .slot("name", Html::text(&label(&id)))
                     .slot(
                         "choice",
                         Html::text(&format!("{} · {status} · {on}", BOOK.supplement.label)),
@@ -145,14 +153,14 @@ impl State {
             )?);
         }
         if self.can_manage {
-            if !self.employees.is_empty() {
+            if !people.is_empty() {
                 let mut picker = self.picker(
                     "employee_group",
                     "employee_id",
                     "Employee",
-                    self.employees
+                    people
                         .iter()
-                        .map(|(id, name)| Choice::new(name, id))
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
                         .collect(),
                     "",
                 )?;
@@ -174,9 +182,9 @@ impl State {
                     "participation",
                     "employee_id",
                     "Employee",
-                    self.employees
+                    people
                         .iter()
-                        .map(|(id, name)| Choice::new(name, id))
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
                         .collect(),
                     "",
                 )?;

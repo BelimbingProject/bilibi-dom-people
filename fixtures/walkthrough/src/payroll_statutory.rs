@@ -82,7 +82,7 @@ pub(super) async fn verify(
         ("EPF_EMPLOYEE", "Old manual contribution", ""),
         ("EIS_EMPLOYEE", "Manual insurance share", ""),
         ("EIS", "Loan repayment", ""),
-        ("statutory:EIS", "Second loan", ""),
+        ("item:loan", "Second loan", ""),
     ] {
         let item = payroll
             .create_item(
@@ -96,7 +96,7 @@ pub(super) async fn verify(
                     currency: "MYR".into(),
                     amount: Decimal::ONE,
                     effective_from: date(2026, 1, 1),
-                    effective_to: None,
+                    effective_to: (code == "EPF_EMPLOYEE").then(|| date(2026, 2, 28)),
                 },
             )
             .await
@@ -121,6 +121,37 @@ pub(super) async fn verify(
             &change(json!({"company_id":COMPANY,"choice":scheme,"item_id":item,"setting":"manual_share"})),
         ).await.map_err(fail)?;
     }
+    let mut successor = NewItem {
+        code: "statutory:EIS".into(),
+        name: "New deduction".into(),
+        classification_id,
+        currency: "MYR".into(),
+        amount: Decimal::ONE,
+        effective_from: date(2026, 3, 1),
+        effective_to: None,
+    };
+    let reserved = [PlannedOperation {
+        key: "people.payroll.item.create".into(),
+        input: json!({"company_id":COMPANY,"classification_id":classification_id,
+             "code":successor.code,"name":successor.name,"currency":"MYR","amount":"1","effective_from":"2026-03-01"}),
+    }];
+    if plans
+        .preview(db, authority, &reserved)
+        .await
+        .map_err(fail)?["valid"]
+        != false
+        || !matches!(
+            payroll.create_item(db, manager, COMPANY, &successor).await,
+            Err(bilibi_people_payroll::PayrollError::Invalid(_))
+        )
+    {
+        return Err(fail("reserved settlement prefix accepted"));
+    }
+    successor.code = "EPF_EMPLOYEE".into();
+    let successor = payroll
+        .create_item(db, manager, COMPANY, &successor)
+        .await
+        .map_err(fail)?;
     let ordinary = change(json!({"company_id":COMPANY,"choice":"wages","item_id":items[0]}));
     if plans
         .preview(db, authority, &ordinary)
@@ -150,8 +181,12 @@ pub(super) async fn verify(
         (13, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
         (14, "", 325000, [42400, 35900, 5685, 1625, 650, 650]),
         (15, "", 325000, [42400, 35900, 5685, 4060, 650, 650]),
+        // Bonus takes regular wages at the threshold above it (Parts A and C).
+        (16, "", 500000, [78000, 66000, 8665, 6190, 990, 990]),
+        (17, "pr60", 500000, [39000, 33000, 6190, 3715, 0, 0]),
+        (18, "", 500000, [65100, 56100, 8665, 6190, 990, 990]),
     ] {
-        if matches!(month, 7..=10) {
+        if matches!(month, 7..=10 | 17..=18) {
             plans
                 .commit(
                     db,
@@ -248,11 +283,12 @@ pub(super) async fn verify(
             .lock_run(db, manager, COMPANY, run.id)
             .await
             .map_err(fail)?;
-        if month == 2 {
+        if matches!(month, 2 | 3) {
+            let mapped = if month == 2 { items[4] } else { successor.id };
             for direction in ["deduction", "employer"] {
                 let manual = NewContribution {
                     employee_id,
-                    item_id: items[4],
+                    item_id: mapped,
                     source_key: format!("manual-{direction}"),
                     evidence: "Already scheduled".into(),
                     on_date: start,
@@ -262,7 +298,7 @@ pub(super) async fn verify(
                 let plan = [PlannedOperation {
                     key: "people.payroll.run.intake".into(),
                     input: json!({"company_id":COMPANY,"run_id":run.id,"employee_id":employee_id,
-                        "item_id":items[4],"source_key":manual.source_key,"evidence":manual.evidence,
+                        "item_id":mapped,"source_key":manual.source_key,"evidence":manual.evidence,
                         "on_date":start.to_string(),"units":"1","direction":direction}),
                 }];
                 if plans.preview(db, authority, &plan).await.map_err(fail)?["valid"] != false
@@ -294,7 +330,15 @@ pub(super) async fn verify(
                 return Err(fail("incorrect coverage checks for the foreign group"));
             }
         }
+        let bonus = match month {
+            16 | 17 => 100000,
+            18 => 1,
+            _ => 0,
+        };
         let mut earnings = vec![wage - 100, 100];
+        if bonus > 0 {
+            earnings.push(bonus);
+        }
         if month == 12 {
             earnings.extend([20000, 5000, 10000]);
         }
@@ -307,7 +351,11 @@ pub(super) async fn verify(
                     run.id,
                     &NewContribution {
                         employee_id,
-                        item_id: items[index.saturating_sub(1)],
+                        item_id: if bonus > 0 && index == 2 {
+                            items[2]
+                        } else {
+                            items[index.saturating_sub(1)]
+                        },
                         source_key: format!("monthly-{month}-{index}"),
                         evidence: "Wages".into(),
                         on_date: start,
@@ -318,8 +366,7 @@ pub(super) async fn verify(
                 .await
                 .map_err(fail)?;
         }
-        // A company's unrelated deductions can use either the short scheme
-        // name or the literal settlement prefix. Neither is a manual share.
+        // Existing company codes keep their identity in a scheduled run.
         let loans = if month == 2 {
             for &item_id in &items[6..] {
                 payroll
@@ -375,7 +422,7 @@ pub(super) async fn verify(
         let event:Value=db.get().await?.query_one("SELECT payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved' AND (payload->>'run_id')::bigint=$2",&[&manager.tenant(),&run.id]).await?.get(0);
         let components = event["components"].as_array().ok_or(Error::Invalid)?;
         if month == 2 {
-            for code in ["EIS", "item:statutory:EIS"] {
+            for code in ["EIS", "item:loan"] {
                 if !components.iter().any(|c| {
                     c["code"] == code
                         && c["direction"] == "deduction"
@@ -400,7 +447,7 @@ pub(super) async fn verify(
                     "3400.00".into()
                 }
             } else {
-                Decimal::new(wage, 2).to_string()
+                Decimal::new(if k == 0 { wage + bonus } else { wage }, 2).to_string()
             };
             if row["wages"] != wage_basis || row.get("units").is_some() || row.get("rate").is_some()
             {
@@ -524,6 +571,40 @@ pub(super) async fn verify(
         }
         println!("Published shares proved for {start}: net {net}, employer {employer}");
     }
+    // A payroll viewer can still read amounts, but not participation choices.
+    let grants = services.get::<bilibi_authz::grants::Grants>("base/authz.grants")?;
+    let manage = bilibi_people_payroll::MANAGE;
+    grants
+        .set_direct(
+            db,
+            admin,
+            crate::MANAGER,
+            manage,
+            Some(bilibi_authz::grants::Direct::Deny),
+        )
+        .await?;
+    let viewer = registry
+        .read(
+            db,
+            manager,
+            "people.payroll.setup.get",
+            &json!({"company_id":COMPANY}),
+        )
+        .await
+        .map_err(fail)?;
+    if !viewer["result"]["schedule"].is_null()
+        || payroll
+            .setup(db, manager, COMPANY)
+            .await
+            .map_err(fail)?
+            .schedule
+            .is_some()
+    {
+        return Err(fail("read-only viewer received employee coverage"));
+    }
+    grants
+        .set_direct(db, admin, crate::MANAGER, manage, None)
+        .await?;
     let outside = date(2028, 6, 1);
     let period = payroll
         .create_period(

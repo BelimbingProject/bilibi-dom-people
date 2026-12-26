@@ -51,6 +51,15 @@ impl Payroll {
         let schedule = election.freeze(&country, currency, &period)?;
         let schedule_label = match &schedule {
             Some(data) => {
+                // Legacy item codes and historical settlements must retain
+                // their original identity, even after a version has expired.
+                let items: Vec<Item> = store::list(c, scope, company, Kind::Item).await?;
+                if items
+                    .iter()
+                    .any(|i| i.code.starts_with(input::STATUTORY_PREFIX))
+                {
+                    return Err(PayrollError::ReservedCode);
+                }
                 if data["minor_units"].as_u64() != Some(u64::from(places.get())) {
                     return Err(PayrollError::UnknownCurrency);
                 }
