@@ -196,7 +196,7 @@ impl Table {
                 .phone_columns(&["employee", "date", "item", "units"]),
             "payroll-run-results" => table
                 .phone_table()
-                .phone_columns(&["employee", "item", "units", "rate", "amount"]),
+                .phone_columns(&["employee", "item", "units", "amount"]),
             "payroll-run-totals" => table.phone_table(),
             "payroll-run-runs" => table.phone_columns(&["run", "period", "currency", "locked"]),
             _ => table,

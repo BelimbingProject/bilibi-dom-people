@@ -143,9 +143,9 @@ impl RunState {
                 "totals",
                 vec![
                     ("employee", "Employee"),
+                    ("net", "Net"),
                     ("earning", "Earnings"),
                     ("deduction", "Deductions"),
-                    ("net", "Net"),
                     ("employer", "Employer contribution"),
                     ("actions", "Actions"),
                 ],

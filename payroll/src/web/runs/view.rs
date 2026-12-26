@@ -161,7 +161,13 @@ impl RunState {
                             .slot("item", Html::text(&item_code(run, c.item_id)))
                             .slot("date", Html::text(&c.on_date))
                             .slot("direction", Html::text(&c.direction))
-                            .slot("units", Html::text(&crate::web::group_decimal(&c.units)))
+                            .slot(
+                                "units",
+                                Html::text(&display_units(
+                                    &c.units,
+                                    c.hourly_minutes.map(i64::from),
+                                )),
+                            )
                             .slot("evidence", Html::text(&c.evidence))
                     })
                     .collect(),
@@ -207,7 +213,9 @@ impl RunState {
                                     self.employee_label(
                                         line["employee_id"].as_i64().unwrap_or_default(),
                                     )
-                                } else if matches!(column, "units" | "rate" | "amount") {
+                                } else if column == "units" {
+                                    display_units(&raw, line["hourly_minutes"].as_i64())
+                                } else if matches!(column, "rate" | "amount") {
                                     crate::web::group_decimal(&raw)
                                 } else {
                                     raw
@@ -372,7 +380,8 @@ impl RunState {
                         .iter()
                         .map(|(id, name)| Choice::new(name, id.to_string()))
                         .collect(),
-                ),
+                )
+                .prompt("Choose an employee"),
             ];
             if event == "intake" {
                 fields.push(
@@ -543,4 +552,13 @@ fn link(href: &str, label: &str) -> Result<Html> {
         body: Html::text(label),
         ..ActionLink::default()
     })
+}
+
+fn display_units(units: &str, minutes: Option<i64>) -> String {
+    match minutes {
+        Some(m) if m < 60 => format!("{m} min"),
+        Some(m) if m % 60 == 0 => format!("{} h", m / 60),
+        Some(m) => format!("{} h {} min", m / 60, m % 60),
+        None => group_decimal(units),
+    }
 }

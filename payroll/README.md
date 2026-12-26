@@ -63,7 +63,7 @@ In **Payroll runs**, select a run, then choose employees, the time source and a 
 
 - **Clocked hours** and **Clocked days** use complete attendance days. Check missing punches first. Clocked hours exclude paired breaks and gaps between shifts.
 - **Published shifts** use the roster as published, including overnight shifts on their start date. Rest days and unpublished entries do not count. Hourly pay excludes the scheduled break.
-- Daily pay counts one unit per local day. Hourly pay uses the exact whole minutes at the hourly rate divided by 60, rounded once per day to currency precision. The six-place hours shown as units are for display. Employee rates override the item on the dates they cover. There is no overtime premium.
+- Daily pay counts one unit per local day. Hourly pay uses the exact whole minutes at the hourly rate divided by 60, rounded once per day to currency precision. Stored six-place units are for reporting. The page shows hours and minutes. Employee rates override the item on the dates they cover. There is no overtime premium.
 
 `people.payroll.run.add_time` checks Payroll view and manage plus `people.attendance.time.view`. The built-in Payroll and Tenant Owner roles include these permissions. A custom role needs the time permission to open employees' attendance. The company lock protects the import. A retry skips matching days. A different source, basis, item, run or duration for the same employee and date refuses the batch. A later change to a shift or clock cannot rewrite accepted earnings.
 

@@ -35,10 +35,15 @@
 {% if calculated %}
 {% call ui::card(id="payroll-result") %}
 {% call ui::section_heading(id="run-results", title="Frozen results") %}{% endcall %}
-<p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
-{{ results }}{{ totals }}
+{{ results }}
+{% endcall %}
+{% call ui::card(id="run-totals", title="Employee totals") %}
+{{ totals }}
 {% if undecided %}<p class="text-sm text-ink-muted">Someone who did not prepare this run must approve it.</p>{% endif %}
 {{ decision_form }}{{ decision }}{{ report }}
+{% endcall %}
+{% call ui::expandable_card(id="run-check", title="Calculation details") %}
+<p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
 {% endcall %}
 {% if approved %}
 {% call ui::card(id="run-documents", title="Documents") %}
