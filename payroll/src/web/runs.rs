@@ -224,7 +224,7 @@ impl RunState {
                     self.employees = self
                         .core
                         .workforce
-                        .employee_labels(&**c, scope, company)
+                        .employee_labels(&**db.get().await?, scope, company)
                         .await
                         .unwrap_or_default();
                 }
