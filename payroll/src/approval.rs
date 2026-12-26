@@ -15,7 +15,7 @@ use std::sync::Arc;
 use tokio_postgres::Transaction;
 
 pub(super) const CASE_KEY: &str = "people.payroll.run";
-const CASE: ApprovalCase = ApprovalCase {
+const PAYROLL_CASE: ApprovalCase = ApprovalCase {
     key: CASE_KEY,
     label: "Payroll run",
     subject: CASE_KEY,
@@ -71,7 +71,7 @@ fn default_policy(_: &ApprovalCase) -> ApprovalPolicy {
         allow_preparer: false,
     }
 }
-bilibi_workflow::declare_approval_case!(contracts,"people/payroll", CASE,
+bilibi_workflow::declare_approval_case!(contracts,"people/payroll", PAYROLL_CASE,
     policy:"people.payroll.run.rules", recall:"people.payroll.run.recall",
     delegation:"people.payroll.run.delegate", revoke:"people.payroll.run.revoke",
     review:"people.payroll.run.review", step_up:&[STEP_UP_APPROVE],
