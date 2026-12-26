@@ -15,7 +15,7 @@ python3 scripts/discover-modules.py
 cargo run -p bilibi-people-walkthrough --bin composition-source -- MYR
 ```
 
-`MYR` is the current Finance walkthrough's book currency, not a product default. The fixture creates two working employees with a supervisor link and a versioned substantive position. It approves `FY1-run` independently with `12.345678 × 1.234567`, approves three claims of `80.00`, and reimburses the last claim. All writes use the owning facades. Its dates match Finance's 2026 walkthrough fiscal year. Use this command once per disposable database.
+`MYR` is the current Finance walkthrough's book currency, not a product default. The fixture creates two working employees with a supervisor link and a versioned substantive position. It finishes `FY1-run` directly with `12.345678 × 1.234567`, approves three claims of `80.00`, and reimburses the last claim. All writes use the owning facades. Its dates match Finance's 2026 walkthrough fiscal year. Use this command once per disposable database.
 
 The connector's native sweep requires at least two employees in the selected company. If you already created the earlier one-employee composition fixture, `composition-source MYR directory` adds only the missing second employee through Core and Workforce, without repeating the approvals. It returns unchanged when that employee is already present.
 

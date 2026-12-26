@@ -83,7 +83,7 @@ impl Payroll {
         Ok((snapshot, digest))
     }
 
-    /// Calculate once; a retry returns the stored calculation without audit writes.
+    /// Calculate once, then finish or submit according to the company's approval rule.
     pub async fn calculate(
         &self,
         db: &mut Db,

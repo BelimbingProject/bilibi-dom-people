@@ -180,6 +180,7 @@ struct Frozen {
     result: FrozenResult,
 }
 impl DocumentOwner {
+    /// Read the frozen result and its final outcome in one snapshot.
     async fn frozen(
         &self,
         client: &dyn bilibi_tenancy::ReadClient,
@@ -192,7 +193,6 @@ impl DocumentOwner {
         self.authorize(client, scope, company, Operation::Read, Some(reference))
             .await?;
         let run = reference_run(reference).ok_or(PayrollError::NotFound)?;
-        // One statement reads a consistent view of the immutable approved result.
         let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome IN ('approved','finished')", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
         let mut result: FrozenResult =
             serde_json::from_value(row.get(2)).map_err(|_| PayrollError::InvalidDocument)?;
@@ -334,8 +334,8 @@ impl Payroll {
         tx.commit().await?;
         Ok(document)
     }
-    /// Every read re-proves current authority and the finished run. Artifacts
-    /// also checks expiry, lifecycle, private file mode, length and SHA-256.
+    /// Every read rechecks access and requires a finished or approved run.
+    /// Artifacts also checks expiry, lifecycle, private file mode, length and SHA-256.
     pub async fn read_document(
         &self,
         db: &mut Db,
