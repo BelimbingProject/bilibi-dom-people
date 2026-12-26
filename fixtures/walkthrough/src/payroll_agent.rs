@@ -806,6 +806,15 @@ async fn run(url: &str) -> Result<()> {
         format!("expected the bulk replay to change nothing, got {replay}"),
     )?;
 
+    crate::payroll_statutory::verify(
+        &mut db,
+        &services,
+        &manager,
+        &authority,
+        employee.id,
+        classification.id,
+    )
+    .await?;
     println!(
         "People agent proof ready: {}",
         json!({"company": crate::COMPANY, "run": run_id, "employee": employee.id, "period": period.id})
