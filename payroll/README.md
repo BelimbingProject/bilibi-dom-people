@@ -1,6 +1,6 @@
 # Payroll
 
-Payroll freezes company pay definitions, calculates attested contributions, and finishes each run or submits it for independent approval through Workflow. It mirrors Bilimbi `people/payroll`; no country, currency, statutory pack or sample record is installed.
+Payroll freezes company pay definitions, calculates attested contributions, and finishes each run or submits it for independent approval through Workflow. Companies choose their own country, currencies and contribution rules.
 
 ## Set up a period
 
@@ -13,6 +13,24 @@ Resolve `Payroll` through `people/payroll.payroll`. Give each call the signed-in
 5. Call `freeze_setup` (`create_run` is the Bilimbi alias) for the period and currency. Review the returned snapshot's `unmapped_sources`, then call `lock_run`.
 
 **Definitions and mappings are append-only. Locking a run cannot be undone.** Plan bounded dates when a later version will replace a definition: an open-ended version cannot be shortened.
+
+## Malaysia monthly contributions
+
+In **Payroll setup**, save Malaysia (MY or MYS also work) and MYR. Under **EPF, SOCSO and EIS**, select the company’s usual employee group and **Save default**. Choose **Enter contributions manually** to stop applying the tables to new runs. No company is enrolled on upgrade.
+
+Before creating a run, check exceptions for this wage month. Choose an employee and their group where eligibility differs. Choose a pay item and its wage basis for overtime, annual bonus or excluded payments. Each item version has its own ID. Other earnings count as regular wages. Employee groups stay in force until changed. Check changes in age, residence, prior coverage and exemptions before freezing. Payroll does not infer eligibility from names or employment types. The listed groups cover common cases. Use manual contributions when the required combination is unavailable.
+
+The tables cover full calendar months in MYR from October 2025. Other currencies use manual contributions. Payroll uses the wage month even when payment falls in the next month. It freezes the selected tables, sources, company group and exceptions with the run. In a scheduled run, do not enter another manual share for the same scheme. Intake rejects duplicate scheme codes regardless of case. PCB is outside this calculation.
+
+### Published data and verification
+
+[The schedule catalogue](data/schedules.json) holds the wage bases, employee groups, dates and rates. Each band gives the inclusive ceiling, employer amount and employee amount in sen. Payroll sums rounded earnings for each employee and scheme before looking up a band. A capped table repeats the last band above its ceiling. Percentage rates above a table are in basis points. Employer shares add to employer costs. Only employee shares reduce net pay.
+
+- [KWSP Third Schedule from October 2025](https://www.kwsp.gov.my/documents/d/guest/third_schedule_from_-1-october-2025) supplies Parts A, C, E and F. [KWSP’s examples and wage definition](https://www.kwsp.gov.my/en/employer/responsibilities/mandatory-contribution) include bonuses and exclude overtime and travel allowances. For Parts A, C and E above RM20,000, payroll rounds the combined remittance up to a ringgit, rounds the employee percentage to sen and assigns the balance to the employer. Part F follows [KWSP’s non-citizen example](https://www.kwsp.gov.my/en/employer/responsibilities/non-malaysian-citizen-employees), rounding each share up.
+- [PERKESO’s wage ceiling](https://www.perkeso.gov.my/en/rate-of-contribution.html) has been RM6,000 since October 2024. [Act 4, both categories](https://www.perkeso.gov.my/images/lindung/lindung-24-jam/NewContributionRateIncludingSKBBK.pdf) lists the employer amount and separate employee columns. The non-employment injury share starts [1 June 2026](https://www.perkeso.gov.my/images/lindung/lindung-24-jam/FAQ_Skim_LINDUNG_24_Jam300526.pdf#page=3). Before then payroll uses only the invalidity share in category I and no employee share in category II.
+- [Act 800](https://www.perkeso.gov.my/images/dokumen/151124-Rate%20Contribution%20ACT%20800.pdf) supplies equal EIS shares. Check [eligibility](https://www.perkeso.gov.my/en/our-services/employer-employee/contributions.html) and [insurable wages](https://www.perkeso.gov.my/?Itemid=1280&id=817&option=com_content&view=article). Overtime counts for both PERKESO schemes. Annual bonus and travel reimbursements do not.
+
+On a fresh disposable database, run the mounted walkthrough with the `people-agent` command. [The scenarios](../fixtures/walkthrough/src/payroll_statutory.rs) check KWSP examples 1.1–1.4, 2.1 and RM1,751 under Part F, PERKESO rows 22, 37, 38 and 65, both sides of the June change, mixed earnings, net pay, retries and frozen rules.
 
 ## Versions and exact amounts
 
@@ -84,7 +102,7 @@ After `lock_run`, call `calculate`. At least one contribution is required. Calcu
 
 Each line is rounded once, half away from zero, to the run currency's decimals from Core's currency list (ADR 48), and employee totals add the rounded lines, so a payslip and a ledger posting of it agree. A rate of `12.3456` for `7.5` units pays `92.59` in a two-decimal currency, and forty such lines total `3703.60`. Pay rates keep six decimals: a rate is not an amount. Employer contributions are reported separately; net is earnings minus deductions. A currency code Core does not know refuses items, runs and calculation (`UnknownCurrency`). Intake refuses a product that cannot fit `rust_decimal` at twelve places. Calculation and approval also refuse overflowing totals. Nothing passes through floating point.
 
-`Calculation.snapshot` contains `setup`, source-key-sorted `contributions`, and `result`. The result contains `version: 2`, source-key-sorted `lines`, and employee-ID-sorted `totals`. Each line retains the accepted contribution and adds `item_code`, `rate` and `amount`; totals contain `employee_id`, `earning`, `deduction`, `employer` and `net`. The digest is lowercase SHA-256 over compact JSON with recursively sorted object keys and preserved array order. Later live settings never enter the calculation. Retrying a pending or decided run returns the stored calculation without another audit mutation.
+`Calculation.snapshot` contains `setup`, source-key-sorted `contributions`, and `result`. The result contains `version: 2`, source-key-sorted input lines followed by any statutory shares in employee and scheme order, and employee-ID-sorted `totals`. Each input line retains the accepted contribution and adds `item_code`, `rate` and `amount`; totals contain `employee_id`, `earning`, `deduction`, `employer` and `net`. The digest is lowercase SHA-256 over compact JSON with recursively sorted object keys and preserved array order. Later live settings never enter the calculation. Retrying a pending or decided run returns the stored calculation without another audit mutation.
 
 A `version: 1` result was calculated before lines were rounded and holds twelve-place amounts. It is never recalculated: its lines, totals, digest, approval event and printed documents stay as they were. A run frozen but not yet calculated calculates as version 2.
 

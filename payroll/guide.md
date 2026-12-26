@@ -42,4 +42,6 @@ For a finished or approved run, `people.payroll.payslip.generate` creates one em
 
 ## Statutory contributions
 
-A company's statutory rates and bases are its own data, not code. Payroll currently records them as ordinary deductions or employer contributions through the intake operations; a configurable country-and-policy-driven rule set is not installed yet.
+Before creating a monthly run, use `people.payroll.setup.get` to see the company’s `schedule` and `contribution_choices`. For Malaysia and MYR, use `people.payroll.schedule.set` with `company_id` and a profile key as `choice`. Add `employee_id` for an employee exception. For a pay item use `item_id` and a basis key instead. An empty choice removes an exception or returns the company to manual contributions.
+
+Confirm eligibility and check overtime, annual bonuses and exclusions before freezing. Unmarked earnings count as ordinary wages. The published tables cover full MYR calendar months from October 2025. The calculation preview includes employee and employer shares. Read `statutory` from `people.payroll.run.get` for each employee’s wage bases and amounts. Do not enter these shares a second time.
