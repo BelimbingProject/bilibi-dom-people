@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 pub(super) struct FinishReview {
     pub expected: String,
     pub net: String,
+    pub places: u32,
     pub scheduled: BTreeMap<String, [Decimal; 2]>,
     pub requires_approval: bool,
 }
@@ -76,6 +77,7 @@ impl Payroll {
             }
         }
         Ok(FinishReview {
+            places: replay::decimal(&net)?.scale(),
             scheduled,
             net,
             requires_approval: policy != 0,

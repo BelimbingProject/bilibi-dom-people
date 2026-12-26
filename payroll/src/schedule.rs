@@ -21,6 +21,7 @@ pub(super) static BOOK: LazyLock<Book> = LazyLock::new(|| {
 pub(super) struct Book {
     pub title: String,
     pub currency: String,
+    minor_units: u32,
     countries: Vec<String>,
     sources: Vec<String>,
     pub profiles: BTreeMap<String, Profile>,
@@ -214,7 +215,7 @@ impl Election {
             profiles.insert(key, profile);
         }
         Ok(Some(
-            json!({"title":BOOK.title,"from":from,"election":self,"profiles":profiles,"tables":tables,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
+            json!({"title":BOOK.title,"minor_units":BOOK.minor_units,"from":from,"election":self,"profiles":profiles,"tables":tables,"bases":BOOK.bases,"ordinary":BOOK.ordinary,"sources":BOOK.sources}),
         ))
     }
 }

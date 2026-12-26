@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 struct Frozen {
+    minor_units: u32,
     election: Election,
     profiles: BTreeMap<String, Profile>,
     tables: BTreeMap<String, Table>,
@@ -21,19 +22,19 @@ struct Frozen {
 }
 
 impl Table {
-    fn shares(&self, wages: Decimal) -> Result<[Decimal; 2]> {
-        let cents = wages
-            .checked_mul(Decimal::ONE_HUNDRED)
-            .ok_or(PayrollError::DecimalRange)?;
+    fn shares(&self, wages: Decimal, places: u32) -> Result<[Decimal; 2]> {
         let index = self
             .bands
-            .partition_point(|[limit, ..]| Decimal::from(*limit) < cents);
+            .partition_point(|[limit, ..]| Decimal::new(*limit, places) < wages);
         if index < self.bands.len() || self.above.is_none() {
             let [_, employer, employee] = *self
                 .bands
                 .get(index.min(self.bands.len().saturating_sub(1)))
                 .ok_or(Error::Internal)?;
-            return Ok([Decimal::new(employer, 2), Decimal::new(employee, 2)]);
+            return Ok([
+                Decimal::new(employer, places),
+                Decimal::new(employee, places),
+            ]);
         }
         let [employer, employee] = self.above.ok_or(Error::Internal)?;
         let share = |points| {
@@ -48,7 +49,7 @@ impl Table {
                 // Round the remittance once. Charge only the employee's
                 // percentage to cents, leaving the balance to the employer.
                 let total = share(employer + employee)?.ceil();
-                let deduction = bilibi_locale::round_money(own, 2);
+                let deduction = bilibi_locale::round_money(own, places);
                 Ok([total - deduction, deduction])
             }
             _ => Err(Error::Internal.into()),
@@ -58,10 +59,14 @@ impl Table {
 
 pub(super) fn apply(
     data: &Value,
+    places: bilibi_currency::Places,
     lines: &mut Vec<Value>,
     totals: &mut BTreeMap<i64, [Decimal; 3]>,
 ) -> Result<()> {
     let frozen: Frozen = store::decode(data.clone())?;
+    if frozen.minor_units != places.get() {
+        return Err(PayrollError::UnknownCurrency);
+    }
     let policy = &frozen.election;
     let mut bases = BTreeMap::new();
     for line in lines.iter().filter(|l| l["direction"] == "earning") {
@@ -87,7 +92,7 @@ pub(super) fn apply(
             .tables
             .get(table)
             .ok_or(Error::Internal)?
-            .shares(wages)?;
+            .shares(wages, places.get())?;
         let sums = totals.get_mut(&employee).ok_or(Error::Internal)?;
         for (direction, index, amount) in
             [("deduction", 1, employee_share), ("employer", 2, employer)]
@@ -96,8 +101,11 @@ pub(super) fn apply(
                 continue;
             }
             sums[index] = add(sums[index], amount)?;
-            let value = bilibi_locale::round_money(amount, 2).to_string();
-            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":bilibi_locale::round_money(wages, 2).to_string(),"direction":direction,"amount":value,"units":"1","rate":value}));
+            let value = places
+                .check(amount)
+                .map_err(|_| PayrollError::DecimalRange)?
+                .to_string();
+            lines.push(json!({"employee_id":employee,"item_code":code,"statutory_code":code,"table":table,"wages":places.check(wages).map_err(|_|PayrollError::DecimalRange)?.to_string(),"direction":direction,"amount":value,"units":"1","rate":value}));
         }
     }
     Ok(())

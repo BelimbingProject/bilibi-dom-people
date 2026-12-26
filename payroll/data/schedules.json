@@ -6,6 +6,7 @@
     "Malaysia"
   ],
   "currency": "MYR",
+  "minor_units": 2,
   "profiles": {
     "local": {
       "label": "Citizen or PR under 60",
