@@ -1,16 +1,18 @@
 //! Bilimbi Attendance.Adjustments and self_clock: missing punches resolve the signed-in employee again under lock.
 use crate::{
     access, clock, locations, rules,
-    workflow::{action, decode, lock},
+    workflow::{action, decode},
     Attendance, AttendanceError as Refusal, ClockEvent, ClockInput, EventType, FieldError, Result,
     ADJUSTMENTS_APPROVE, SELF_VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::{Channel, Scope};
+use bilibi_workflow::ApprovalOutcome;
 use jiff::{civil::DateTime, Timestamp};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
 #[derive(Clone, Debug)]
 /// A page-minted key, in/out punch, company-local time and required reason.
 pub struct NewAdjustment {
@@ -19,6 +21,7 @@ pub struct NewAdjustment {
     pub local_at: String,
     pub reason: String,
 }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// A missing-punch request and its decision; dates and instants are text.
 pub struct AdjustmentRequest {
@@ -33,16 +36,22 @@ pub struct AdjustmentRequest {
     pub status: String,
     pub requested_by_user_id: i64,
     pub decided_by_user_id: Option<i64>,
+    pub decided_by_name: Option<String>,
     pub decided_at: Option<String>,
     pub decision_note: Option<String>,
     pub applied_clock_event_id: Option<i64>,
+    pub approval_request: Option<i64>,
+    pub approval_pending: bool,
+    pub approval_round: i64,
 }
+
 #[derive(Clone, Debug, Serialize)]
 /// An approval queue row with its current Workforce name, when available.
 pub struct PendingAdjustment {
     pub request: AdjustmentRequest,
     pub employee_name: Option<String>,
 }
+
 async fn request(
     tx: &MutationTransaction<'_>,
     scope: &Scope,
@@ -56,34 +65,19 @@ async fn request(
         .map(|r| r.get(0))
         .ok_or(Refusal::NotFound)
 }
+
 pub(crate) enum Applied<T> {
     Wrote(T),
     Unchanged(T),
 }
-fn prepared_decision(decision: &str, note: Option<&str>) -> Result<(&'static str, Option<String>)> {
-    let status = match decision {
-        "approve" => "approved",
-        "reject" => "rejected",
-        _ => return Err(Refusal::InvalidDecision),
-    };
-    let note = note
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
-    if status == "rejected" && note.is_none() {
-        return Err(Refusal::NoteRequired);
-    }
-    if note.as_ref().is_some_and(|text| text.chars().count() > 500) {
-        return Err(Refusal::NoteTooLong);
-    }
-    Ok((status, note))
-}
-async fn decide(
+
+async fn update_request(
     tx: &mut MutationTransaction<'_>,
     scope: &Scope,
     company: i64,
     old: Value,
     status: &'static str,
+    decided_by_name: Option<String>,
     note: Option<String>,
     event: Option<i64>,
 ) -> Result<AdjustmentRequest> {
@@ -96,7 +90,16 @@ async fn decide(
                 let new: Value = sql
                     .query_one(
                         DECIDE_REQUEST,
-                        &[&tenant, &company, &id, &status, &actor, &note, &event],
+                        &[
+                            &tenant,
+                            &company,
+                            &id,
+                            &status,
+                            &actor,
+                            &decided_by_name,
+                            &note,
+                            &event,
+                        ],
                     )
                     .await?
                     .get(0);
@@ -114,6 +117,7 @@ async fn decide(
         .await?;
     decode(saved)
 }
+
 impl Attendance {
     /// Browser self-clock; only in/out, the web source and the current server instant are accepted.
     pub async fn self_clock(
@@ -169,7 +173,6 @@ impl Attendance {
             .workforce
             .lock_self_employee(tx, scope, company_id, SELF_VIEW)
             .await?;
-        // Recheck the capability after waiting for the writable company/employment locks.
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
             .await?;
         let (event, location, max_shift_hours) = self
@@ -231,7 +234,8 @@ impl Attendance {
         Ok((event, location, rules.max_shift_hours))
     }
 
-    /// Submit for the linked employee under lock; enforce the window, key replay and duplicate rules.
+    /// Record a missed punch directly when no Workflow rule is published, or
+    /// submit an adjustment request to Base Workflow when one is.
     pub async fn submit_adjustment(
         &self,
         db: &mut Db,
@@ -268,6 +272,9 @@ impl Attendance {
         company_id: i64,
         new: &NewAdjustment,
     ) -> Result<Applied<AdjustmentRequest>> {
+        if scope.impersonator().is_some() {
+            return Err(Refusal::Unauthorized);
+        }
         let me = self
             .workforce
             .lock_self_employee(tx, scope, company_id, SELF_VIEW)
@@ -283,7 +290,6 @@ impl Attendance {
         };
         let local: DateTime = text.parse().map_err(|_| Refusal::InvalidTime)?;
         let tz = jiff::tz::TimeZone::get(&rules.timezone).map_err(|_| Refusal::InvalidTime)?;
-        // Reject ambiguous and nonexistent local times, as DateTime.from_naive does in Bilimbi.
         let at = tz
             .to_ambiguous_zoned(local)
             .unambiguous()
@@ -363,17 +369,104 @@ impl Attendance {
         {
             return Err(Refusal::DuplicateRequest);
         }
+        let requires_approval = self
+            .requires_approval_on(tx.sql(), scope, company_id)
+            .await?;
         let tenant = scope.tenant();
         let actor = scope.user();
         let key = new.request_key.clone();
         let kind = new.event_type.as_str();
         let timezone = rules.timezone;
-        let saved: Value = tx
+        if !requires_approval {
+            let id: i64 = tx
+                .sql()
+                .query_one(
+                    "SELECT nextval(pg_get_serial_sequence('people_attendance_corrections', 'id'))",
+                    &[],
+                )
+                .await
+                .map_err(Error::from)?
+                .get(0);
+            let input = ClockInput::new(
+                format!("request:{id}"),
+                new.event_type,
+                clock::ADJUSTMENT_SOURCE,
+                at,
+            );
+            let event = clock::normalize(&input, &timezone)?;
+            let clock_id = clock::write(
+                tx,
+                scope,
+                company_id,
+                me.employee_id,
+                event,
+                None,
+                rules.max_shift_hours,
+            )
+            .await?
+            .event
+            .id;
+            let actor_name = self.account_name(tx.sql(), scope, actor).await?;
+            let saved: Value = tx
+                .mutate(move |sql| {
+                    Box::pin(async move {
+                        let value: Value = sql
+                            .query_one(
+                                INSERT_RECORDED_REQUEST,
+                                &[
+                                    &id,
+                                    &tenant,
+                                    &company_id,
+                                    &me.employee_id,
+                                    &key,
+                                    &kind,
+                                    &at.to_string(),
+                                    &date.to_string(),
+                                    &timezone,
+                                    &reason,
+                                    &actor,
+                                    &actor_name,
+                                    &clock_id,
+                                ],
+                            )
+                            .await?
+                            .get(0);
+                        Ok((
+                            value.clone(),
+                            vec![Change {
+                                kind: "people_attendance_correction".into(),
+                                id,
+                                old: json!({}),
+                                new: value,
+                            }],
+                        ))
+                    })
+                })
+                .await?;
+            let decoded: AdjustmentRequest = decode(saved)?;
+            action(
+                tx,
+                scope,
+                "people.attendance.adjustment_recorded",
+                json!({
+                    "company_id": company_id,
+                    "request_id": decoded.id,
+                    "employee_id": decoded.employee_id,
+                    "event_type": decoded.event_type,
+                    "proposed_at": decoded.proposed_at,
+                    "applied_clock_event_id": decoded.applied_clock_event_id,
+                }),
+            )
+            .await?;
+            return Ok(Applied::Wrote(decoded));
+        }
+
+        let created: Value = tx
             .mutate(move |sql| {
                 Box::pin(async move {
                     let value: Value = sql
                         .query_one(
-                            INSERT_REQUEST,
+                            INSERT_PENDING_REQUEST,
                             &[
                                 &tenant,
                                 &company_id,
@@ -401,8 +494,31 @@ impl Attendance {
                 })
             })
             .await?;
-        Ok(Applied::Wrote(decode(saved)?))
+        let id = created["id"].as_i64().ok_or(Error::Internal)?;
+        let wf_id = crate::approval::submit_in(tx, scope, &self.workflow, id, 1).await?;
+        let old = created;
+        let linked: Value = tx
+            .mutate(move |sql| {
+                Box::pin(async move {
+                    let new: Value = sql
+                        .query_one(BIND_WORKFLOW_REQUEST, &[&tenant, &company_id, &id, &wf_id])
+                        .await?
+                        .get(0);
+                    Ok((
+                        new.clone(),
+                        vec![Change {
+                            kind: "people_attendance_correction".into(),
+                            id,
+                            old,
+                            new,
+                        }],
+                    ))
+                })
+            })
+            .await?;
+        Ok(Applied::Wrote(decode(linked)?))
     }
+
     /// Cancel only the linked employee's pending request, re-proving that link under lock.
     pub async fn cancel_adjustment(
         &self,
@@ -432,6 +548,9 @@ impl Attendance {
         company_id: i64,
         id: i64,
     ) -> Result<AdjustmentRequest> {
+        if scope.impersonator().is_some() {
+            return Err(Refusal::Unauthorized);
+        }
         let me = self
             .workforce
             .lock_self_employee(tx, scope, company_id, SELF_VIEW)
@@ -439,200 +558,186 @@ impl Attendance {
         bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
             .await?;
         let old = request(tx, scope, company_id, id).await?;
-        if old["employee_id"].as_i64() != Some(me.employee_id) {
+        let req: AdjustmentRequest = decode(old.clone())?;
+        if req.employee_id != me.employee_id {
             return Err(Refusal::NotFound);
         }
-        if old["status"] != "pending" {
+        if req.status != "pending" {
             return Err(Refusal::NotPending);
         }
-        decide(tx, scope, company_id, old, "cancelled", None, None).await
+        if req.approval_pending {
+            let wf_id = req.approval_request.ok_or(Refusal::NotPending)?;
+            let history = self
+                .workflow
+                .approval_history_on(tx.sql(), scope, wf_id, 0, 1)
+                .await?;
+            if history.request.state != "awaiting" || history.request.initiator != scope.user() {
+                return Err(Refusal::NotPending);
+            }
+            self.workflow
+                .recall_approval_in(
+                    tx,
+                    scope,
+                    wf_id,
+                    history.request.version,
+                    "Adjustment request cancelled.",
+                )
+                .await?;
+            let refreshed = request(tx, scope, company_id, id).await?;
+            return decode(refreshed);
+        }
+        let actor_name = self.account_name(tx.sql(), scope, scope.user()).await?;
+        update_request(
+            tx,
+            scope,
+            company_id,
+            old,
+            "cancelled",
+            Some(actor_name),
+            None,
+            None,
+        )
+        .await
     }
-    /// Approve or reject independently; approval ingests the clock in this same transaction.
-    pub async fn decide_adjustment(
-        &self,
-        db: &mut Db,
-        scope: &Scope,
-        company_id: i64,
-        id: i64,
-        decision: &str,
-        note: Option<&str>,
-    ) -> Result<AdjustmentRequest> {
-        prepared_decision(decision, note)?;
-        let c = db.get_mut().await.map_err(Error::from)?;
-        let mut tx = self
-            .mutations
-            .begin(
-                c,
-                scope.mutation_context("people.attendance.decide_adjustment"),
-            )
-            .await?;
-        let saved = self
-            .decide_adjustment_in(&mut tx, scope, company_id, id, decision, note)
-            .await?;
-        tx.commit().await?;
-        Ok(saved)
-    }
-    pub(crate) async fn decide_adjustment_in(
+
+    pub(crate) async fn apply_review(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company_id: i64,
         id: i64,
-        decision: &str,
-        note: Option<&str>,
-    ) -> Result<AdjustmentRequest> {
-        let (status, note) = prepared_decision(decision, note)?;
-        lock(tx, scope, company_id, ADJUSTMENTS_APPROVE).await?;
-        // Read the subject without a request lock, then keep Company → Employment → Request.
-        // The writable company lock serializes all decisions, submissions and account relinks.
-        let subject: i64 = tx
-            .sql()
-            .query_opt(REQUEST_SUBJECT, &[&scope.tenant(), &company_id, &id])
-            .await
-            .map_err(Error::from)?
-            .ok_or(Refusal::NotFound)?
-            .get(0);
-        let own_employee = self
-            .workforce
-            .owns_employee(tx, scope, company_id, subject, ADJUSTMENTS_APPROVE)
-            .await?;
-        let old = request(tx, scope, company_id, id).await?;
-        let req: AdjustmentRequest = decode(old.clone())?;
-        if req.status != "pending" {
-            return Err(Refusal::NotPending);
-        }
-        if req.requested_by_user_id == scope.user() || own_employee {
-            return Err(Refusal::SelfApproval);
-        }
-        let event = if status == "approved" {
-            access::require_employee(
-                &self.workforce,
-                tx.sql(),
-                scope,
-                company_id,
-                req.employee_id,
-            )
-            .await
-            .map_err(|e| match e {
-                Refusal::NotFound => Refusal::EmployeeUnavailable,
-                other => other,
-            })?;
-            let company =
-                access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
-            let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
-            let input = ClockInput::new(
-                format!("request:{}", req.id),
-                EventType::parse(&req.event_type).ok_or(Refusal::InvalidEvent)?,
-                clock::ADJUSTMENT_SOURCE,
-                req.proposed_at.parse().map_err(|_| Refusal::InvalidTime)?,
-            );
-            let event = clock::normalize(&input, &rules.timezone)?;
-            Some(
-                clock::write(
+        outcome: ApprovalOutcome,
+        reason: &str,
+    ) -> Result<()> {
+        let note = {
+            let trimmed = reason.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > 500 {
+                return Err(Refusal::NoteTooLong);
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+        match outcome {
+            ApprovalOutcome::Recalled => {
+                access::lock_company(tx, scope, company_id).await?;
+                let old = request(tx, scope, company_id, id).await?;
+                let req: AdjustmentRequest = decode(old.clone())?;
+                if req.status != "pending" {
+                    return Err(Refusal::NotPending);
+                }
+                let actor_name = self.account_name(tx.sql(), scope, scope.user()).await?;
+                update_request(
                     tx,
                     scope,
                     company_id,
-                    req.employee_id,
-                    event,
+                    old,
+                    "cancelled",
+                    Some(actor_name),
                     None,
-                    rules.max_shift_hours,
+                    None,
                 )
-                .await?
-                .event
-                .id,
-            )
-        } else {
-            None
-        };
-        let saved = decide(tx, scope, company_id, old, status, note, event).await?;
-        action(
-            tx,
-            scope,
-            if status == "approved" {
-                "people.attendance.adjustment_approved"
-            } else {
-                "people.attendance.adjustment_rejected"
-            },
-            json!({
-            "company_id":company_id,
-            "request_id":id,
-            "employee_id":saved.employee_id,
-            "event_type":saved.event_type,
-            "proposed_at":saved.proposed_at,
-            "applied_clock_event_id":saved.applied_clock_event_id}
-            ),
-        )
-        .await?;
-        Ok(saved)
-    }
-    /// The signed-in employee's 20 newest requests.
-    pub async fn self_adjustments(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<Vec<AdjustmentRequest>> {
-        let client = db.get().await.map_err(bilibi_database::Error::from)?;
-        let me = self
-            .workforce
-            .authorize_self(&**client, scope, company_id, SELF_VIEW)
-            .await?;
-        client
-            .query(
-                SELF_REQUESTS,
-                &[&scope.tenant(), &company_id, &me.employee_id],
-            )
-            .await
-            .map_err(Error::from)?
-            .into_iter()
-            .map(|r| decode(r.get(0)))
-            .collect()
-    }
-    /// The 200 oldest proposed times, for an authorized approver.
-    pub async fn pending_adjustments(
-        &self,
-        db: &Db,
-        scope: &Scope,
-        company_id: i64,
-    ) -> Result<Vec<PendingAdjustment>> {
-        let c = db.get().await.map_err(Error::from)?;
-        let requests: Vec<AdjustmentRequest> = {
-            bilibi_people_workforce::authorization::authorize(
-                &**c,
-                scope,
-                company_id,
-                ADJUSTMENTS_APPROVE,
-            )
-            .await?;
-            access::current_company(&self.workforce, &**c, scope, company_id).await?;
-            c.query(PENDING_REQUESTS, &[&scope.tenant(), &company_id])
-                .await
-                .map_err(Error::from)?
-                .into_iter()
-                .map(|r| decode(r.get(0)))
-                .collect::<Result<_>>()?
-        };
-        let mut ids: Vec<_> = requests.iter().map(|r| r.employee_id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let employees = self
-            .workforce
-            .employees_by_ids(&**c, scope, company_id, &ids)
-            .await?
-            .require_current()?;
-        Ok(requests
-            .into_iter()
-            .map(|request| {
-                let employee_name = employees
-                    .iter()
-                    .find(|e| e.reference.stable_id == request.employee_id.to_string())
-                    .map(|e| format!("{} ({})", e.display_name, e.employee_number));
-                PendingAdjustment {
-                    request,
-                    employee_name,
+                .await?;
+                Ok(())
+            }
+            ApprovalOutcome::Approved | ApprovalOutcome::Rejected => {
+                if matches!(outcome, ApprovalOutcome::Rejected) && note.is_none() {
+                    return Err(Refusal::NoteRequired);
                 }
-            })
-            .collect())
+                crate::workflow::lock(tx, scope, company_id, ADJUSTMENTS_APPROVE).await?;
+                let subject: i64 = tx
+                    .sql()
+                    .query_opt(REQUEST_SUBJECT, &[&scope.tenant(), &company_id, &id])
+                    .await
+                    .map_err(Error::from)?
+                    .ok_or(Refusal::NotFound)?
+                    .get(0);
+                let own_employee = self
+                    .workforce
+                    .owns_employee(tx, scope, company_id, subject, ADJUSTMENTS_APPROVE)
+                    .await?;
+                let old = request(tx, scope, company_id, id).await?;
+                let req: AdjustmentRequest = decode(old.clone())?;
+                if req.status != "pending" {
+                    return Err(Refusal::NotPending);
+                }
+                if req.requested_by_user_id == scope.user() || own_employee {
+                    return Err(Refusal::SelfApproval);
+                }
+                let (status, event) = if matches!(outcome, ApprovalOutcome::Approved) {
+                    access::require_employee(
+                        &self.workforce,
+                        tx.sql(),
+                        scope,
+                        company_id,
+                        req.employee_id,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        Refusal::NotFound => Refusal::EmployeeUnavailable,
+                        other => other,
+                    })?;
+                    let company =
+                        access::current_company(&self.workforce, tx.sql(), scope, company_id)
+                            .await?;
+                    let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
+                    let input = ClockInput::new(
+                        format!("request:{}", req.id),
+                        EventType::parse(&req.event_type).ok_or(Refusal::InvalidEvent)?,
+                        clock::ADJUSTMENT_SOURCE,
+                        req.proposed_at.parse().map_err(|_| Refusal::InvalidTime)?,
+                    );
+                    let event = clock::normalize(&input, &rules.timezone)?;
+                    let clock_id = clock::write(
+                        tx,
+                        scope,
+                        company_id,
+                        req.employee_id,
+                        event,
+                        None,
+                        rules.max_shift_hours,
+                    )
+                    .await?
+                    .event
+                    .id;
+                    ("approved", Some(clock_id))
+                } else {
+                    ("rejected", None)
+                };
+                let actor_name = self.account_name(tx.sql(), scope, scope.user()).await?;
+                let saved = update_request(
+                    tx,
+                    scope,
+                    company_id,
+                    old,
+                    status,
+                    Some(actor_name),
+                    note,
+                    event,
+                )
+                .await?;
+                action(
+                    tx,
+                    scope,
+                    if status == "approved" {
+                        "people.attendance.adjustment_approved"
+                    } else {
+                        "people.attendance.adjustment_rejected"
+                    },
+                    json!({
+                        "company_id": company_id,
+                        "request_id": id,
+                        "employee_id": saved.employee_id,
+                        "event_type": saved.event_type,
+                        "proposed_at": saved.proposed_at,
+                        "applied_clock_event_id": saved.applied_clock_event_id,
+                    }),
+                )
+                .await?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -643,7 +748,8 @@ const LOCK_REQUEST: &str = concat!(
 
 const DECIDE_REQUEST: &str = concat!(
     "UPDATE people_attendance_corrections r SET ",
-    "status=$4,decided_by_user_id=$5,decided_at=date_trunc('second',now()),decision_note=$6,applied_clock_event_id=$7,updated_at=now() ",
+    "status=$4,approval_pending=false,decided_by_user_id=$5,decided_by_name=$6,",
+    "decided_at=date_trunc('second',now()),decision_note=$7,applied_clock_event_id=$8,updated_at=now() ",
     "WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(r)",
 );
 
@@ -655,23 +761,28 @@ const REQUEST_BY_KEY: &str = concat!(
 const DUPLICATE_REQUEST: &str = concat!(
     "SELECT 1 FROM people_attendance_corrections WHERE tenant_id=$1 AND company_id=$2 AND ",
     "employee_id=$3 AND event_type=$4 AND proposed_at=$5::text::timestamptz AND status IN ",
-    "('pending','approved') LIMIT 1",
+    "('pending','recorded','approved') LIMIT 1",
 );
 
-const INSERT_REQUEST: &str = concat!(
+const INSERT_RECORDED_REQUEST: &str = concat!(
     "INSERT INTO people_attendance_corrections AS r ",
-    "(tenant_id,company_id,employee_id,request_key,event_type,proposed_at,on_date,timezone,reason,requested_by_user_id) ",
-    "VALUES($1,$2,$3,$4,$5,$6::text::timestamptz,$7::text::date,$8,$9,$10) RETURNING to_jsonb(r)",
+    "(id,tenant_id,company_id,employee_id,request_key,event_type,proposed_at,on_date,timezone,reason,",
+    "status,requested_by_user_id,decided_by_user_id,decided_by_name,decided_at,applied_clock_event_id) ",
+    "VALUES($1,$2,$3,$4,$5,$6,$7::text::timestamptz,$8::text::date,$9,$10,",
+    "'recorded',$11,$11,$12,date_trunc('second',now()),$13) RETURNING to_jsonb(r)",
 );
 
-const SELF_REQUESTS: &str = concat!(
-    "SELECT to_jsonb(r) FROM people_attendance_corrections r WHERE tenant_id=$1 AND company_id=$2 ",
-    "AND employee_id=$3 ORDER BY inserted_at DESC,id DESC LIMIT 20",
+const INSERT_PENDING_REQUEST: &str = concat!(
+    "INSERT INTO people_attendance_corrections AS r ",
+    "(tenant_id,company_id,employee_id,request_key,event_type,proposed_at,on_date,timezone,reason,",
+    "status,requested_by_user_id,approval_round) ",
+    "VALUES($1,$2,$3,$4,$5,$6::text::timestamptz,$7::text::date,$8,$9,'pending',$10,1) ",
+    "RETURNING to_jsonb(r)",
 );
 
-const PENDING_REQUESTS: &str = concat!(
-    "SELECT to_jsonb(r) FROM people_attendance_corrections r WHERE tenant_id=$1 AND company_id=$2 ",
-    "AND status='pending' ORDER BY proposed_at,id LIMIT 200",
+const BIND_WORKFLOW_REQUEST: &str = concat!(
+    "UPDATE people_attendance_corrections r SET approval_request=$4,approval_pending=true,updated_at=now() ",
+    "WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(r)",
 );
 
 const REQUEST_SUBJECT: &str = "SELECT employee_id FROM people_attendance_corrections WHERE tenant_id=$1 AND company_id=$2 AND id=$3";

@@ -25,9 +25,11 @@ bilibi-module-registry.workspace = true
 bilibi-party-ids.workspace = true
 bilibi-people-settings = { path = "../settings" }
 bilibi-people-workforce = { path = "../workforce" }
+bilibi-principal-directory.workspace = true
 bilibi-public.workspace = true
 bilibi-settings.workspace = true
 bilibi-tenancy.workspace = true
+bilibi-workflow.workspace = true
 data-encoding.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

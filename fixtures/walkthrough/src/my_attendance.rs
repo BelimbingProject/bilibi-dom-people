@@ -266,7 +266,7 @@ async fn run(url: &str, mode: &str) -> Result<()> {
         .await
         .map_err(|_| Error::Internal)?;
     println!(
-        "PA4 browser fixture: 32 days (31 visible), two published shifts (draft replacement hidden), day 15 outside the window, and one pending request."
+        "PA4 browser fixture: 32 days (31 visible), two published shifts (draft replacement hidden), day 15 outside the window, and one recorded missed punch."
     );
     Ok(())
 }

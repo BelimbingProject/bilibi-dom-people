@@ -75,11 +75,12 @@ All live under the Authz domain `people`. Tenant Owner holds every human-facing 
 
 | Capability | Opens |
 | --- | --- |
-| `people.attendance.self.view` | My attendance, self-clocking and own requests |
+| `people.attendance.self.view` | My attendance, self-clocking and own missed punches |
 | `people.attendance.rules.manage` | Rules, shift templates, clocking locations |
 | `people.attendance.roster.manage` | Rosters |
 | `people.attendance.time.view` | Read clocked time and published shifts for payroll |
-| `people.attendance.adjustments.approve` | Attendance approvals |
+| `people.attendance.adjustments.approve` | Attendance approvals and Workflow votes |
+| `people.attendance.approval.manage` | Company missed-punch approval rules (`/workflow/approval-rules`) |
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
 | `people.attendance.clocks.manage` | Time clocks |
 | `people.attendance.clock.record` | Nothing a person can open. The `people-time-clock` identity records punches with it; no role holds it |
@@ -158,7 +159,7 @@ The third proves time clocks: setup by its own grant, a signed punch, its repeat
 
 ## Dependencies
 
-`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/public`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `core/company`, `core/currency`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
+`base/agent_api`, `base/audit`, `base/authz`, `base/database`, `base/datetime`, `base/integration`, `base/menu`, `base/module_registry`, `base/party_ids`, `base/principal_directory`, `base/public`, `base/settings`, `base/system`, `base/tenancy`, `base/ui`, `base/workflow`, `core/company`, `core/currency`, `people/settings`, `people/workforce`; the Cargo manifest lists the same edges (Core account identity is proven through Workforce, so attendance needs no direct `core/user` edge).
 
 ## Roster planning and publication
 
@@ -172,13 +173,15 @@ Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a s
 
 ## Missing-punch requests and self-clocking
 
-`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks the capability. The local time must exist unambiguously in the company's attendance timezone, fall within its adjustment window (today counts) and be at or before now. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
+`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It refuses impersonation, resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks `people.attendance.self.view`. The local time must exist unambiguously in the company's attendance timezone, fall within its adjustment window (today counts) and be at or before now. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
 
-A matching company/request key returns the existing request when employee, event type and proposed instant match. A changed payload is `RequestKeyConflict`. Another pending or approved request for the same employee, event type and instant is `DuplicateRequest`. Cancelled and rejected requests permit a fresh request with another key.
+When the company has no published **Attendance adjustment** rule (`people.attendance.adjustment`) in **Approval rules** (`/workflow/approval-rules`), `submit_adjustment` records the missed punch in one step (`status = 'recorded'`, `decided_by_name` from `PrincipalDirectory`), ingests one `adjustment` clock fact (`request:<id>`, exempt from clocking-location coordinates) and recomputes the day once in the same transaction (`people.attendance.adjustment_recorded`). When a rule is published, `submit_adjustment` saves `status = 'pending'` and opens a Base Workflow approval round (`people.attendance.adjustment`). Withdrawing the rule leaves active Workflow rounds under their submitted policy.
 
-`cancel_adjustment(scope, company, id)` takes the same self-service lock and cancels only that employee's pending request. `decide_adjustment(scope, company, id, "approve" | "reject", note)` requires `people.attendance.adjustments.approve`. It refuses both the original requester and an account currently linked to the subject employee, even after account relinking. Rejection requires a note; either decision limits the trimmed note to 500 bytes. A request already decided or cancelled is `NotPending`.
+A matching company/request key returns the existing record when employee, event type and proposed instant match. A changed payload is `RequestKeyConflict`. Another pending, recorded or approved record for the same employee, event type and instant is `DuplicateRequest`. Cancelled and rejected requests permit a fresh submission with another key.
 
-Approval proves the employee is still working and ingests the proposed instant through the existing clock projection inside the deciding transaction. Its source is `adjustment`, its event key `request:<id>`, and its actor the approver. Approved adjustments are exempt from the location requirement. The decision and the clock event roll back together if either cannot be recorded. Decisions record `people.attendance.adjustment_approved` or `people.attendance.adjustment_rejected` with the request, employee, event type, proposed instant and applied event ID.
+`cancel_adjustment(scope, company, id)` takes the same self-service lock, refuses impersonation, and recalls the awaiting Workflow round when the signed-in initiator cancels their pending request. Decisions, multi-step routing and recalls run through Base Workflow (`people.attendance.adjustment.decide`, `people.attendance.adjustment.recall`, `people.attendance.adjustment.rules`). Workflow refuses both the requester and an account currently linked to the subject employee; rejection requires a reason.
+
+Approval proves the employee is still working and ingests the proposed instant through the existing clock projection inside the deciding transaction. Its source is `adjustment`, its event key `request:<id>`, and its actor the approver. Direct missed punches and approved adjustments are exempt from the location requirement. Decisions record `people.attendance.adjustment_approved` or `people.attendance.adjustment_rejected` with the request, employee, event type, proposed instant and applied event ID.
 
 `self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
 
@@ -206,7 +209,7 @@ It proves draft visibility and publication/removal, search and period bounds, re
 
 `/people/attendance/rosters` lets a roster planner choose a company, search employees and plan seven days from a chosen date. Drafts stay private until **Publish week** is confirmed. Publishing includes every unpublished change for that company and week, including employees hidden by search.
 
-`/people/attendance/approvals` shows the 200 oldest pending adjustment requests for a chosen company. Approve records the requested clock event; Reject needs a note. Both decisions require confirmation, and employees cannot decide their own requests.
+`/people/attendance/approvals` shows the 200 oldest pending adjustment requests for a chosen company (omitting the company selector when only one company is available) and links each row to `/workflow/approvals/{request}` for independent review. When approval is off and no requests are waiting, the page notes that missed punches are recorded directly and links rule managers to `/workflow/approval-rules`.
 
 Both pages use shared FlexTables and recheck company access before each write. The Attendance facade checks permission again under the company lock.
 

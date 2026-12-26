@@ -5,13 +5,12 @@
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="my-attendance-page") %}
-{% call ui::header() %}My attendance{% endcall %}
+{% call ui::header(subtitle=subtitle) %}My attendance{% endcall %}
 {% if available %}
-<div class="space-y-6">
 <section aria-labelledby="my-attendance-clock-heading">
 {% call ui::section_heading(id="my-attendance-clock-heading", title="Clocking", class="sr-only") %}{% endcall %}
 {% if !clock_hint.is_empty() %}<div id="my-attendance-location-required">{% call forms::hint(id="my-attendance-location", text=clock_hint) %}{% endcall %}</div>{% endif %}
-<div id="my-attendance-clock" class="mt-3 flex flex-wrap gap-2">{{ clock }}</div>
+{% if self_clock_enabled %}<div id="my-attendance-clock" class="flex flex-wrap gap-2">{{ clock }}</div>{% else %}<div id="my-attendance-clock">{{ clock }}</div>{% endif %}
 </section>
 <section aria-labelledby="my-attendance-shifts-heading">
 {% call ui::section_heading(id="my-attendance-shifts-heading", title="Upcoming shifts") %}{% endcall %}
@@ -21,16 +20,18 @@
 {% call ui::section_heading(id="my-attendance-days-heading", title="Recent days") %}{% endcall %}
 {{ days }}
 </section>
-<section aria-labelledby="my-attendance-adjust-heading">
-{% call ui::section_heading(id="my-attendance-adjust-heading", title="Request an adjustment", description=adjustment_hint) %}{% endcall %}
-{% call forms::form(id="my-attendance-adjustment-form", event="request_adjustment", class="mt-3", actions=submit) %}
+{% call ui::card(id="my-attendance-adjust-card") %}
+{% call ui::section_heading(id="my-attendance-adjust-heading", title=adjustment_title, description=adjustment_hint) %}{% endcall %}
+{% call forms::form(id="my-attendance-adjustment-form", event="request_adjustment", actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
 {% endcall %}
+{% endcall %}
+<section aria-labelledby="my-attendance-requests-heading">
+{% call ui::section_heading(id="my-attendance-requests-heading", title=requests_title) %}{% endcall %}
 {{ requests }}
 </section>
-</div>
 {% else %}{{ unavailable }}{% endif %}
 {{ confirmation }}
 {% endcall %}

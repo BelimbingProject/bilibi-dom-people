@@ -1,7 +1,7 @@
 //! Reviewed roster, self-service and approval writes. Pages and AI Connect call these.
 use crate::{
-    agent_operations::attendance, AttendanceError, EventType, NewAdjustment, RosterValue,
-    ADJUSTMENTS_APPROVE, MODULE, ROSTER_MANAGE, SELF_VIEW,
+    agent_operations::attendance, AttendanceError, EventType, NewAdjustment, RosterValue, MODULE,
+    ROSTER_MANAGE, SELF_VIEW,
 };
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
@@ -207,15 +207,6 @@ struct CancelBody {
     company_id: i64,
     id: i64,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DecideBody {
-    company_id: i64,
-    id: i64,
-    decision: String,
-    #[serde(default)]
-    note: Option<String>,
-}
 
 fn roster_value(
     kind: &str,
@@ -339,27 +330,29 @@ impl WriteHandler for WorkflowWrite {
                     })
                 }
                 "submit" => {
+                    if scope.impersonator().is_some() {
+                        return Err(refusal(AttendanceError::Unauthorized));
+                    }
                     let input: SubmitBody = parse(value)?;
                     let event_type = punch(&input.event_type)?;
                     json!({"event_type": event_type.as_str(), "request_key": input.request_key, "local_at": input.local_at, "reason": input.reason})
                 }
                 "cancel" => {
-                    let input: CancelBody = parse(value)?;
-                    json!({"id": input.id})
-                }
-                "decide" => {
-                    let input: DecideBody = parse(value)?;
-                    if input.decision == "reject"
-                        && input
-                            .note
-                            .as_deref()
-                            .map(str::trim)
-                            .unwrap_or("")
-                            .is_empty()
-                    {
-                        return Err(refusal(AttendanceError::NoteRequired));
+                    if scope.impersonator().is_some() {
+                        return Err(refusal(AttendanceError::Unauthorized));
                     }
-                    json!({"id": input.id, "decision": input.decision, "note": input.note})
+                    let input: CancelBody = parse(value)?;
+                    let connection = client.sql_client().await?;
+                    let req = attendance()?
+                        .own_pending_adjustment_on(connection, scope, company_id, input.id)
+                        .await
+                        .map_err(refusal)?;
+                    json!({
+                        "id": req.id,
+                        "event_type": req.event_type,
+                        "proposed_at": req.proposed_at,
+                        "on_date": req.on_date,
+                    })
                 }
                 _ => return Err(Error::Invalid.into()),
             };
@@ -474,21 +467,6 @@ impl WriteHandler for WorkflowWrite {
                     let input: CancelBody = parse(value)?;
                     let saved = facade
                         .cancel_adjustment_in(tx, scope, input.company_id, input.id)
-                        .await
-                        .map_err(refusal)?;
-                    Ok(json!(saved).into())
-                }
-                "decide" => {
-                    let input: DecideBody = parse(value)?;
-                    let saved = facade
-                        .decide_adjustment_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            input.id,
-                            &input.decision,
-                            input.note.as_deref(),
-                        )
                         .await
                         .map_err(refusal)?;
                     Ok(json!(saved).into())
@@ -611,23 +589,11 @@ fn cancel_schema() -> Value {
         }),
     )
 }
-fn decide_schema() -> Value {
-    object(
-        &["company_id", "id", "decision"],
-        json!({
-            "company_id": {"type": "integer", "minimum": 1},
-            "id": {"type": "integer", "minimum": 1, "description": "From people.attendance.adjustment.list."},
-            "decision": {"type": "string", "enum": ["approve", "reject"]},
-            "note": {"type": "string", "maxLength": 500}
-        }),
-    )
-}
 
 inventory::submit! {
     Contribution::new(DEFINITIONS, "people/attendance.workflow_operations", Provenance { module: MODULE, source: file!(), line: line!() }, &Definitions {
         operations: &[
             crate::agent_reads::MY,
-            crate::agent_reads::WAITING,
             crate::agent_reads::ROSTER,
             workflow_op!("people.attendance.roster.plan", "Plan a roster entry", "plan", ROSTER_MANAGE, plan_schema, Channels::Every),
             workflow_op!("people.attendance.roster.publish", "Publish a roster period", "publish", ROSTER_MANAGE, publish_schema, Channels::Every),
@@ -636,9 +602,8 @@ inventory::submit! {
                 channels: &[Channel::Web, Channel::Api, Channel::Mcp],
                 reason: "Self clocking requires an interactive request.",
             }, say: ["clock in or out", "start work"]),
-            workflow_op!("people.attendance.adjustment.submit", "Submit an adjustment request", "submit", SELF_VIEW, submit_schema, Channels::Every, say: ["forgot to clock in", "fix my time"]),
+            workflow_op!("people.attendance.adjustment.submit", "Record a missed punch", "submit", SELF_VIEW, submit_schema, Channels::Every, say: ["forgot to clock in", "fix my time"]),
             workflow_op!("people.attendance.adjustment.cancel", "Cancel an adjustment request", "cancel", SELF_VIEW, cancel_schema, Channels::Every),
-            workflow_op!("people.attendance.adjustment.decide", "Decide an adjustment request", "decide", ADJUSTMENTS_APPROVE, decide_schema, Channels::Every),
         ],
         guides: &[bilibi_agent_api::Guide {
             key: "people.attendance.self",

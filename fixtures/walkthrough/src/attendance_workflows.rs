@@ -2,7 +2,7 @@
 use super::*;
 use bilibi_people_attendance::{
     AllowanceRule, NewAdjustment, NewAllowanceRule, RosterValue, ADJUSTMENTS_APPROVE,
-    ALLOWANCES_MANAGE, ROSTER_MANAGE,
+    ALLOWANCES_MANAGE, APPROVAL_MANAGE, ROSTER_MANAGE,
 };
 fn must<T: std::fmt::Debug>(step: &str, result: bilibi_people_attendance::Result<T>) -> Result<T> {
     match result {
@@ -68,11 +68,13 @@ pub async fn run(url: &str) -> Result<()> {
         .authenticate(&**c, TENANT, ADMIN, "walkthrough".into())
         .await?;
     for key in [
+        APPROVAL_MANAGE,
         RULES_MANAGE,
         ROSTER_MANAGE,
         ALLOWANCES_MANAGE,
         ADJUSTMENTS_APPROVE,
         SELF_VIEW,
+        "workflow.approvals.view",
     ] {
         grants
             .set_direct(
@@ -86,7 +88,7 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?;
     }
-    for key in [SELF_VIEW, ADJUSTMENTS_APPROVE] {
+    for key in [SELF_VIEW, ADJUSTMENTS_APPROVE, "workflow.approvals.view"] {
         grants
             .set_direct(
                 db,
@@ -151,6 +153,16 @@ pub async fn run(url: &str) -> Result<()> {
     .map_err(|_| Error::Internal)?;
     let staff = auth
         .authenticate(&**c, TENANT, STAFF, "walkthrough".into())
+        .await?;
+    let impersonated_staff = auth
+        .authenticate_session(
+            &**c,
+            TENANT,
+            STAFF,
+            Some(ADMIN),
+            Some(COMPANY),
+            "walkthrough".into(),
+        )
         .await?;
     let viewer = auth
         .authenticate(&**c, TENANT, VIEWER, "walkthrough".into())
@@ -328,11 +340,81 @@ pub async fn run(url: &str) -> Result<()> {
         local_at: local,
         reason: "Missing clock-in".into(),
     };
+    // Default (no published Workflow rule): missed punches record in one step,
+    // exempt from location coordinates, with actor name and replay protection.
+    check(
+        "approval off by default",
+        !must(
+            "requires_approval default",
+            attendance.requires_approval(db, &staff, COMPANY).await,
+        )?,
+    )?;
+    let direct_at = Timestamp::from_second(at.as_second() - 600).map_err(|_| Error::Invalid)?;
+    let direct_req = NewAdjustment {
+        request_key: "pa2-direct".into(),
+        event_type: EventType::In,
+        local_at: direct_at.to_zoned(crate::zone()).datetime().to_string(),
+        reason: "Forgot morning punch".into(),
+    };
+    refused_as(
+        "impersonated session cannot record missed punch",
+        attendance
+            .submit_adjustment(db, &impersonated_staff, COMPANY, &direct_req)
+            .await,
+        |e| matches!(e, AttendanceError::Unauthorized),
+    )?;
+    let direct = must(
+        "direct missed punch without rule",
+        attendance
+            .submit_adjustment(db, &staff, COMPANY, &direct_req)
+            .await,
+    )?;
+    check(
+        "direct missed punch records clock event and actor name",
+        direct.status == "recorded"
+            && direct.applied_clock_event_id.is_some()
+            && direct.decided_by_name.is_some()
+            && !direct.approval_pending,
+    )?;
+    check(
+        "direct replay returns same record without second clock event",
+        must(
+            "replay direct missed punch",
+            attendance
+                .submit_adjustment(db, &staff, COMPANY, &direct_req)
+                .await,
+        )?
+        .applied_clock_event_id
+            == direct.applied_clock_event_id,
+    )?;
+
+    // Publish optional Workflow rule and prove full Workflow routing, voting, recall and withdrawal.
+    crate::attendance_review::publish(
+        db,
+        &services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
+    check(
+        "approval on after rule published",
+        must(
+            "requires_approval enabled",
+            attendance.requires_approval(db, &staff, COMPANY).await,
+        )?,
+    )?;
     let submitted = must(
         "submit missing punch",
         attendance
             .submit_adjustment(db, &staff, COMPANY, &request)
             .await,
+    )?;
+    check(
+        "published rule opens pending Workflow round",
+        submitted.status == "pending"
+            && submitted.approval_pending
+            && submitted.approval_request.is_some(),
     )?;
     check(
         "same key returns same request",
@@ -414,19 +496,29 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
         |e| matches!(e, AttendanceError::OutsideWindow),
     )?;
-    refused_as(
-        "requester cannot approve",
-        attendance
-            .decide_adjustment(db, &staff, COMPANY, submitted.id, "approve", None)
-            .await,
-        |e| matches!(e, AttendanceError::SelfApproval),
+    check(
+        "requester cannot approve in Workflow",
+        matches!(
+            crate::attendance_review::vote(db, &services, &staff, COMPANY, submitted.id, true, "")
+                .await,
+            Err(Error::Forbidden)
+        ),
     )?;
-    refused_as(
-        "reject needs note",
-        attendance
-            .decide_adjustment(db, &manager, COMPANY, submitted.id, "reject", Some(" "))
+    check(
+        "reject needs note in Workflow",
+        matches!(
+            crate::attendance_review::vote(
+                db,
+                &services,
+                &manager,
+                COMPANY,
+                submitted.id,
+                false,
+                " "
+            )
             .await,
-        |e| matches!(e, AttendanceError::NoteRequired),
+            Err(Error::Invalid)
+        ),
     )?;
     let queue = must(
         "approver queue",
@@ -467,29 +559,32 @@ pub async fn run(url: &str) -> Result<()> {
             .await,
         |e| matches!(e, AttendanceError::LocationRequired),
     )?;
+    crate::attendance_review::vote(
+        db,
+        &services,
+        &manager,
+        COMPANY,
+        submitted.id,
+        true,
+        "Confirmed",
+    )
+    .await?;
     let approved = must(
-        "approve adjustment without geofence",
-        attendance
-            .decide_adjustment(
-                db,
-                &manager,
-                COMPANY,
-                submitted.id,
-                "approve",
-                Some("Confirmed"),
-            )
-            .await,
-    )?;
+        "read approved adjustment",
+        attendance.self_adjustments(db, &staff, COMPANY).await,
+    )?
+    .into_iter()
+    .find(|r| r.id == submitted.id)
+    .ok_or(Error::NotFound)?;
     check(
         "approval ingests clock",
         approved.status == "approved" && approved.applied_clock_event_id.is_some(),
     )?;
-    refused_as(
+    check(
         "cannot decide twice",
-        attendance
-            .decide_adjustment(db, &manager, COMPANY, submitted.id, "reject", Some("No"))
-            .await,
-        |e| matches!(e, AttendanceError::NotPending),
+        crate::attendance_review::vote(db, &services, &manager, COMPANY, submitted.id, false, "No")
+            .await
+            .is_err(),
     )?;
     let cancelled = must(
         "another request",
@@ -512,6 +607,21 @@ pub async fn run(url: &str) -> Result<()> {
             .cancel_adjustment(db, &staff, COMPANY, cancelled.id)
             .await,
     )?;
+    {
+        let wf_state: String = db
+            .get()
+            .await?
+            .query_one(
+                "SELECT state FROM base_workflow_approval_requests WHERE tenant_id = $1 AND id = $2",
+                &[&TENANT, &cancelled.approval_request.ok_or(Error::Internal)?],
+            )
+            .await?
+            .get(0);
+        check(
+            "cancelling pending adjustment recalls Workflow round",
+            wf_state == "recalled",
+        )?;
+    }
     refused_as(
         "cannot cancel twice",
         attendance
@@ -534,19 +644,25 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await,
     )?;
-    must(
-        "reject with note",
-        attendance
-            .decide_adjustment(
-                db,
-                &manager,
-                COMPANY,
-                rejected.id,
-                "reject",
-                Some("Time not supported"),
-            )
-            .await,
-    )?;
+    // Withdraw the rule while `rejected` is still pending: `rejected` remains under its Workflow round.
+    crate::attendance_review::withdraw(
+        db,
+        &services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
+    crate::attendance_review::vote(
+        db,
+        &services,
+        &manager,
+        COMPANY,
+        rejected.id,
+        false,
+        "Time not supported",
+    )
+    .await?;
     must(
         "own adjustment history",
         attendance.self_adjustments(db, &staff, COMPANY).await,
@@ -795,10 +911,15 @@ pub async fn run(url: &str) -> Result<()> {
         "approved clock source is adjustment",
         source == "adjustment",
     )?;
-    let count:i64=c.query_one("SELECT count(DISTINCT event) FROM base_audit_actions WHERE tenant_id=$1 AND event IN
-('people.attendance.roster_published','people.attendance.adjustment_approved','people.attendance.adjustment_rejected','people.attendance.allowance_rule_ended')",
-&[&TENANT]).await?.get(0);
-    check("four audit action kinds recorded", count == 4)?;
+    let count: i64 = c
+        .query_one(
+            "SELECT count(DISTINCT event) FROM base_audit_actions WHERE tenant_id=$1 AND event IN \
+             ('people.attendance.roster_published','people.attendance.adjustment_recorded','people.attendance.adjustment_approved','people.attendance.adjustment_rejected','people.attendance.allowance_rule_ended')",
+            &[&TENANT],
+        )
+        .await?
+        .get(0);
+    check("five audit action kinds recorded", count == 5)?;
     // Direct invalid SQL is refused on disposable records; each failure leaves the database usable.
     for (name,
 sql) in [

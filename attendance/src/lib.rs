@@ -20,11 +20,13 @@
 //!
 //! See `README.md`.
 mod access;
+mod adjustment_reads;
 mod adjustments;
 mod agent_errors;
 mod agent_operations;
 mod agent_reads;
 mod allowances;
+mod approval;
 mod clock;
 mod clock_door;
 mod contributions;
@@ -50,9 +52,9 @@ pub use clock_door::{
     CLOCK_HEADER, IDENTIFIER as TIME_CLOCK_IDENTITY, SIGNATURE_HEADER, TIMESTAMP_HEADER,
 };
 pub use contributions::{
-    ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, CAPABILITIES, CLOCKS_MANAGE,
-    CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE, RULE_KEYS,
-    SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY, TIME_VIEW,
+    ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, APPROVAL_MANAGE, CAPABILITIES,
+    CLOCKS_MANAGE, CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE,
+    RULE_KEYS, SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY, TIME_VIEW,
 };
 pub use locations::{ClockingLocation, NewClockingLocation, MAX_RADIUS_METERS};
 pub use pay_time::{PayDay, TimeSource};
@@ -201,8 +203,10 @@ impl From<bilibi_party_ids::InvalidId> for AttendanceError {
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Attendance {
     mutations: Arc<MutationBoundary>,
+    principals: Arc<bilibi_principal_directory::PrincipalDirectory>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,
+    workflow: Arc<bilibi_workflow::Engine>,
     site: Arc<bilibi_public::Public>,
 }
 
