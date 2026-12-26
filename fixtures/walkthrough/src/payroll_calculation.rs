@@ -11,7 +11,7 @@ use bilibi_people_payroll::{
 use bilibi_people_workforce::{EmploymentChange, Workforce};
 use bilibi_tenancy::Authentication;
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 fn check(label: &str, yes: bool) -> Result<()> {
     if yes {

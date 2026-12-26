@@ -615,7 +615,6 @@ pub(super) async fn verify(
                     "coverage is required for replay and must be absent from audit",
                 ));
             }
-            drop(client);
             if let Some(out) = std::env::var_os("BILIBI_PAYROLL_PROOF_OUT") {
                 use crate::payroll_documents::setting;
                 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
