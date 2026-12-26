@@ -535,13 +535,6 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "calculate",
         payroll.calculate(db, &manager, COMPANY, run.id).await,
     )?;
-    must(
-        "approve_run",
-        payroll
-            .approve_run(db, &admin, COMPANY, run.id, "Issue 89")
-            .await,
-    )?;
-
     let contracts =
         services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
     contracts

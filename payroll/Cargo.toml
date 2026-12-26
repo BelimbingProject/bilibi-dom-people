@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 bilibi-agent-api.workspace = true
+bilibi-workflow.workspace = true
+bilibi-principal-directory.workspace = true
 bilibi-artifacts.workspace = true
 bilibi-authz.workspace = true
 bilibi-company.workspace = true

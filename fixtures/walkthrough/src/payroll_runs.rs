@@ -581,38 +581,20 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && html.contains("Employee totals")
             && !html.contains("id=\"contribution-form\""),
     )?;
-    send(
-        db,
-        &mut *page,
-        &manager,
-        json!({"type":"decide","decision[outcome]":"approved","decision[reason]":"Own work"}),
-    )
-    .await?;
-    let html = send(db, &mut *page, &manager, json!({"type":"confirm_action"})).await?;
+    let direct = must(payroll.run_output(db, &manager, 1, run).await)?;
+    let finished = direct.decision.ok_or(Error::Internal)?;
     prove(
-        "self approval refused",
-        html.contains(":not_decidable")
-            && must(payroll.run_output(db, &manager, 1, run).await)?
-                .decision
-                .is_none(),
-    )?;
-    let mut reviewer = mount(db, &pages, &admin, run).await?;
-    let html=send(db, &mut *reviewer, &admin, json!({"type":"decide","decision[outcome]":"approved","decision[reason]":"Independent review"})).await?;
-    prove(
-        "approval holds reason without writing",
-        html.contains("Independent review")
-            && html.contains("payroll-decision-confirm")
-            && must(payroll.run_output(db, &admin, 1, run).await)?
-                .decision
-                .is_none(),
-    )?;
-    send(db, &mut *reviewer, &admin, json!({"type":"confirm_action","decision[outcome]":"rejected","decision[reason]":"replacement"})).await?;
-    let decision = must(payroll.run_output(db, &admin, 1, run).await)?
-        .decision
-        .ok_or(Error::Internal)?;
-    prove(
-        "approval uses server-held outcome and reason",
-        decision.outcome == "approved" && decision.reason == "Independent review",
+        "the preparer finishes in one step without a vote",
+        finished.outcome == "finished"
+            && finished.created_by_actor_id == manager.user()
+            && finished
+                .actor_name
+                .as_ref()
+                .is_some_and(|n| !n.is_empty() && html.contains(n))
+            && html.contains("Finished by")
+            && direct
+                .calculation
+                .is_some_and(|c| c.approval_request.is_none()),
     )?;
     // Configure private storage through Base Settings, just for this disposable proof.
     let root = std::env::var("BILIBI_PAYROLL_RUN_PROOF_OUT").map_err(|_| Error::Invalid)?;
@@ -678,6 +660,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             && !html.contains("data-event=\"generate_report\""),
     )?;
     // Leave the third run uncalculated for the browser's full workflow.
+    crate::payroll_review::upgrade(db, &admin).await?;
     let second = run_ids[1];
     let mut rejected = mount(db, &pages, &manager, second).await?;
     input["type"] = json!("intake");
@@ -693,9 +676,49 @@ pub(super) async fn run(url: &str) -> Result<()> {
     ] {
         send(db, &mut *rejected, &manager, json!({"type":event})).await?;
     }
+    let pending = must(payroll.run_output(db, &manager, 1, second).await)?
+        .calculation
+        .ok_or(Error::Internal)?;
+    prove(
+        "published rule sends the run to Workflow",
+        pending.approval_pending && pending.approval_request.is_some(),
+    )?;
+    let engine = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let (policy, _) = engine
+        .approval_policy(db, &admin, "people.payroll.run", 1)
+        .await?;
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    contracts.submit(db,&bilibi_agent_api::page::Call {scope:&admin,credential:&admin.token,service:"base/workflow.approval-pages",event:"approval.people.payroll.run.rules",contract:"people.payroll.run.rules"},
+        json!({"company":1,"expected":policy,"withdraw":true,"reason":"New runs no longer need approval"})).await.map_err(|e|{eprintln!("withdrawal failed: {e:?}");Error::Internal})?;
+    let retry = must(payroll.calculate(db, &manager, 1, second).await)?;
+    prove(
+        "withdrawal cannot bypass a waiting review",
+        retry.approval_request == pending.approval_request
+            && retry.approval_pending
+            && must(payroll.run_output(db, &manager, 1, second).await)?
+                .decision
+                .is_none(),
+    )?;
+    crate::payroll_review::vote(
+        db,
+        &services,
+        &admin,
+        second,
+        false,
+        "Independent rejection",
+    )
+    .await?;
     let mut reviewer = mount(db, &pages, &admin, second).await?;
-    send(db, &mut *reviewer, &admin, json!({"type":"decide","decision[outcome]":"rejected","decision[reason]":"Independent rejection"})).await?;
-    let html = send(db, &mut *reviewer, &admin, json!({"type":"confirm_action"})).await?;
+    let html = reviewer
+        .update(LiveRequest {
+            db,
+            scope: &admin,
+            credential: &admin.token,
+            input: LiveInput::Refresh,
+        })
+        .await?
+        .html;
     prove(
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),

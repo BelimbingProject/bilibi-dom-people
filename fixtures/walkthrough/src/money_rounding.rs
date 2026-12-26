@@ -62,7 +62,7 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
             )
             .await?
     };
-    let (manager, approver) = (ctx.manager.clone(), ctx.admin.clone());
+    let manager = ctx.manager.clone();
     let employees = [ctx.manager_employment.id, ctx.staff_employment.id];
     let db = &mut ctx.db;
 
@@ -179,10 +179,13 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
                     .all(|t| t["earning"] == total && t["net"] == total)
             }),
         )?;
-        must(
-            payroll
-                .approve_run(db, &approver, COMPANY, run.id, "Checked")
-                .await,
+        proof(
+            "the preparer finished the run",
+            must(payroll.run_output(db, &manager, COMPANY, run.id).await)?
+                .decision
+                .is_some_and(|d| {
+                    d.outcome == "finished" && d.created_by_actor_id == manager.user()
+                }),
         )?;
     }
 

@@ -203,16 +203,6 @@ async fn main() -> Outcome<()> {
         .await?;
     payroll.lock_run(db, &manager, 1, run.id).await?;
     payroll.calculate(db, &manager, 1, run.id).await?;
-    payroll
-        .approve_run(
-            db,
-            &admin,
-            1,
-            run.id,
-            "Independently checked for composition",
-        )
-        .await?;
-
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     claims
         .put_currencies(db, &manager, 1, std::slice::from_ref(&currency))

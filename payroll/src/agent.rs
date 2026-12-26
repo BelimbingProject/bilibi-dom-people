@@ -5,7 +5,7 @@ use crate::store::{self, Kind};
 use crate::{
     Applied, Classification, EmployeeRate, Item, NewAttendanceAllowanceMapping, NewClassification,
     NewContribution, NewEmployeeRate, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run,
-    APPROVE, ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
+    ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
 };
 use bilibi_agent_api::{
     plans::PlanAuthority, Channels, CreatedRecord, Definitions, Guide, Handler, Operation,
@@ -105,7 +105,7 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
         PayrollError::RunNotLocked,
         PayrollError::NoContributions,
         PayrollError::EmployeeNotFound,
-        PayrollError::InvalidDecision,
+        PayrollError::RuleChanged,
         PayrollError::NotDecidable,
         PayrollError::DecimalRange,
         PayrollError::ApprovalTooLarge,
@@ -157,7 +157,6 @@ fn field_name(key: &str) -> &'static str {
         "outcome" => "outcome",
         "pay_on" => "pay_on",
         "period_id" => "period_id",
-        "reason" => "reason",
         "run_id" => "run_id",
         "source_key" => "source_key",
         "source_kind" => "source_kind",
@@ -307,7 +306,6 @@ impl WriteHandler for PayrollWrite {
             "attendance" => "payroll_attendance_mapping",
             "freeze" => "payroll_run",
             "calculate" => "payroll_calculation",
-            "approve" | "reject" => "payroll_decision",
             "intake" | "intake_mapped" | "intake_attendance" => "payroll_contribution",
             _ => return None,
         };
@@ -319,7 +317,7 @@ impl WriteHandler for PayrollWrite {
     /// Only the plain catalog creates are bulk import targets; a frozen run,
     /// a calculation and a decision are steps, not rows to import.
     fn creates_import_target(&self) -> bool {
-        !matches!(self.action, "freeze" | "calculate" | "approve" | "reject")
+        !matches!(self.action, "freeze" | "calculate")
     }
     fn preview<'a>(
         &'a self,
@@ -430,20 +428,13 @@ impl WriteHandler for PayrollWrite {
                         json!({"period_id": input.period_id, "currency": input.currency}),
                     )
                 }
-                "lock" | "calculate" => {
+                "lock" => {
                     let input = parse::<RunInput>(value)?;
                     (input.company_id, json!({"run_id": input.run_id}))
                 }
-                "approve" | "reject" => {
-                    let input = parse::<DecideInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "run_id": input.run_id,
-                            "reason": input.reason,
-                            "outcome": if self.action == "approve" { "approved" } else { "rejected" },
-                        }),
-                    )
+                "calculate" => {
+                    let input = parse::<CalculateInput>(value)?;
+                    (input.company_id, json!({"run_id":input.run_id}))
                 }
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
@@ -543,14 +534,27 @@ impl WriteHandler for PayrollWrite {
                         .map_err(refusal)?);
                     planned["country"] = json!(country);
                 }
-                "lock" | "calculate" | "approve" | "reject" | "intake" | "intake_mapped"
-                | "intake_attendance" => {
+                "lock" | "calculate" | "intake" | "intake_mapped" | "intake_attendance" => {
                     let run_id = planned["run_id"].as_i64().ok_or(Error::Invalid)?;
                     let run = payroll
                         .run_on(connection, scope, company_id, run_id)
                         .await
                         .map_err(refusal)?;
                     planned["run"] = run_plan(&run);
+                    if self.action == "calculate" && run.locked_at.is_some() {
+                        let review = payroll
+                            .review_finish(
+                                client.transaction().ok_or(Error::Internal)?,
+                                scope,
+                                company_id,
+                                &run,
+                            )
+                            .await
+                            .map_err(refusal)?;
+                        planned["expected"] = json!(review.expected);
+                        planned["requires_approval"] = json!(review.requires_approval);
+                        planned["net"] = json!(review.net);
+                    }
                 }
                 "item" => {
                     let id = planned["classification_id"]
@@ -812,34 +816,15 @@ impl WriteHandler for PayrollWrite {
                         .map(Into::into)
                 }
                 "calculate" => {
-                    let input = parse::<RunInput>(value)?;
+                    let input = parse::<CalculateInput>(value)?;
+                    let expected = input
+                        .expected
+                        .ok_or_else(|| refusal(PayrollError::RuleChanged))?;
                     let row = payroll
-                        .calculate_in(tx, scope, input.company_id, input.run_id)
+                        .calculate_in(tx, scope, input.company_id, input.run_id, Some(&expected))
                         .await
                         .map_err(refusal)?;
                     let (row, receipt) = saved(row, |row| row.id);
-                    visible(tx, scope, input.company_id, row, receipt)
-                        .await
-                        .map(Into::into)
-                }
-                "approve" | "reject" => {
-                    let input = parse::<DecideInput>(value)?;
-                    let row = payroll
-                        .decide_run_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            input.run_id,
-                            if self.action == "approve" {
-                                "approved"
-                            } else {
-                                "rejected"
-                            },
-                            &input.reason,
-                        )
-                        .await
-                        .map_err(refusal)?;
-                    let receipt = json!({"id": row.id, "outcome": row.outcome});
                     visible(tx, scope, input.company_id, row, receipt)
                         .await
                         .map(Into::into)
@@ -1073,9 +1058,7 @@ inventory::submit! {
             payroll_op!("people.payroll.run.create", "Create a payroll run", "freeze", MANAGE, freeze_schema, &[], say: ["run payroll", "pay salaries", "monthly wages"]),
             payroll_op!("people.payroll.run.freeze", "Freeze a payroll run", "freeze", MANAGE, freeze_schema, &[]),
             payroll_op!("people.payroll.run.lock", "Lock a payroll run", "lock", MANAGE, run_schema, &[crate::STEP_UP_LOCK]),
-            payroll_op!("people.payroll.run.calculate", "Calculate a payroll run", "calculate", MANAGE, run_schema, &[]),
-            payroll_op!("people.payroll.run.approve", "Approve a payroll run", "approve", APPROVE, decide_schema, &[crate::STEP_UP_APPROVE]),
-            payroll_op!("people.payroll.run.reject", "Reject a payroll run", "reject", APPROVE, decide_schema, &[]),
+            payroll_op!("people.payroll.run.calculate", "Finish payroll or send it for approval", "calculate", MANAGE, calculate_schema, &[]),
             payroll_op!("people.payroll.run.add_time", "Pay hours or days from attendance or published shifts", "add_time", MANAGE, time_schema, &[], say: ["time", "hours", "attendance", "roster"]),
             payroll_op!("people.payroll.run.intake", "Record a payroll contribution", "intake", MANAGE, intake_schema, &[]),
             payroll_op!("people.payroll.run.intake_mapped", "Record a mapped payroll contribution", "intake_mapped", MANAGE, mapped_schema, &[]),
@@ -1083,7 +1066,7 @@ inventory::submit! {
             Operation {
                 key: "people.payroll.report.generate",
                 title: "Generate a payroll report",
-                summary: "Generate a payroll report PDF for an approved payroll run.",
+                summary: "Generate a payroll report PDF for a finished payroll run.",
                 keywords: &["payroll", "report", "pdf", "document"],
                 capability: MANAGE,
                 input: run_schema,
@@ -1095,7 +1078,7 @@ inventory::submit! {
             Operation {
                 key: "people.payroll.payslip.generate",
                 title: "Generate a payroll payslip",
-                summary: "Generate a payroll payslip PDF for one employee on an approved payroll run.",
+                summary: "Generate a payroll payslip PDF for one employee on a finished payroll run.",
                 keywords: &["payroll", "payslip", "pdf", "document"],
                 capability: MANAGE,
                 input: payslip_schema,
@@ -1108,7 +1091,7 @@ inventory::submit! {
         guides: &[Guide {
             key: "people.payroll",
             title: "Payroll runs",
-            summary: "Set up pay definitions, create a run for a period, record contributions, calculate, get it approved and produce payslips.",
+            summary: "Set up pay definitions, create a run for a period, record contributions, finish the run and produce payslips.",
             keywords: &["payroll", "run", "salary", "payslip", "contribution", "calculate", "approve"],
             capability: VIEW,
             body: include_str!("../guide.md"),

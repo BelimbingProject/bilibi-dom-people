@@ -52,6 +52,7 @@ bilibi-people-skills = { path = "../../skills" }
 
 # Reviewed Leave entry operation (slice PL5).
 bilibi-agent-api.workspace = true
+bilibi-workflow.workspace = true
 bilibi-agent.workspace = true
 uuid.workspace = true
 

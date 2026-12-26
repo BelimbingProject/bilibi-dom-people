@@ -95,10 +95,10 @@ pub(crate) struct PayslipInput {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DecideInput {
+pub(crate) struct CalculateInput {
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
-    pub(crate) reason: String,
+    pub(crate) expected: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,12 +227,10 @@ pub(crate) fn payslip_schema() -> Value {
         "employee_id":{"type":"integer","minimum":1}
     }})
 }
-pub(crate) fn decide_schema() -> Value {
-    json!({"type":"object","required":["company_id","run_id","reason"],"properties":{
-        "company_id":{"type":"integer","minimum":1},
-        "run_id":{"type":"integer","minimum":1,"description":"From people.payroll.run.list."},
-        "reason":{"type":"string","maxLength":500}
-    }})
+pub(crate) fn calculate_schema() -> Value {
+    let mut schema = run_schema();
+    schema["properties"]["expected"] = json!({"type":"string","maxLength":64,"description":"Copy expected from the preview to finish the run."});
+    schema
 }
 pub(crate) fn intake_schema() -> Value {
     json!({"type":"object","required":["company_id","run_id","employee_id","item_id","source_key","evidence","on_date","units","direction"],"properties":{

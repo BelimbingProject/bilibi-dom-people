@@ -13,7 +13,6 @@ struct View<'a> {
     read_only: bool,
     unlocked: bool,
     calculated: bool,
-    undecided: bool,
     approved: bool,
     company: Field,
     chooser: Html,
@@ -26,7 +25,6 @@ struct View<'a> {
     totals: Html,
     digest: String,
     decision: Html,
-    decision_form: Html,
     report: Html,
     documents: Html,
     confirm: Html,
@@ -43,7 +41,6 @@ impl RunState {
             read_only: !self.can_manage,
             unlocked: false,
             calculated: false,
-            undecided: false,
             approved: false,
             company: Field::named("company_id")
                 .id("runs-company-id")
@@ -70,7 +67,6 @@ impl RunState {
             totals: Html::EMPTY,
             digest: String::new(),
             decision: Html::EMPTY,
-            decision_form: Html::EMPTY,
             report: Html::EMPTY,
             documents: Html::EMPTY,
             confirm: self.confirmation()?,
@@ -144,11 +140,10 @@ impl RunState {
             let period = &run.snapshot["period"];
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
-            view.undecided = output.calculation.is_some() && output.decision.is_none();
             view.approved = output
                 .decision
                 .as_ref()
-                .is_some_and(|d| d.outcome == "approved");
+                .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"));
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
                 items: vec![
@@ -189,17 +184,18 @@ impl RunState {
             )?;
             if self.can_manage && !view.calculated {
                 view.intake = self.intake_forms(output)?;
+                if view.unlocked {
+                    view.actions = action("Lock setup", "prepare_lock", "", "")?;
+                }
+            }
+            if let Some(policy) = self.policy {
                 view.actions = action(
-                    if view.unlocked {
-                        "Lock setup"
+                    if policy == 0 {
+                        "Finish run"
                     } else {
-                        "Calculate permanently"
+                        "Send for approval"
                     },
-                    if view.unlocked {
-                        "prepare_lock"
-                    } else {
-                        "calculate"
-                    },
+                    "calculate",
                     "",
                     "",
                 )?;
@@ -280,37 +276,33 @@ impl RunState {
                     "No employee totals.",
                     "payroll-no-totals",
                 )?;
-                if self.can_approve && view.undecided && !self.prepared {
-                    view.decision_form = self.form(
-                        "decision-form",
-                        "decide",
-                        vec![
-                            self.select(
-                                "decide",
-                                "decision",
-                                "outcome",
-                                "Decision",
-                                vec![
-                                    Choice::new("Approve", "approved"),
-                                    Choice::new("Reject", "rejected"),
-                                ],
-                            ),
-                            self.field("decide", "decision", "reason", "Decision reason")
-                                .required(),
-                        ],
-                        "Record final decision",
+                if calculation.approval_pending {
+                    let request = calculation.approval_request.ok_or(Error::Internal)?;
+                    view.decision = link(
+                        &format!("/workflow/approvals/{request}"),
+                        "Waiting for approval",
                     )?;
                 }
                 if let Some(decision) = &output.decision {
                     view.decision = render(&Facts {
                         id: "payroll-decision",
-                        items: vec![fact(
-                            "Decision",
-                            format!(
-                                "{} by actor {}: {}",
-                                decision.outcome, decision.created_by_actor_id, decision.reason
-                            ),
-                        )],
+                        items: {
+                            let title = match decision.outcome.as_str() {
+                                "finished" => "Finished by",
+                                "approved" => "Approved by",
+                                _ => "Rejected by",
+                            };
+                            let mut facts = vec![fact(
+                                title,
+                                decision.actor_name.clone().unwrap_or_else(|| {
+                                    format!("User #{}", decision.created_by_actor_id)
+                                }),
+                            )];
+                            if !decision.reason.is_empty() {
+                                facts.push(fact("Reason", decision.reason.clone()));
+                            }
+                            facts
+                        },
                     })?;
                 }
                 if self.can_manage && view.approved {
@@ -469,9 +461,12 @@ impl RunState {
                 "Add permanently",
                 "payroll-time-confirm",
             ),
+            Action::Calculate(review) => {
+                let label=if review.requires_approval {"Send for approval"}else{"Finish run"};
+                let currency=&self.output.as_ref().ok_or(Error::Invalid)?.run.currency;
+                (format!("{label} with net pay of {currency} {}?", group_decimal(&review.net)),"You can’t change the pay amounts after this.".into(),label,"payroll-calculate-confirm")
+            }
             Action::Lock => (format!("Run #{} will be locked permanently.", pending.run), "Its frozen setup remains available. The run cannot be changed or deleted after locking.".into(), "Lock permanently", "payroll-lock-confirm"),
-            Action::Calculate => (format!("Calculate run #{} permanently?", pending.run), "Contributions and result lines cannot be changed after calculation.".into(), "Calculate permanently", "payroll-calculate-confirm"),
-            Action::Decide { outcome, reason } => (format!("{} run #{} permanently?", if outcome == "approved" { "Approve" } else { "Reject" }, pending.run), format!("Decision reason: {reason}"), if outcome == "approved" { "Approve" } else { "Reject" }, "payroll-decision-confirm"),
         };
         render(&ConfirmDialog {
             id,

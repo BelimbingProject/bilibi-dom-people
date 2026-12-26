@@ -1,6 +1,6 @@
 # Payroll
 
-Payroll freezes company pay definitions, calculates attested contributions, and records an independent approval or rejection. It mirrors Bilimbi `people/payroll`; no country, currency, statutory pack or sample record is installed.
+Payroll freezes company pay definitions, calculates attested contributions, and finishes each run or submits it for independent approval through Workflow. It mirrors Bilimbi `people/payroll`; no country, currency, statutory pack or sample record is installed.
 
 ## Set up a period
 
@@ -36,18 +36,19 @@ A Workforce company read must be current before sources can be read or setup fro
 | --- | --- |
 | `people.payroll.view` | Read setup and Leave/Claims choices |
 | `people.payroll.manage` | Change settings, add definitions and mappings, freeze and lock |
-| `people.payroll.approve` | Independently approve or reject a calculation with a reason |
+| `people.payroll.approve` | Independently approve or reject a calculation |
+| `people.payroll.approval.manage` | Publish or withdraw a company’s payroll approval rule |
 | `people.payroll.attendance-mappings.manage` | Read and add Attendance mappings |
 
-Two built-in roles hold all four keys and `people.attendance.time.view`: **Payroll** and Tenant Owner. Staff holds none of these payroll keys, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
+The **Payroll** and Tenant Owner roles hold the four operating permissions and `people.attendance.time.view`. Only Tenant Owner also gets approval rule management by default. Staff holds none of these payroll keys, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
 
-**To let someone run payroll, give them the Payroll role** on their page under Administration › Users. It works on its own or beside Staff; the person also needs a desk in the company. A run takes two people, because whoever prepared it cannot approve it.
+**To let someone run payroll, give them the Payroll role** on their page under Administration › Users. It works on its own or beside Staff. The person also needs a desk in the company.
 
 Standard upgrades apply both roles through `bilibi-web seed-production`. After updating, someone must be given the Payroll role on their page under Administration › Users. A Tenant Owner can give it, because giving a role takes role administration and every permission the role holds. Upgrades never change a custom role or a permission given directly to a person, so a custom role copied from an earlier Staff role keeps payroll until an administrator removes it. A tenant that already has its own role named "Payroll" or coded `payroll` keeps that role; the upgrade reports that it skipped the built-in one.
 
 Every call checks current company reach through Workforce's authorization helpers. Impersonated sessions and archived companies are refused. Every write rechecks inside its `MutationBoundary`, holds the writable Company lock and a private company advisory transaction lock, and captures each affected row. PostgreSQL additionally refuses definition updates/deletes, deleting any run, changing a draft except its initial lock, and every change to a locked run. Composite foreign keys retain tenant/company ownership.
 
-Permanent locking and approval require 2FA when the Platform's policy calls for it. Rejection uses the ordinary confirmation.
+Permanent locking and Workflow decisions require 2FA when Platform policy calls for it.
 
 `PayrollError` carries the source page's refusal sentences. `Invalid` holds field errors; pages should show these outcomes without returning fatal transport errors.
 
@@ -79,23 +80,27 @@ New contributions require [eligible employment](../workforce/README.md#reading-o
 
 `intake_mapped` selects an item from the frozen Leave or Claims mapping using its source kind, source key and date. The contribution keeps its own replay key. `intake_attendance_allowance` selects a frozen allowance mapping by rule code and always records an earning at the mapped pay-item rate. An empty direction means earning; another direction returns `DirectionConflict`. The mapped browser and AI Connect forms take the source mapping selector. Only the direct intake form takes an item ID. The mapped facade calls replace any item ID on `NewContribution` with the frozen mapping.
 
-After `lock_run`, call `calculate`. At least one contribution is required. Calculation uses accepted contributions and the frozen setup, including when employment records have changed since intake. All result entries and the calculation commit together; contributions and result entries then close permanently.
+After `lock_run`, call `calculate`. At least one contribution is required. Calculation uses accepted contributions and the frozen setup, including when employment records have changed since intake. All result entries and the calculation commit together, and contributions and result entries then close permanently. The same call finishes or submits the calculation according to the [company's approval rule](#finish-a-run).
 
 Each line is rounded once, half away from zero, to the run currency's decimals from Core's currency list (ADR 48), and employee totals add the rounded lines, so a payslip and a ledger posting of it agree. A rate of `12.3456` for `7.5` units pays `92.59` in a two-decimal currency, and forty such lines total `3703.60`. Pay rates keep six decimals: a rate is not an amount. Employer contributions are reported separately; net is earnings minus deductions. A currency code Core does not know refuses items, runs and calculation (`UnknownCurrency`). Intake refuses a product that cannot fit `rust_decimal` at twelve places. Calculation and approval also refuse overflowing totals. Nothing passes through floating point.
 
-`Calculation.snapshot` contains `setup`, source-key-sorted `contributions`, and `result`. The result contains `version: 2`, source-key-sorted `lines`, and employee-ID-sorted `totals`. Each line retains the accepted contribution and adds `item_code`, `rate` and `amount`; totals contain `employee_id`, `earning`, `deduction`, `employer` and `net`. The digest is lowercase SHA-256 over compact JSON with recursively sorted object keys and preserved array order. Later live settings never enter the calculation. A calculation retry returns the same stored ID, author, snapshot and digest, without another audit mutation.
+`Calculation.snapshot` contains `setup`, source-key-sorted `contributions`, and `result`. The result contains `version: 2`, source-key-sorted `lines`, and employee-ID-sorted `totals`. Each line retains the accepted contribution and adds `item_code`, `rate` and `amount`; totals contain `employee_id`, `earning`, `deduction`, `employer` and `net`. The digest is lowercase SHA-256 over compact JSON with recursively sorted object keys and preserved array order. Later live settings never enter the calculation. Retrying a pending or decided run returns the stored calculation without another audit mutation.
 
 A `version: 1` result was calculated before lines were rounded and holds twelve-place amounts. It is never recalculated: its lines, totals, digest, approval event and printed documents stay as they were. A run frozen but not yet calculated calculates as version 2.
 
 `run_output` returns the run, contributions, calculation, decision, persisted `entries` and document records from one consistent read snapshot. Exact numeric fields are strings.
 
-## Review a calculation
+## Finish a run
 
-Payroll always requires independent approval before reports, payslips or the approval event become available. Payroll owns this decision. Call `decide_run` with `approved` or `rejected` and a nonblank reason of up to 500 characters. `approve_run` and `reject_run` are convenience calls. The reviewer must have `people.payroll.approve` and must be someone who neither created nor locked the run, calculated it, nor authored any contribution. Both outcomes are final. The database enforces reviewer independence and refuses all output updates and deletes, contributions or entries after calculation, calculation before locking, and documents before approval.
+With no published rule, **Finish run** calculates pay and records `finished` with the signed-in operator's name and account. [Reports and payslips](#generate-and-download-documents) are available immediately.
+
+To require review, open **Approval rules** in Workflow, choose the company and **Payroll run**, then publish a rule. **Send for approval** calculates pay and opens a Workflow request. The reviewer follows **Waiting for approval** on the run to see the pay period and total net pay in the run currency. Workflow keeps pay amounts out of notification labels and routing data. Reviewers need payroll view and approval permissions. Nobody who created, locked, calculated or contributed to the run may decide it. Rejection needs a reason. Approval reasons follow the rule. Both decisions are final.
+
+Turning off **Require approval for new requests** affects future submissions. A waiting request keeps its rule, even on retry. A recalled request can be submitted again with a new revision. The upgrade installs a one-step independent rule requiring a reason for each company with an approved run. It keeps historical decisions readable. An old calculation without a decision can be finished or submitted from the run without recomputing amounts.
 
 ## Approval event: version 1
 
-Payroll declares `people/payroll.run_approved` with `EventType { version: 1 }`. Approval stores this event in the same transaction as its decision. Rejection emits no event. Other Domains read this contract through Base Events; they never read People's tables or call Payroll directly.
+Payroll declares `people/payroll.run_approved` with `EventType { version: 1 }`. Direct completion and final Workflow approval each store this event once in the transaction that finishes the run. Rejection emits no event. Other Domains read this contract through Base Events; they never read People's tables or call Payroll directly.
 
 The subject is `run:<run_id>` and the tenant-unique publisher key is `run_approved:<run_id>`. The payload is:
 
@@ -112,13 +117,13 @@ The subject is `run:<run_id>` and the tenant-unique publisher key is `run_approv
 }
 ```
 
-IDs are JSON integers. `reference` is the frozen period code, `currency` is the run currency, and `pay_on` is the frozen inclusive ISO payment date. Each component aggregates all frozen result lines for one item code and direction, including zero amounts. Components sort by code then direction; amounts are exact nonnegative decimal strings with twelve places (sums of rounded lines for a version 2 result). The event contains no employee names, identities, contribution evidence or approval reason. It represents a final approved calculation. Consumers map `currency` and `pay_on` to their own accounting terms.
+IDs are JSON integers. `reference` is the frozen period code, `currency` is the run currency, and `pay_on` is the frozen inclusive ISO payment date. Each component aggregates all frozen result lines for one item code and direction, including zero amounts. Components sort by code then direction; amounts are exact nonnegative decimal strings with twelve places (sums of rounded lines for a version 2 result). The event contains no employee names, identities, contribution evidence or approval reason. Consumers map `currency` and `pay_on` to their own accounting terms.
 
-Base Events limits payloads to 64 KiB and arrays to 100 entries. Approval returns `ApprovalTooLarge` if the aggregated components exceed either limit; the decision remains absent. `DecimalRange` likewise refuses approval before any decision when a component sum exceeds the exact range. Event or audit failure rolls back the decision with it.
+Base Events limits payloads to 64 KiB and arrays to 100 entries. Payroll returns `ApprovalTooLarge` if the aggregated components exceed either limit, or `DecimalRange` if a component sum exceeds the exact range. A failure to build or record the event, or to write the audit, rolls back the decision.
 
 ## Generate and download documents
 
-An approved run can produce a report for all employees or a payslip for one employee in its frozen totals:
+A finished or approved run can produce a report for all employees or a payslip for one employee in its frozen totals:
 
 ```rust,ignore
 let report = payroll.generate_document(&scope, company_id, run_id, "report", None).await?;
@@ -126,27 +131,27 @@ let payslip = payroll.generate_document(&scope, company_id, run_id, "payslip", S
 let document = payroll.read_document(&scope, company_id, &report.artifact_id).await?;
 ```
 
-Generation requires both `people.payroll.manage` and `people.payroll.view`. Reads require `people.payroll.view`. Unapproved and rejected runs cannot produce documents. A report must have no employee selection; a payslip must select an employment ID present in the frozen calculation. Current employment changes do not rewrite approved history.
+Generation requires both `people.payroll.manage` and `people.payroll.view`. Reads require `people.payroll.view`. Pass `None` for the report's employee and select an employment ID from the frozen calculation for a payslip. On the run page, use **Generate report PDF** for the full run or the payslip action on an employee total. Current employment changes do not rewrite payroll history.
 
-`DocumentOwner` implements Base Artifacts `Owner` and `PdfOwner`. Its stable owner ID is `people/payroll`; its concrete Rust type name is persisted too. **Do not rename this adapter without a data migration.** The renderer re-reads the approved calculation, taking only the employee selection from its input. It prints the currency, digest, frozen lines and totals, with minutes divided by 60 as the quantity on hourly lines. Base Artifacts supplies the compact A4 pagination and deterministic PDF serializer. Repeated generation creates separate artifact and provenance IDs with identical PDF bytes.
+`DocumentOwner` implements Base Artifacts `Owner` and `PdfOwner`. Its stable owner ID is `people/payroll`; its concrete Rust type name is persisted too. **Do not rename this adapter without a data migration.** The renderer re-reads the finalized calculation, taking only the employee selection from its input. It prints the currency, digest, frozen lines and totals, with minutes divided by 60 as the quantity on hourly lines. Base Artifacts supplies the compact A4 pagination and deterministic PDF serializer. Repeated generation creates separate artifact and provenance IDs with identical PDF bytes.
 
 Base Artifacts must have an effective private storage folder and retention period. An explicitly cleared `artifacts.storage_root` (empty string) or `artifacts.retention_days` (`null`) refuses generation. Configure them through Global settings; Payroll adds no storage setting of its own. Other Base limits, including maximum document size, also apply.
 
-Download through `/people/payroll/documents/{artifact_id}?company_id={company_id}`. The `DOWNLOADS` contribution checks the current view grant on every request. Payroll and Artifacts reauthorize the account, company and approved run again before releasing bytes. The owner returns 404 for missing or inaccessible documents; the host handles session and route access first. `FileBody` supplies the attachment filename, `private, no-store`, `nosniff` and restrictive content policy.
+Download through `/people/payroll/documents/{artifact_id}?company_id={company_id}`. The `DOWNLOADS` contribution checks the current view grant on every request. Payroll and Artifacts check the account, company and run's final outcome before releasing bytes. The owner returns 404 for missing or inaccessible documents; the host handles session and route access first. `FileBody` supplies the attachment filename, `private, no-store`, `nosniff` and restrictive content policy.
 
-Artifacts commits reservations and publication before Payroll links the immutable document record through `MutationBoundary`, under the writable company lock. If that link fails, the artifact stays tracked for expiry and recovery. Never remove bytes directly after a failed link: publication might already have committed.
+On the run page and in AI Connect, `people.payroll.report.generate` and `people.payroll.payslip.generate` reserve the PDF during preparation. Artifacts commits reservations and publication before Payroll links the immutable document record through `MutationBoundary`, under the writable company lock. If that link fails, the artifact stays tracked for expiry and recovery. Never remove bytes directly after a failed link: publication might already have committed.
 
 ## Purge expired bytes
 
 Use `purge` with `people.payroll.manage` to process Base Artifacts' bounded batch for this company and owner. Unexpired files stay available. Failed cleanup retains its tombstone and records the attempt; Base settings control retry delay, batch size and the attempt limit.
 
-`purge_holds` lists cleanup failures that reached that limit. After fixing storage, call `retry_purge` with the held artifact ID. It releases the cleanup hold and attempts removal again. Every callback checks current company reach, the manage grant and the approved run. These cleanup holds are Base Artifacts' operator worklist, separate from legal holds. No new worker or schedule is installed.
+`purge_holds` lists cleanup failures that reached that limit. After fixing storage, call `retry_purge` with the held artifact ID. It releases the cleanup hold and attempts removal again. Every callback checks current company reach, the manage grant and the run's final outcome. These cleanup holds are Base Artifacts' operator worklist, separate from legal holds. No new worker or schedule is installed.
 
 Document provenance and audit evidence remain after the bytes expire or are purged. A listed download can therefore be unavailable; callers should handle that outcome.
 
 ## Agent operations
 
-AI Connect runs the same reviewed writes as the pages: `people.payroll.run.create` is the run-creating operation (`run.freeze` keeps its old key), and the setup, intake, lock, calculate and decision operations keep their existing keys. A plan parses the write's inputs. The intake, lock, calculate and decision previews check the company and show period, currency and lock state. See [Pay for hours or days](#pay-for-hours-or-days) for the time import preview. Create operations report `created` metadata, so a later step in the same plan can refer to the new record. `people.payroll` is the guide for the whole workflow.
+AI Connect uses the same calculation operation as the payroll pages. On a locked run ready to finish or submit, the `people.payroll.run.calculate` preview shows total net pay as `net` in the run currency and tells you whether the run requires approval. Commit with the preview's `expected`. A change to the calculation, published rule or submission revision requires another preview. See the [AI Connect payroll guide](guide.md) for the Workflow operations.
 
 ## What AI Connect reads
 
@@ -162,11 +167,9 @@ Each read answers what its page shows, with the same checks. The shared rules ar
 
 Nobody reads payroll without one of these two permissions.
 
-## Verification and next slices
+## Calculation walkthrough
 
 `fixtures/walkthrough` holds the disposable-database Payroll proof. Run its default binary first, then `cargo run -p bilibi-people-walkthrough --bin payroll`. Then run `cargo run -p bilibi-people-walkthrough --bin payroll_calculation`. The proofs create records through public facades and check exact values, canonical digest, concurrent retries, reviewer exclusions, event publication, grant revocation and PostgreSQL guards. Use only a disposable database.
-
-PY4 contributes the Setup and Attendance mapping pages and the two setup menu leaves. PY2 supplies contribution intake, exact calculation, independent decisions and events; PY3 supplies private documents. Run pages follow in PY5. The facade needs no Platform changes.
 
 ## Setup pages
 
@@ -176,15 +179,11 @@ Open `/people/payroll/setup` to choose a company, set its country and currencies
 
 Freeze setup asks for confirmation before preserving a period and currency. Lock permanently asks separately before locking a run. Both selections stay on the server, clear when the company changes, and are checked against your current grant when you confirm. If permanent locking asks for 2FA, the selection stays ready to retry. A read-only viewer sees the setup and Bilimbi's withheld-control sentence. Every write event checks its grant again, then calls the shared payroll operation, which checks inside its transaction.
 
-The Payroll runs link is shared with the run page delivered by PY5.
-
 Company choices use Workforce's `authorization::company_choices`: active companies plus the already-selected pending or suspended company when still authorized; archived companies are never offered. Core supplies the lifecycle status through Workforce's summary; the pages never query Core's company table. Existing read and write rules still apply to the selected company's records.
 
 For the page proof, run `cargo run -p bilibi-people-walkthrough --bin payroll_pages` against a fresh disposable database. It installs the Platform fixture and exercises the mounted page services with real database writes: each add form, exact decimals, field errors, both source mappings, a future attendance rule, overlap refusals, freeze cancellation and forged parameters, company switching, revoked permission before locking, and a read-only viewer. The resulting accounts can then be used for browser checks.
 
 For PY3, run the default walkthrough on a fresh database, then `BILIBI_PAYROLL_PROOF_OUT=/absolute/private/task-directory cargo run -p bilibi-people-walkthrough --bin payroll_documents`. It creates its own approved run and proves pagination inputs, deterministic reports, payslip selection, policy refusals, download headers, grant revocation, expiry and held cleanup recovery. The output directory receives PDFs and frozen calculation data for comparison with Bilimbi.
-
-PY1–PY3 contribute no page or menu leaf. Run pages follow in PY5. No Platform change is required.
 
 ## Runs page
 
@@ -192,8 +191,8 @@ Open `/people/payroll/runs`, choose a company, then choose a frozen run. The Run
 
 Before calculation, payroll operators can accept direct pay items, Leave or Claims mappings, and Attendance allowances through three separate forms. Each form requires an employment ID, a company-unique contribution key, date, exact decimal units and source evidence reference. Direct items come from the selected run's frozen setup. Attendance always earns at its mapped rate.
 
-Lock setup, Calculate permanently, and both final decisions require confirmation. The server retains the selected company, run, outcome and reason; confirmation cannot replace them with submitted IDs. Cancel leaves the run unchanged. The page rechecks current permission before submitting to the same intake, lock, calculation, decision and document operations as AI Connect. Those operations recheck access inside their transactions. If locking or approval asks for 2FA, the selected action stays ready to retry after confirmation. An independent approver records a reason for approval or rejection.
+Locking the setup and calculating pay each require confirmation. Before finishing or sending for approval, review the total net pay in the run currency. The server keeps the selected run and binds confirmation to the reviewed calculation and rule. If either changes, review the run again.
 
-Contributions, frozen result lines, employee totals and documents use shared FlexTables with column selection, reordering and compact rows. Results show the calculated figures in full (at the currency's decimals for a version 2 result) with the replay digest; its PDF documents group thousands. Approved runs expose Generate report PDF and one payslip action per employee total. These actions submit to the shared `people.payroll.report.generate` and `people.payroll.payslip.generate` operations, which reserve the PDF in `prepare` before linking provenance inside the write transaction. Document links use the existing authorized download route. Read-only access keeps the results and downloads visible and explains who can accept contributions and calculate.
+Contributions, frozen result lines, employee totals and documents use shared FlexTables with column selection, reordering and compact rows. Results show the calculated figures in full (at the currency's decimals for a version 2 result) with the replay digest; its PDF documents group thousands. The run page offers [report and payslip generation](#generate-and-download-documents) through the same operations as AI Connect. Read-only access keeps the results and downloads visible and explains who can accept contributions and calculate.
 
-The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, independent approval and rejection, and report/payslip downloads. The `people-agent` walkthrough exercises the time import's preview and commit path.
+The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, direct completion, withdrawal during review and rejection, and report/payslip downloads. The `people-agent` walkthrough exercises the time import's preview and commit path.

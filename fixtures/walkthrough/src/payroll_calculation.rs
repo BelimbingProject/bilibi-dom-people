@@ -1,5 +1,6 @@
 //! PY2: executable proof over PY1's prepared runs, through the public facade.
 use super::{ADMIN, COMPANY, MANAGER, STAFF, TENANT, VIEWER};
+use crate::payroll_review::vote;
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_database_pool::pool;
@@ -120,6 +121,7 @@ pub async fn run(url: &str) -> Result<()> {
         payroll.run_output(db, &viewer, COMPANY, 1).await,
         |e| matches!(e, Refusal::Unauthorized),
     )?;
+    crate::payroll_review::upgrade(db, &admin).await?;
     for actor in [STAFF, VIEWER] {
         for key in [MANAGE, VIEW, APPROVE] {
             grants
@@ -552,36 +554,41 @@ pub async fn run(url: &str) -> Result<()> {
         ("contributor cannot approve", &staff),
         ("calculator cannot approve", &viewer),
     ] {
-        denied(
+        check(
             label,
-            payroll
-                .approve_run(db, actor, COMPANY, run.id, "reviewed")
-                .await,
-            |e| matches!(e, Refusal::NotDecidable),
+            matches!(
+                vote(db, &services, actor, run.id, true, "reviewed").await,
+                Err(Error::Forbidden | Error::Conflict | Error::NotFound)
+            ),
         )?;
     }
-    denied(
-        "decision needs a reason",
-        payroll.approve_run(db, &admin, COMPANY, run.id, " ").await,
-        |e| matches!(e, Refusal::InvalidDecision),
+    check(
+        "upgraded rule needs a reason",
+        matches!(
+            vote(db, &services, &admin, run.id, true, " ").await,
+            Err(Error::Invalid | Error::Conflict)
+        ),
     )?;
     sql_denied(&c,"database independently refuses the creator's decision","INSERT INTO people_payroll_decisions (tenant_id,company_id,created_by_actor_id,run_id,outcome,reason) SELECT tenant_id,company_id,created_by_actor_id,id,'approved','self decision' FROM people_payroll_setup_snapshots WHERE id=$1",run.id).await?;
     sql_denied(&c,"database refuses documents before approval","INSERT INTO people_payroll_documents (tenant_id,company_id,created_by_actor_id,run_id,artifact_id,kind) SELECT tenant_id,company_id,created_by_actor_id,id,gen_random_uuid(),'report' FROM people_payroll_setup_snapshots WHERE id=$1",run.id).await?;
-    let approved = must(
-        payroll
-            .approve_run(db, &admin, COMPANY, run.id, " Independently checked ")
-            .await,
-    )?;
+    let approved = vote(
+        db,
+        &services,
+        &admin,
+        run.id,
+        true,
+        " Independently checked ",
+    )
+    .await?;
     check(
         "independent decision trims reason",
         approved.created_by_actor_id == ADMIN && approved.reason == "Independently checked",
     )?;
-    denied(
+    check(
         "decision cannot be replaced",
-        payroll
-            .reject_run(db, &admin, COMPANY, run.id, "changed")
-            .await,
-        |e| matches!(e, Refusal::NotDecidable),
+        vote(db, &services, &admin, run.id, false, "changed")
+            .await
+            .is_err(),
     )?;
     let events=c.query("SELECT version,payload FROM base_events WHERE tenant_id=$1 AND name='people/payroll.run_approved'",&[&TENANT]).await?;
     check(
@@ -617,18 +624,21 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     must(payroll.lock_run(db, &staff, COMPANY, future.id).await)?;
     must(payroll.calculate(db, &manager, COMPANY, future.id).await)?;
-    denied(
+    check(
         "locker alone cannot decide",
-        payroll
-            .reject_run(db, &staff, COMPANY, future.id, "reviewed")
-            .await,
-        |e| matches!(e, Refusal::NotDecidable),
+        vote(db, &services, &staff, future.id, false, "reviewed")
+            .await
+            .is_err(),
     )?;
-    let rejected = must(
-        payroll
-            .reject_run(db, &viewer, COMPANY, future.id, "Source evidence refused")
-            .await,
-    )?;
+    let rejected = vote(
+        db,
+        &services,
+        &viewer,
+        future.id,
+        false,
+        "Source evidence refused",
+    )
+    .await?;
     check(
         "independent rejection is final",
         rejected.outcome == "rejected",
@@ -920,17 +930,15 @@ async fn bounds_and_pages(
             .as_array()
             .is_some_and(|v| v.len() == 1002),
     )?;
-    must(
-        payroll
-            .approve_run(
-                db,
-                reviewer,
-                COMPANY,
-                run.id,
-                "Employee totals and exact amounts checked",
-            )
-            .await,
-    )?;
+    vote(
+        db,
+        services,
+        reviewer,
+        run.id,
+        true,
+        "Employee totals and exact amounts checked",
+    )
+    .await?;
     // Distinct components must respect Base Events' array bound before a
     // decision is written. Keep this a separate run with its own period.
     let next = later.tomorrow().map_err(|_| Error::Invalid)?;
@@ -996,12 +1004,12 @@ async fn bounds_and_pages(
     }
     must(payroll.lock_run(db, manager, COMPANY, run.id).await)?;
     must(payroll.calculate(db, manager, COMPANY, run.id).await)?;
-    denied(
+    check(
         "oversized approval event refuses before decision",
-        payroll
-            .approve_run(db, admin, COMPANY, run.id, "reviewed")
-            .await,
-        |e| matches!(e, Refusal::ApprovalTooLarge),
+        matches!(
+            vote(db, services, admin, run.id, true, "reviewed").await,
+            Err(Error::Conflict)
+        ),
     )?;
     check(
         "refused approval leaves no decision",
@@ -1009,11 +1017,7 @@ async fn bounds_and_pages(
             .decision
             .is_none(),
     )?;
-    must(
-        payroll
-            .reject_run(db, admin, COMPANY, run.id, "Too many components")
-            .await,
-    )?;
+    vote(db, services, admin, run.id, false, "Too many components").await?;
     Ok(())
 }
 

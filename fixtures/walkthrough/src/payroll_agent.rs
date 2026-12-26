@@ -460,14 +460,45 @@ async fn run(url: &str) -> Result<()> {
         .commit(&mut db, &manager, &authority, &time)
         .await
         .map_err(fail)?;
-    payroll
-        .calculate(&mut db, &manager, crate::COMPANY, run_id)
+    let mut finish = [op(
+        "people.payroll.run.calculate",
+        json!({"company_id":crate::COMPANY,"run_id":run_id}),
+    )];
+    let preview = plans
+        .preview(&mut db, &authority, &finish)
+        .await
+        .map_err(fail)?;
+    let rule = &preview["results"][0]["preview"]["result"];
+    check(
+        rule["requires_approval"] == false
+            && rule["net"] == "175.00"
+            && rule["expected"].is_string(),
+        "no published payroll rule",
+    )?;
+    finish[0].input["expected"] = json!("unreviewed");
+    check(
+        plans
+            .commit(&mut db, &manager, &authority, &finish)
+            .await
+            .is_err(),
+        "unreviewed calculation refused",
+    )?;
+    finish[0].input["expected"] = rule["expected"].clone();
+    plans
+        .commit(&mut db, &manager, &authority, &finish)
         .await
         .map_err(fail)?;
     let output = payroll
         .run_output(&mut db, &manager, crate::COMPANY, run_id)
         .await
         .map_err(fail)?;
+    check(
+        output
+            .decision
+            .as_ref()
+            .is_some_and(|d| d.outcome == "finished" && d.created_by_actor_id == manager.user()),
+        "agent finishes for the signed-in preparer",
+    )?;
     let calculation = output
         .calculation
         .ok_or_else(|| fail("expected a calculation"))?;

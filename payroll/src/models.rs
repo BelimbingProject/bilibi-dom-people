@@ -199,6 +199,9 @@ pub struct Contribution {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Calculation {
+    pub approval_request: Option<i64>,
+    pub approval_pending: bool,
+    pub approval_round: i64,
     pub id: i64,
     pub created_by_actor_id: i64,
     pub inserted_at: String,
@@ -209,6 +212,7 @@ pub struct Calculation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Decision {
+    pub actor_name: Option<String>,
     pub id: i64,
     pub created_by_actor_id: i64,
     pub inserted_at: String,

@@ -21,21 +21,19 @@
 {% if selected %}
 {% call ui::card(id="selected-run") %}
 {% call ui::section_heading(id="selected-run-heading", title=run_title) %}{% endcall %}
-{{ facts }}
+{{ facts }}{{ decision }}
 {% if unlocked %}<p class="text-sm text-ink-muted">Setup must be locked before calculation.</p>{% endif %}
 {% if read_only %}
 {% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Read-only payroll access", "Ask whoever runs payroll to enter contributions and calculate.").id("payroll-read-only")) %}{% endcall %}
 {% endif %}
 {% call ui::section_heading(id="run-contributions", title="Contributions") %}{% endcall %}
-{{ contributions }}{{ intake }}{{ actions }}
+{{ contributions }}{{ actions }}{{ intake }}
 {% if calculated %}
 <div id="payroll-result" class="mt-4 space-y-2">
 {% call ui::section_heading(id="run-results", title="Frozen results") %}{% endcall %}
 <p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
 {{ results }}{{ totals }}
-{% if undecided %}<p class="text-sm text-ink-muted">Someone who did not prepare this run must approve it.</p>{% endif %}
-{{ decision_form }}{{ decision }}{{ report }}
-<p class="text-sm text-ink-muted">To make documents, set up file storage and how long to keep them.</p>
+{{ report }}
 </div>
 {% endif %}
 {% call ui::section_heading(id="run-documents", title="Documents") %}{% endcall %}
