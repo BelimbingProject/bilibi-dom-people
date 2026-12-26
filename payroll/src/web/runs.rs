@@ -119,13 +119,13 @@ impl RunState {
             (
                 "contributions",
                 vec![
-                    ("key", "Contribution key"),
                     ("employee", "Employee"),
                     ("item", "Pay item"),
                     ("date", "Date"),
                     ("direction", "Direction"),
                     ("units", "Units"),
-                    ("evidence", "Source evidence reference"),
+                    ("evidence", "Source"),
+                    ("key", "Reference"),
                 ],
             ),
             (
@@ -316,20 +316,6 @@ impl RunState {
                 if self.companies.iter().any(|c| Some(c.id) == selected) {
                     self.company_id = selected;
                     self.run_id = None;
-                    self.pending = None;
-                    self.drafts.clear();
-                }
-                return Ok(());
-            }
-            "select_run" => {
-                self.load(db, scope).await?;
-                let selected = params::positive_id(payload.get("run_id").and_then(Value::as_str));
-                if self
-                    .setup
-                    .as_ref()
-                    .is_some_and(|s| s.runs.iter().any(|r| Some(r.id) == selected))
-                {
-                    self.run_id = selected;
                     self.pending = None;
                     self.drafts.clear();
                 }

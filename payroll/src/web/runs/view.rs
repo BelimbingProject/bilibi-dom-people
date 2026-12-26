@@ -15,7 +15,7 @@ struct View<'a> {
     undecided: bool,
     approved: bool,
     company: Field,
-    chooser: Html,
+    header: Html,
     runs: Html,
     facts: Html,
     contributions: Html,
@@ -29,7 +29,7 @@ struct View<'a> {
     report: Html,
     documents: Html,
     confirm: Html,
-    setup_url: String,
+    has_contributions: bool,
     run_title: String,
 }
 impl RunState {
@@ -59,7 +59,7 @@ impl RunState {
                         .map(|c| Choice::new(&c.name, c.id.to_string()))
                         .collect(),
                 ),
-            chooser: Html::EMPTY,
+            header: Html::EMPTY,
             runs: Html::EMPTY,
             facts: Html::EMPTY,
             contributions: Html::EMPTY,
@@ -74,40 +74,26 @@ impl RunState {
             documents: Html::EMPTY,
             confirm: self.confirmation()?,
             run_title: String::new(),
-            setup_url: format!(
-                "/people/payroll/setup?company_id={}",
-                self.company_id.unwrap_or_default()
-            ),
+            has_contributions: false,
         };
-        if let Some(setup) = &self.setup {
+        if let Some(company) = self.company_id.filter(|_| self.setup.is_some()) {
+            if view.selected {
+                view.header = render(&bilibi_ui::BackLink {
+                    href: &format!("/people/payroll/runs?company_id={company}"),
+                    id: "runs-back",
+                    title: "Back to payroll runs",
+                    class: "",
+                })?;
+            }
+            view.header.push(&render(&Button {
+                id: "runs-setup-link",
+                href: &format!("/people/payroll/setup?company_id={company}"),
+                body: Html::text("Payroll setup"),
+                ..Button::default()
+            })?);
+        }
+        if let Some(setup) = self.setup.as_ref().filter(|_| !view.selected) {
             let company = self.company_id.unwrap_or_default();
-            let mut select = Field::named("run_id")
-                .id("runs-run-id")
-                .label("Run")
-                .kind(InputKind::Select)
-                .wrapper_class("mb-0")
-                .value(self.run_id.map_or_else(String::new, |id| id.to_string()))
-                .options(
-                    setup
-                        .runs
-                        .iter()
-                        .map(|r| {
-                            Choice::new(
-                                format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
-                                r.id.to_string(),
-                            )
-                        })
-                        .collect(),
-                );
-            select.prompt = "Choose a run".into();
-            view.chooser = render(&Form {
-                id: "runs-chooser",
-                event: "select_run",
-                body: render(&select)?,
-                actions: Html::EMPTY,
-                change: true,
-                class: "mt-3",
-            })?;
             view.runs = self.tables["runs"].render(
                 "Runs",
                 setup
@@ -133,7 +119,7 @@ impl RunState {
                             ))
                     })
                     .collect::<Result<_>>()?,
-                "No frozen payroll runs yet.",
+                "Create a run in Payroll setup.",
                 "payroll-no-runs",
             )?;
         }
@@ -141,6 +127,7 @@ impl RunState {
             let run = &output.run;
             view.run_title = format!("Run #{} · {}", run.id, run.currency);
             let period = &run.snapshot["period"];
+            view.has_contributions = !output.contributions.is_empty();
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
             view.undecided = output.calculation.is_some() && output.decision.is_none();
@@ -151,14 +138,15 @@ impl RunState {
             view.facts = render(&Facts {
                 id: "payroll-run-facts",
                 items: vec![
-                    fact("Run", format!("#{}", run.id)),
                     fact("Period", text(period, "code")),
                     fact("From", text(period, "starts_on")),
                     fact("To", text(period, "ends_on")),
                     fact("Pay on", text(period, "pay_on")),
                     fact("Country", run.country.clone()),
-                    fact("Currency", run.currency.clone()),
-                    fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
+                    fact(
+                        "Setup",
+                        if view.unlocked { "Open" } else { "Locked" }.into(),
+                    ),
                 ],
             })?;
             view.contributions = self.tables["contributions"].render(
@@ -258,7 +246,7 @@ impl RunState {
                                 r = r.slot(
                                     "actions",
                                     action(
-                                        &format!("Payslip for employee {employee}"),
+                                        &format!("Payslip for {}", self.employee_label(employee)),
                                         "generate_payslip",
                                         "employee",
                                         &employee.to_string(),
@@ -375,9 +363,16 @@ impl RunState {
             let mut fields = vec![
                 self.field(event, "input", "source_key", "Unique contribution key")
                     .required(),
-                self.field(event, "input", "employee_id", "Employee ID")
-                    .kind(InputKind::Number)
-                    .required(),
+                self.select(
+                    event,
+                    "input",
+                    "employee_id",
+                    "Employee",
+                    self.employees
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
+                        .collect(),
+                ),
             ];
             if event == "intake" {
                 fields.push(
@@ -388,7 +383,10 @@ impl RunState {
                         "Direct pay item",
                         array(&output.run.snapshot, "items")
                             .iter()
-                            .map(|item| Choice::new(text(item, "code"), scalar(item, "id")))
+                            .map(|item| {
+                                Choice::new(text(item, "name"), scalar(item, "id"))
+                                    .detail(text(item, "code"))
+                            })
                             .collect(),
                     ),
                 );
@@ -447,7 +445,7 @@ impl RunState {
                 id: &format!("{id}-section"),
                 title,
                 body: self.form(id, event, fields, "Accept contribution")?,
-                open: !self.can_time || self.drafts.contains_key(event),
+                open: true,
                 ..Default::default()
             })?);
         }

@@ -6,7 +6,7 @@
 <div data-shared-ui data-history="params">
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="payroll-runs-page") %}
-{% call ui::header() %}Payroll runs{% endcall %}
+{% call ui::header(actions=header) %}Payroll runs{% endcall %}
 {% if has_companies %}
 {% call forms::form(id="runs-company", event="select_company", change=true) %}
 {% call forms::input(field=company) %}{% endcall %}
@@ -14,33 +14,38 @@
 {% endif %}
 {% if available %}
 <div class="space-y-4">
+{% if !selected %}
 {% call ui::card(id="payroll-runs") %}
-{% call ui::action_link(id="runs-setup-link", icon="", title="Payroll setup", href=setup_url) %}Payroll setup{% endcall %}
-{{ chooser }}{{ runs }}
+{{ runs }}
 {% endcall %}
-{% if selected %}
+{% else %}
 {% call ui::card(id="selected-run") %}
-{% call ui::section_heading(id="selected-run-heading", title=run_title) %}{% endcall %}
+{% call ui::section_heading(id="selected-run-heading", title=run_title, actions=actions) %}{% endcall %}
 {{ facts }}
-{% if unlocked %}<p class="text-sm text-ink-muted">Setup must be locked before calculation.</p>{% endif %}
 {% if read_only %}
 {% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Read-only payroll access", "Ask whoever runs payroll to enter contributions and calculate.").id("payroll-read-only")) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(id="run-contributions", title="Contributions") %}{% endcall %}
-{{ contributions }}{{ actions }}{{ intake }}
+{% endcall %}
+{% if has_contributions %}
+{% call ui::card(id="run-contributions", title="Contributions") %}
+{{ contributions }}
+{% endcall %}
+{% endif %}
+{{ intake }}
 {% if calculated %}
-<div id="payroll-result" class="mt-4 space-y-2">
+{% call ui::card(id="payroll-result") %}
 {% call ui::section_heading(id="run-results", title="Frozen results") %}{% endcall %}
 <p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
 {{ results }}{{ totals }}
 {% if undecided %}<p class="text-sm text-ink-muted">Someone who did not prepare this run must approve it.</p>{% endif %}
 {{ decision_form }}{{ decision }}{{ report }}
-
-</div>
-{% endif %}
-{% call ui::section_heading(id="run-documents", title="Documents") %}{% endcall %}
+{% endcall %}
+{% if approved %}
+{% call ui::card(id="run-documents", title="Documents") %}
 {{ documents }}
 {% endcall %}
+{% endif %}
+{% endif %}
 {% endif %}
 </div>
 {% else %}

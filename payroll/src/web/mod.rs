@@ -190,6 +190,17 @@ impl Table {
         let none = rows.is_empty();
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        table = match self.columns.id.as_str() {
+            "payroll-run-contributions" => table
+                .phone_table()
+                .phone_columns(&["employee", "date", "item", "units"]),
+            "payroll-run-results" => table
+                .phone_table()
+                .phone_columns(&["employee", "item", "units", "rate", "amount"]),
+            "payroll-run-totals" => table.phone_table(),
+            "payroll-run-runs" => table.phone_columns(&["run", "period", "currency", "locked"]),
+            _ => table,
+        };
         table.event = &self.event;
         table.caption = caption;
         table.zoom = self.columns.zoom;
