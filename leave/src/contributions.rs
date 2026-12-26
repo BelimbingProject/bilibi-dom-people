@@ -166,6 +166,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("confirm_cancel","people.leave.request.cancel"),
         ("confirm_record","people.leave.request.cancel"),
         ("send_for_approval","people.leave.request.send"),
+        ("decide_record","people.leave.request.decide"),
     ], pending: bilibi_module_registry::contributions::Pending::None,
 }) }
 

@@ -331,6 +331,14 @@ struct RequestLink {
     href: String,
     label: String,
 }
+/// Approval requests (`/workflow/approvals`) admit only `workflow.approvals.view`.
+/// Leave approvers often hold `people.leave.requests.approve` without it.
+pub(super) async fn opens_workflow_inbox(db: &mut bilibi_database::Db, scope: &Scope) -> Result<bool> {
+    let client = db.get().await?;
+    Ok(bilibi_authz::authorize_key(&**client, scope, "workflow.approvals.view")
+        .await
+        .is_ok())
+}
 fn request_link(company: i64, id: i64, label: String, workspace: bool) -> Result<Html> {
     render(&RequestLink {
         workspace,

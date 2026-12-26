@@ -7,7 +7,7 @@ use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, Button, ButtonVariant, ConfirmDialog, Fact, Facts, Html,
+    params, Button, ButtonVariant, ConfirmDialog, Fact, Facts, Field, Form, Html,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -19,12 +19,31 @@ pub(super) struct Record {
     row: Option<PendingRequest>,
     type_name: String,
     can_review: bool,
+    opens_inbox: bool,
+    decision: Option<Decision>,
+    pending: Option<PendingDecision>,
     can_cancel: bool,
     can_send: bool,
     own: bool,
     approvers: Vec<String>,
     confirm_cancel: bool,
     flash: Flash,
+}
+#[derive(Clone)]
+struct Decision {
+    request: i64,
+    version: i64,
+    subject_version: i64,
+    routing_version: i64,
+    stage: String,
+    seat: String,
+    reason_required: bool,
+}
+#[derive(Clone)]
+struct PendingDecision {
+    approve: bool,
+    reason: String,
+    key: String,
 }
 impl Record {
     pub(super) fn new(
@@ -39,6 +58,9 @@ impl Record {
             row: None,
             type_name: String::new(),
             can_review: false,
+            opens_inbox: false,
+            decision: None,
+            pending: None,
             can_cancel: false,
             can_send: false,
             own: false,
@@ -53,6 +75,8 @@ impl Record {
         }
         self.row = None;
         self.can_review = false;
+        self.decision = None;
+        self.opens_inbox = super::opens_workflow_inbox(db, scope).await?;
         self.can_cancel = false;
         self.can_send = false;
         self.approvers.clear();
@@ -84,13 +108,19 @@ impl Record {
             .approval_request
             .filter(|_| row.request.approval_pending)
         {
-            self.can_review = self
+            if let Ok(item) = self
                 .core
                 .leave
                 .workflow
                 .approval_detail(db, scope, wf_id)
                 .await
-                .is_ok_and(|item| !item.seats.is_empty());
+            {
+                self.decision = open_decision(&item);
+                self.can_review = self.decision.is_some();
+            }
+        }
+        if self.decision.is_none() {
+            self.pending = None;
         }
         if mine && row.request.status == "pending" && !row.request.approval_pending {
             self.can_send = self
@@ -222,7 +252,20 @@ impl Record {
         })?;
         let mut actions = Html::EMPTY;
         if let Some(wf_id) = r.approval_request.filter(|_| r.approval_pending) {
-            if self.can_review || self.own {
+            if self.can_review && !self.opens_inbox {
+                actions.push(&decision_form(
+                    "leave-record-approve",
+                    "approve_record",
+                    "Approve",
+                    self.decision.as_ref().is_some_and(|d| d.reason_required),
+                )?);
+                actions.push(&decision_form(
+                    "leave-record-reject",
+                    "reject_record",
+                    "Reject",
+                    true,
+                )?);
+            } else if self.opens_inbox && (self.can_review || self.own) {
                 let (label, variant) = if self.can_review {
                     ("Review request", ButtonVariant::Primary)
                 } else {
@@ -250,7 +293,27 @@ impl Record {
                 ..Default::default()
             })?);
         }
-        let confirmation = if self.confirm_cancel {
+        let confirmation = if let Some(pending) = &self.pending {
+            render(&ConfirmDialog {
+                id: "leave-record-decide",
+                consequence: if pending.approve {
+                    "Approve this leave request?"
+                } else {
+                    "Reject this leave request?"
+                },
+                detail: &format!(
+                    "{} · {} · {} {}",
+                    self.type_name,
+                    dates(r),
+                    quantity(r.quantity),
+                    unit(&r.unit)
+                ),
+                confirm: if pending.approve { "Approve" } else { "Reject" },
+                working: "Saving…",
+                confirm_event: "confirm_decision",
+                cancel_event: "dismiss_decision",
+            })?
+        } else if self.confirm_cancel {
             render(&ConfirmDialog {
                 id: "leave-record-confirm",
                 consequence: "Cancel this leave?",
@@ -289,14 +352,95 @@ impl LiveState<Scope, Error> for Record {
     fn update<'a>(&'a mut self, req: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
             self.load(req.db, req.scope).await?;
+            let mut redirect = None;
             if let LiveInput::Event(payload) = req.input {
                 match payload.get("type").and_then(Value::as_str).unwrap_or("") {
                     "clear-flash" => self.flash.clear(payload),
                     "dismiss_record" => self.confirm_cancel = false,
+                    "dismiss_decision" => self.pending = None,
+                    event @ ("approve_record" | "reject_record") => {
+                        let approve = event == "approve_record";
+                        if self.decision.is_none() || self.opens_inbox {
+                            self.flash
+                                .error(&bilibi_ui::forbidden("decide this leave request"));
+                        } else {
+                            let note = params::form_values_checked(
+                                payload,
+                                "decision",
+                                params::FIELD_LIMIT,
+                            )
+                            .map(|values| values.get("note").cloned().unwrap_or_default())
+                            .unwrap_or_default();
+                            let required = !approve
+                                || self.decision.as_ref().is_some_and(|d| d.reason_required);
+                            if note.chars().count() > 500 || note.len() > 2000 {
+                                self.flash
+                                    .error("Shorten the reason to 500 characters or fewer.");
+                            } else if required && note.trim().is_empty() {
+                                self.flash.error(if approve {
+                                    "Enter a reason before continuing."
+                                } else {
+                                    "Give a reason when rejecting a request."
+                                });
+                            } else {
+                                self.confirm_cancel = false;
+                                self.pending = Some(PendingDecision {
+                                    approve,
+                                    reason: note.trim().to_owned(),
+                                    key: format!("approval:{}", uuid::Uuid::new_v4()),
+                                });
+                            }
+                        }
+                    }
+                    "confirm_decision" => {
+                        if let (Some(decision), Some(pending)) =
+                            (self.decision.clone(), self.pending.clone())
+                        {
+                            match self
+                                .core
+                                .write(
+                                    req.db,
+                                    req.scope,
+                                    req.credential,
+                                    "decide_record",
+                                    "people.leave.request.decide",
+                                    json!({
+                                        "request": decision.request,
+                                        "version": decision.version,
+                                        "subject_version": decision.subject_version,
+                                        "stage": decision.stage,
+                                        "seat": decision.seat,
+                                        "routing_version": decision.routing_version,
+                                        "approve": pending.approve,
+                                        "reason": pending.reason,
+                                        "key": pending.key,
+                                        "input": {},
+                                    }),
+                                )
+                                .await
+                            {
+                                Ok(_) => {
+                                    self.pending = None;
+                                    let text = if pending.approve {
+                                        "Leave request approved."
+                                    } else {
+                                        "Leave request rejected."
+                                    };
+                                    self.flash.success(text);
+                                    redirect = Some(format!(
+                                        "/people/leave/requests?company_id={}",
+                                        self.company
+                                    ));
+                                }
+                                Err(error) => self.flash.error(&error.to_string()),
+                            }
+                        }
+                    }
                     "cancel_record" => {
                         if !self.can_cancel {
                             self.flash.error(&bilibi_ui::forbidden("cancel this leave"));
                         } else {
+                            self.pending = None;
                             self.confirm_cancel = true;
                         }
                     }
@@ -343,6 +487,14 @@ impl LiveState<Scope, Error> for Record {
                     _ => {}
                 }
             }
+            if let Some(path) = redirect {
+                return Ok(LiveBody {
+                    html: self.render()?,
+                    redirect: Some(path),
+                    flash: self.flash.0.clone(),
+                    ..Default::default()
+                });
+            }
             self.load(req.db, req.scope).await?;
             Ok(LiveBody {
                 html: self.render()?,
@@ -360,4 +512,51 @@ struct View<'a> {
     facts: Html,
     actions: Html,
     confirmation: Html,
+}
+fn open_decision(item: &bilibi_workflow::ApprovalItem) -> Option<Decision> {
+    let seat = item.seats.first()?.clone();
+    let stage = item.request.stages.get(item.request.stage_index)?;
+    if !stage.seats.iter().any(|candidate| candidate.key == seat) {
+        return None;
+    }
+    Some(Decision {
+        request: item.request.id,
+        version: item.request.version,
+        subject_version: item.subject_version,
+        routing_version: item.request.routing_version,
+        stage: stage.key.clone(),
+        seat,
+        reason_required: item.approval_reason_required,
+    })
+}
+fn decision_form(
+    id: &'static str,
+    event: &'static str,
+    label: &'static str,
+    reason_required: bool,
+) -> Result<Html> {
+    let mut reason = Field::in_form("decision", "note")
+        .id(format!("{id}-note"))
+        .label("Reason")
+        .attr("maxlength", "500");
+    if reason_required {
+        reason = reason.required();
+    }
+    render(&Form {
+        id,
+        event,
+        body: render(&reason)?,
+        actions: render(&Button {
+            button_type: "submit",
+            variant: if label == "Approve" {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            body: Html::text(label),
+            ..Default::default()
+        })?,
+        change: false,
+        class: "",
+    })
 }
