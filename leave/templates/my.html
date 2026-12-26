@@ -4,14 +4,14 @@
 {% import "feedback.html" as feedback %}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
-{% call ui::page(id="my-leave-page") %}
+{% call ui::page(id="my-leave-page",variant=bilibi_ui::PageVariant::List) %}
 {% call ui::header(subtitle=subtitle) %}My leave{% endcall %}
 {{ state }}
 {% if available %}
-<div class="mt-5">{{ balances }}</div>
+{{ balances }}
 {% if !fields.is_empty() %}
-{% call ui::section_heading(title="Request leave", class="mt-5", description="Leave \"To\" empty for one day.") %}{% endcall %}
-{% call ui::card(id="leave-request-editor", class="mt-3") %}
+{% call ui::section_heading(title=form_title, description="Leave \"To\" empty for one day.") %}{% endcall %}
+{% call ui::card(id="leave-request-editor") %}
 {% call forms::form(id="leave-request-form", event="submit_request", actions=actions) %}
 <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
@@ -20,9 +20,9 @@
 {% endcall %}
 {% endif %}
 {% if has_types %}
-{% call ui::section_heading(title="My requests", class="mt-5", description=approvers_note) %}{% endcall %}
+{% call ui::section_heading(title="My requests", description=approvers_note) %}{% endcall %}
 {{ requests }}
-{% call ui::section_heading(title="Balance history", class="mt-5") %}{% endcall %}
+{% call ui::section_heading(title="Balance history") %}{% endcall %}
 {{ history }}
 {% endif %}
 {% endif %}

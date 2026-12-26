@@ -521,19 +521,24 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
-    // A leave request may start only so far back, so ask for the first Monday
-    // and Tuesday a week or more away that share a leave year.
+    // A leave request may start only so far back, so ask for the first Monday,
+    // Tuesday and Wednesday a week or more away that share a leave year.
     let today = leave.today(db, &staff, company).await.map_err(fail)?;
     let mut monday = today.checked_add(7.days()).map_err(fail)?;
     loop {
-        let next = monday.tomorrow().map_err(fail)?;
-        if monday.weekday().to_monday_one_offset() == 1 && next.year() == monday.year() {
+        let end = monday.checked_add(2.days()).map_err(fail)?;
+        if monday.weekday().to_monday_one_offset() == 1 && end.year() == monday.year() {
             break;
         }
-        monday = next;
+        monday = monday.tomorrow().map_err(fail)?;
     }
     let tuesday = monday.tomorrow().map_err(fail)?;
-    let (agent_date, browser_date) = (monday.to_string(), tuesday.to_string());
+    let wednesday = tuesday.tomorrow().map_err(fail)?;
+    let (agent_date, browser_date, direct_date) = (
+        monday.to_string(),
+        tuesday.to_string(),
+        wednesday.to_string(),
+    );
     leave
         .record_entry(
             db,
@@ -552,6 +557,25 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
+    operation(
+        db,
+        &services,
+        "onedoor-employee@example.test",
+        "people.leave.request.submit",
+        json!({"company_id":company,"leave_type_id":leave_type.id,"starts_on":direct_date,"ends_on":direct_date,"request_key":"direct-leave","reason":"Direct leave proof"}),
+    )
+    .await?;
+    let direct_booked = leave
+        .self_requests(db, &staff, company)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .find(|r| r.starts_on == wednesday)
+        .ok_or(Error::NotFound)?;
+    if direct_booked.status != "booked" || direct_booked.decided_by_name.is_none() {
+        return Err(fail("Direct leave booking without rule failed"));
+    }
+    crate::leave_review::upgrade(db, 1, company).await?;
     for (date, key) in [
         (&agent_date, "agent-leave"),
         (&browser_date, "browser-leave"),
@@ -593,12 +617,39 @@ async fn run(url: &str) -> Result<()> {
     if replayed.id != agent_leave {
         return Err(fail("Leave request replay failed"));
     }
+    let waiting = services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?
+        .read(
+            db,
+            &manager,
+            "people.leave.request.list",
+            &json!({"company_id": company}),
+        )
+        .await
+        .map_err(fail)?["result"]
+        .clone();
+    let approval = waiting
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == agent_leave))
+        .map(|r| &r["approval"])
+        .ok_or(Error::NotFound)?;
     operation(
         db,
         &services,
         "onedoor-reviewer@example.test",
-        "people.leave.request.approve",
-        json!({"company_id":company,"request_id":agent_leave,"note":"One-door proof"}),
+        "people.leave.request.decide",
+        json!({
+            "request": approval["request"],
+            "stage": approval["stage"],
+            "seat": approval["seat"],
+            "version": approval["version"],
+            "subject_version": approval["subject_version"],
+            "routing_version": approval["routing_version"],
+            "key": "onedoor-leave-decide",
+            "approve": true,
+            "reason": "One-door proof",
+            "input": {},
+        }),
     )
     .await?;
     if leave

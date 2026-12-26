@@ -3,8 +3,8 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{
-    Decision, Leave, LeaveError, NewEntry, NewLeaveType, NewPolicy, NewRequest, RequestRules,
-    POLICIES_MANAGE, REQUESTS_APPROVE, SELF_VIEW,
+    Leave, LeaveError, NewEntry, NewLeaveType, NewPolicy, NewRequest, RequestRules,
+    APPROVAL_MANAGE, POLICIES_MANAGE, REQUESTS_APPROVE, SELF_VIEW,
 };
 use bilibi_people_reference_data::{NewCalendarException, ReferenceData};
 use bilibi_tenancy::Scope;
@@ -70,12 +70,30 @@ pub(crate) async fn run(
     println!("\n== Leave requests and carry-forward (PL2)");
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let grants = services.get::<Grants>("base/authz.grants")?;
-    for key in [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] {
+    for key in [
+        SELF_VIEW,
+        REQUESTS_APPROVE,
+        POLICIES_MANAGE,
+        APPROVAL_MANAGE,
+    ] {
         grants
             .set_direct(
                 db,
                 admin,
                 manager.user(),
+                key,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
+    for key in [REQUESTS_APPROVE, APPROVAL_MANAGE] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                admin.user(),
                 key,
                 Some(bilibi_authz::grants::Direct::Allow(
                     bilibi_authz::Reach::All,
@@ -114,6 +132,53 @@ pub(crate) async fn run(
         db, &leave, manager, company, employee, day.id, future, "current", 10,
     )
     .await?;
+    let direct = leave
+        .submit_request(
+            db,
+            manager,
+            company,
+            &NewRequest::new(day.id, future, "pl2-direct"),
+        )
+        .await
+        .map_err(leave_error)?;
+    require(
+        direct.status == "booked"
+            && direct.approval_request.is_none()
+            && !direct.approval_pending
+            && direct.decided_by_user_id == Some(manager.user())
+            && direct
+                .decided_by_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty()),
+        "without a published rule leave books in one step with the actor's name",
+    )?;
+    require(
+        leave
+            .requested_type_ids(db, manager, company, future, future)
+            .await
+            .map_err(leave_error)?
+            == vec![day.id],
+        "Payroll sees directly booked leave type IDs",
+    )?;
+    let cancelled_direct = leave
+        .cancel_request(db, manager, company, direct.id)
+        .await
+        .map_err(leave_error)?;
+    let direct_ledger = leave
+        .entries(db, manager, company, employee, rules.leave_year(future))
+        .await
+        .map_err(leave_error)?;
+    require(
+        cancelled_direct.status == "cancelled"
+            && direct_ledger
+                .iter()
+                .any(|e| e.entry_key == format!("taken:{}", direct.id) && e.quantity == dec(-1))
+            && direct_ledger
+                .iter()
+                .any(|e| e.entry_key == format!("cancelled:{}", direct.id) && e.quantity == dec(1)),
+        "direct booking debits immediately and pre-start cancellation restores balance",
+    )?;
+    crate::leave_review::upgrade(db, manager.tenant(), company).await?;
     let mut am = NewRequest::new(day.id, future, "pl2-am");
     am.day_part = "am".into();
     require(
@@ -192,53 +257,35 @@ pub(crate) async fn run(
     )?;
     require(
         matches!(
-            leave
-                .decide_request(db, manager, company, saved.id, Decision::Approve, None)
-                .await,
-            Err(LeaveError::SelfApproval)
+            crate::leave_review::vote(db, services, manager, company, saved.id, true, "").await,
+            Err(Error::Forbidden)
         ),
         "requester cannot approve their own request",
     )?;
-    leave
-        .decide_request(
-            db,
-            admin,
-            company,
-            saved.id,
-            Decision::Approve,
-            Some("Approved"),
-        )
-        .await
-        .map_err(leave_error)?;
+    crate::leave_review::vote(db, services, admin, company, saved.id, true, "Approved").await?;
     require(
-        matches!(
-            leave
-                .decide_request(db, admin, company, saved.id, Decision::Approve, None)
-                .await,
-            Err(LeaveError::NotPending)
-        ),
+        crate::leave_review::vote(db, services, admin, company, saved.id, true, "")
+            .await
+            .is_err(),
         "a decided request is no longer pending",
     )?;
     require(
         matches!(
-            leave
-                .decide_request(db, admin, company, afternoon.id, Decision::Reject, None)
-                .await,
-            Err(LeaveError::NoteRequired)
+            crate::leave_review::vote(db, services, admin, company, afternoon.id, false, " ").await,
+            Err(Error::Invalid)
         ),
         "rejection requires a note",
     )?;
-    leave
-        .decide_request(
-            db,
-            admin,
-            company,
-            afternoon.id,
-            Decision::Reject,
-            Some("Please choose another date."),
-        )
-        .await
-        .map_err(leave_error)?;
+    crate::leave_review::vote(
+        db,
+        services,
+        admin,
+        company,
+        afternoon.id,
+        false,
+        "Please choose another date.",
+    )
+    .await?;
     leave
         .cancel_request(db, manager, company, saved.id)
         .await
@@ -490,17 +537,7 @@ pub(crate) async fn run(
         )
         .await
         .map_err(leave_error)?;
-    leave
-        .decide_request(
-            db,
-            admin,
-            company,
-            today_request.id,
-            Decision::Approve,
-            None,
-        )
-        .await
-        .map_err(leave_error)?;
+    crate::leave_review::vote(db, services, admin, company, today_request.id, true, "").await?;
     require(
         matches!(
             leave
@@ -533,6 +570,115 @@ pub(crate) async fn run(
             <= 200,
         "approval queue is bounded",
     )?;
+    let wf_date = future.checked_add(6.days()).map_err(|_| Error::Internal)?;
+    let legacy_date = future.checked_add(7.days()).map_err(|_| Error::Internal)?;
+    let wf_wait = leave
+        .submit_request(
+            db,
+            manager,
+            company,
+            &NewRequest::new(day.id, wf_date, "pl2-wf-withdraw"),
+        )
+        .await
+        .map_err(leave_error)?;
+    let legacy_wait = leave
+        .submit_request(
+            db,
+            manager,
+            company,
+            &NewRequest::new(day.id, legacy_date, "pl2-legacy-pending"),
+        )
+        .await
+        .map_err(leave_error)?;
+    client
+        .execute(
+            "UPDATE people_leave_applications
+                SET approval_request = NULL, approval_pending = false, legacy_review_required = true
+              WHERE tenant_id = $1 AND company_id = $2 AND id = $3",
+            &[&manager.tenant(), &company, &legacy_wait.id],
+        )
+        .await?;
+    require(
+        client
+            .execute(
+                "UPDATE people_leave_applications SET status = 'booked' WHERE tenant_id = $1 AND id = $2",
+                &[&manager.tenant(), &legacy_wait.id],
+            )
+            .await
+            .is_err(),
+        "database trigger refuses turning a pending request into direct booked leave",
+    )?;
+    crate::leave_review::withdraw(
+        db,
+        services,
+        "admin@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        company,
+    )
+    .await?;
+    require(
+        matches!(
+            leave
+                .send_legacy_request(db, manager, company, legacy_wait.id)
+                .await,
+            Err(LeaveError::LegacyReviewRequired)
+        ),
+        "withdrawing a rule cannot release an unlinked pre-upgrade pending request",
+    )?;
+    crate::leave_review::vote(
+        db,
+        services,
+        admin,
+        company,
+        wf_wait.id,
+        true,
+        "Decided under submitted rule",
+    )
+    .await?;
+    require(
+        leave
+            .request(db, manager, company, wf_wait.id)
+            .await
+            .map_err(leave_error)?
+            .request
+            .status
+            == "approved",
+        "pending Workflow request keeps its submitted rule after withdrawal",
+    )?;
+    leave
+        .cancel_request(db, manager, company, wf_wait.id)
+        .await
+        .map_err(leave_error)?;
+    crate::leave_review::upgrade(db, manager.tenant(), company).await?;
+    require(
+        matches!(
+            leave
+                .send_legacy_request(db, manager, company, legacy_wait.id)
+                .await,
+            Err(LeaveError::LegacyReviewRequired)
+        ),
+        "upgrade helper does not re-enable a rule the company withdrew",
+    )?;
+    crate::leave_review::publish(
+        db,
+        services,
+        "admin@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        company,
+    )
+    .await?;
+    let linked_legacy = leave
+        .send_legacy_request(db, manager, company, legacy_wait.id)
+        .await
+        .map_err(leave_error)?;
+    require(
+        linked_legacy.approval_pending && linked_legacy.approval_request.is_some(),
+        "re-published rule sends an unlinked pre-upgrade pending request to Workflow",
+    )?;
+    leave
+        .cancel_request(db, manager, company, legacy_wait.id)
+        .await
+        .map_err(leave_error)?;
 
     let carry = leave
         .create_type(
@@ -874,6 +1020,14 @@ pub(crate) async fn run(
         denied.id(),
         not_ended.id()
     );
+    crate::leave_review::withdraw(
+        db,
+        services,
+        "admin@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        company,
+    )
+    .await?;
     println!("PL2 walkthrough complete");
     Ok(staff)
 }

@@ -1,7 +1,7 @@
 //! Bilimbi `Leave.Web.MyLive`: current account's balances, requests and ledger.
 use super::{
-    action, dates, quantity, refusal, render, row, submit, text, type_name, unit, Core, Flash,
-    Table,
+    action, dates, quantity, refusal, render, render_date, row, status_badge, submit, text,
+    type_name, unit, Core, Flash, Table,
 };
 use crate::{LeaveError, NewRequest, Request, SelfSummary, REQUESTS_APPROVE, SELF_VIEW};
 use askama::Template;
@@ -28,6 +28,7 @@ const INVALID: &str = "Choose an active leave type and valid dates; half days an
 struct View<'a> {
     flash: FlashMap<'a>,
     subtitle: String,
+    form_title: &'a str,
     approvers_note: String,
     available: bool,
     has_types: bool,
@@ -44,6 +45,7 @@ pub(super) struct My {
     core: Arc<Core>,
     summary: Option<SelfSummary>,
     company_id: Option<i64>,
+    requires_approval: bool,
     can_approve: bool,
     approvers: Vec<String>,
     requests: Vec<Request>,
@@ -63,6 +65,7 @@ impl My {
             workspace: false,
             summary: None,
             company_id: None,
+            requires_approval: false,
             can_approve: false,
             approvers: vec![],
             requests: vec![],
@@ -76,15 +79,15 @@ impl My {
                 "balances_grid",
                 &[
                     ("type", "Leave type"),
-                    ("unit", "Unit"),
+                    ("available", "Available"),
+                    ("pending", "Pending"),
+                    ("taken", "Taken"),
+                    ("balance", "Balance"),
                     ("entitlement", "Entitlement"),
                     ("carried", "Carried in"),
                     ("opening", "Opening"),
                     ("adjustment", "Adjustments"),
-                    ("taken", "Taken"),
-                    ("balance", "Balance"),
-                    ("pending", "Pending"),
-                    ("available", "Available"),
+                    ("unit", "Unit"),
                 ],
             )?,
             requests_table: Table::new(
@@ -96,7 +99,6 @@ impl My {
                     ("quantity", "Quantity"),
                     ("status", "Status"),
                     ("note", "Decision note"),
-                    ("actions", "Actions"),
                 ],
             )?,
             history_table: Table::new(
@@ -117,18 +119,25 @@ impl My {
     }
     pub(super) async fn load(
         &mut self,
-        db: &bilibi_database::Db,
+        db: &mut bilibi_database::Db,
         scope: &Scope,
         rows_changed: bool,
     ) -> Result<()> {
         self.company_id = Self::company(scope);
+        self.requires_approval = false;
         self.can_approve = false;
         self.approvers.clear();
         if let Some(company) = self.company_id {
+            self.requires_approval = self
+                .core
+                .leave
+                .requires_approval(db, scope, company)
+                .await
+                .unwrap_or(false);
             let client = db.get().await?;
             self.can_approve =
                 authorization::allowed(&**client, scope, company, REQUESTS_APPROVE).await;
-            if !self.can_approve {
+            if self.requires_approval && !self.can_approve {
                 let own = self
                     .core
                     .leave
@@ -238,15 +247,39 @@ impl My {
                         .collect();
                         let result = match self.input() {
                             Ok(input) => {
-                                self.core.write(db, scope,credential,"submit_request","people.leave.request.submit",serde_json::json!({"company_id":company,"leave_type_id":input.leave_type_id,"starts_on":input.starts_on.to_string(),"ends_on":input.ends_on.to_string(),"day_part":input.day_part,"hours":input.hours.map(|h|h.to_string()).unwrap_or_default(),"reason":input.reason.unwrap_or_default(),"request_key":input.request_key})).await
+                                self.core
+                                    .write(
+                                        db,
+                                        scope,
+                                        credential,
+                                        "submit_request",
+                                        "people.leave.request.submit",
+                                        serde_json::json!({
+                                            "company_id": company,
+                                            "leave_type_id": input.leave_type_id,
+                                            "starts_on": input.starts_on.to_string(),
+                                            "ends_on": input.ends_on.to_string(),
+                                            "day_part": input.day_part,
+                                            "hours": input.hours.map(|h| h.to_string()).unwrap_or_default(),
+                                            "reason": input.reason.unwrap_or_default(),
+                                            "request_key": input.request_key,
+                                        }),
+                                    )
+                                    .await
                             }
                             Err(error) => Err(error),
                         };
                         match result {
-                            Ok(_) => {
+                            Ok(saved) => {
                                 self.form.clear();
                                 self.request_key = uuid::Uuid::new_v4().to_string();
-                                self.flash.success("Leave request submitted.");
+                                if saved["status"] == "booked"
+                                    || saved["result"]["status"] == "booked"
+                                {
+                                    self.flash.success("Leave booked.");
+                                } else {
+                                    self.flash.success("Leave request submitted.");
+                                }
                             }
                             Err(error) => self.flash.error(&self_refusal(&refusal(error)?)),
                         }
@@ -283,7 +316,7 @@ impl My {
                                 )
                                 .await
                             {
-                                Ok(_) => self.flash.success("Leave request cancelled."),
+                                Ok(_) => self.flash.success("Leave cancelled."),
                                 Err(error) => {
                                     let error = refusal(error)?;
                                     self.flash.error(&match error {
@@ -323,7 +356,10 @@ impl My {
                 .parse()
                 .map_err(|_| LeaveError::InvalidRequest)?;
         }
-        input.day_part = value("day_part").to_owned();
+        let part = value("day_part");
+        if !part.is_empty() {
+            input.day_part = part.to_owned();
+        }
         if !value("hours").is_empty() {
             input.hours = Some(
                 value("hours")
@@ -337,37 +373,45 @@ impl My {
         Ok(input)
     }
     pub(super) fn render(&self) -> Result<String> {
-        let note = if self.company_id.is_some() && !self.can_approve {
+        let note = if self.company_id.is_some() && self.requires_approval && !self.can_approve {
             authorization::approver_sentence(&self.approvers, "leave requests")
         } else {
             String::new()
         };
+        let (form_title, button_label) = if self.requires_approval {
+            ("Request leave", "Submit request")
+        } else {
+            ("Book leave", "Book leave")
+        };
         let mut view = View {
             flash: self.flash.map(),
             subtitle: String::new(),
+            form_title,
             approvers_note: String::new(),
             available: self.summary.is_some(),
             has_types: false,
             state: Html::EMPTY,
             balances: Html::EMPTY,
             fields: vec![],
-            actions: submit("Submit request")?,
+            actions: submit(button_label)?,
             requests: Html::EMPTY,
             history: Html::EMPTY,
             confirm: Html::EMPTY,
         };
         if let Some(summary) = &self.summary {
             view.has_types = !summary.balances.is_empty();
+            let year_span = format!(
+                "Leave year {} to {}",
+                render_date(summary.starts_on),
+                render_date(summary.ends_on)
+            );
             if view.has_types {
-                view.subtitle = format!("Leave year {} to {}", summary.starts_on, summary.ends_on);
+                view.subtitle = year_span;
                 view.approvers_note = note;
             } else if note.is_empty() {
-                view.subtitle = format!("Leave year {} to {}", summary.starts_on, summary.ends_on);
+                view.subtitle = year_span;
             } else {
-                view.subtitle = format!(
-                    "Leave year {} to {} · {}",
-                    summary.starts_on, summary.ends_on, note
-                );
+                view.subtitle = format!("{year_span} · {note}");
             }
             let types: Vec<_> = summary
                 .balances
@@ -413,41 +457,35 @@ impl My {
             view.fields = self.fields(&types);
             let mut rows = vec![];
             for r in &self.requests {
-                rows.push(
-                    row("leave-request", r.id)
-                        .slot(
-                            "dates",
-                            super::request_link(
-                                self.company_id.unwrap_or(0),
-                                r.id,
-                                dates(r),
-                                self.workspace,
-                            )?,
-                        )
-                        .slot("type", Html::text(type_name(&types, r.leave_type_id)))
-                        .slot(
-                            "quantity",
-                            Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
-                        )
-                        .slot("status", Html::text(&r.status))
-                        .slot(
-                            "note",
-                            Html::text(r.decision_note.as_deref().unwrap_or_default()),
-                        )
-                        .slot(
-                            "actions",
-                            if cancellable(r, self.today) {
-                                action("cancel_request", "id", &r.id.to_string(), "Cancel")?
-                            } else {
-                                Html::EMPTY
-                            },
-                        ),
-                );
+                let mut flex = row("leave-request", r.id)
+                    .slot(
+                        "dates",
+                        super::request_link(
+                            self.company_id.unwrap_or(0),
+                            r.id,
+                            dates(r),
+                            self.workspace,
+                        )?,
+                    )
+                    .slot("type", Html::text(type_name(&types, r.leave_type_id)))
+                    .slot(
+                        "quantity",
+                        Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
+                    )
+                    .slot("status", status_badge(&r.status)?)
+                    .slot(
+                        "note",
+                        Html::text(r.decision_note.as_deref().unwrap_or_default()),
+                    );
+                if cancellable(r, self.today) {
+                    flex.actions = action("cancel_request", "id", &r.id.to_string(), "Cancel")?;
+                }
+                rows.push(flex);
             }
             view.requests = self.requests_table.render(
                 "My requests",
                 rows,
-                EmptyState::missing("You have not requested any leave yet.", "")
+                EmptyState::missing("You have not booked any leave yet.", "")
                     .id("my-leave-no-requests"),
             )?;
             let rows = summary
@@ -455,9 +493,9 @@ impl My {
                 .iter()
                 .map(|e| {
                     FlexRow::new(e.id.to_string())
-                        .slot("date", Html::text(&e.occurred_on.to_string()))
+                        .slot("date", Html::text(&render_date(e.occurred_on)))
                         .slot("type", Html::text(type_name(&types, e.leave_type_id)))
-                        .slot("entry", Html::text(&e.entry_type))
+                        .slot("entry", Html::text(entry_label(&e.entry_type)))
                         .slot(
                             "quantity",
                             Html::text(&format!("{} {}", quantity(e.quantity), unit(&e.unit))),
@@ -478,15 +516,15 @@ impl My {
                 if let Some(r) = self.requests.iter().find(|r| r.id == id) {
                     view.confirm = render(&ConfirmDialog {
                         id: "leave-cancel-confirm",
-                        consequence: "Cancel this leave request?",
+                        consequence: "Cancel this leave?",
                         detail: &format!(
                             "{} · {} · {} {}",
                             type_name(&types, r.leave_type_id),
                             dates(r),
-                            r.quantity,
+                            quantity(r.quantity),
                             unit(&r.unit)
                         ),
-                        confirm: "Cancel request",
+                        confirm: "Cancel leave",
                         working: "Cancelling…",
                         confirm_event: "confirm_cancel",
                         cancel_event: "dismiss_cancel",
@@ -506,26 +544,30 @@ impl My {
         view.render().map_err(|_| Error::Internal)
     }
     fn fields(&self, types: &[crate::LeaveType]) -> Vec<Field> {
-        let options: Vec<_> = types
+        let active: Vec<_> = types.iter().filter(|t| t.status == "active").collect();
+        let options: Vec<_> = active
             .iter()
-            .filter(|t| t.status == "active")
             .map(|t| (format!("{} ({})", t.name, unit(&t.unit)), t.id.to_string()))
             .collect();
         if options.is_empty() {
             return vec![];
         }
+        let has_hourly = active.iter().any(|t| t.unit == "hour");
         let field = |key, label| {
             Field::in_form("request", key)
                 .label(label)
+                .wrapper_class("mb-0")
                 .value(self.form.get(key).cloned().unwrap_or_default())
         };
-        let parts = [
+        let mut parts = vec![
             ("Full days", "full"),
             ("Morning (half day)", "am"),
             ("Afternoon (half day)", "pm"),
-            ("Hours (hour-based types)", "hours"),
         ];
-        vec![
+        if has_hourly {
+            parts.push(("Hours (hour-based types)", "hours"));
+        }
+        let mut fields = vec![
             field("leave_type_id", "Leave type")
                 .kind(InputKind::Select)
                 .required()
@@ -536,11 +578,16 @@ impl My {
                 .kind(InputKind::Select)
                 .required()
                 .options(choices(&parts)),
-            field("hours", "Hours")
-                .attr("inputmode", "decimal")
-                .placeholder("Only for hours"),
-            field("reason", "Reason").attr("maxlength", "500"),
-        ]
+        ];
+        if has_hourly {
+            fields.push(
+                field("hours", "Hours")
+                    .attr("inputmode", "decimal")
+                    .placeholder("Example: 4"),
+            );
+        }
+        fields.push(field("reason", "Reason").attr("maxlength", "500"));
+        fields
     }
 }
 impl LiveState<Scope, Error> for My {
@@ -565,6 +612,18 @@ impl LiveState<Scope, Error> for My {
 fn cancellable(r: &Request, today: Option<Date>) -> bool {
     today.is_some_and(|today| r.cancellable(today))
 }
+fn entry_label(kind: &str) -> &str {
+    match kind {
+        "entitlement" => "Entitlement",
+        "opening" => "Opening",
+        "adjustment" => "Adjustment",
+        "taken" => "Taken",
+        "cancelled" => "Cancelled",
+        "carried_forward" => "Carried forward",
+        "expired" => "Expired",
+        other => other,
+    }
+}
 fn self_refusal(error: &LeaveError) -> String {
     match error {
         LeaveError::Unauthorized => no_permission(),
@@ -582,6 +641,7 @@ fn self_refusal(error: &LeaveError) -> String {
         LeaveError::TooFarBack => "The start date is further back than requests may start.".into(),
         LeaveError::YearClosed => "That leave year has been carried forward and is closed.".into(),
         LeaveError::CompanyArchived => "This company is archived and read-only".into(),
+        LeaveError::RequestKeyConflict => "Another request already uses that key.".into(),
         _ => INVALID.into(),
     }
 }

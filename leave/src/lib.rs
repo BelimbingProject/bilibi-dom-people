@@ -1,28 +1,11 @@
 //! Leave (`people/leave`, Bilimbi `Bilimbi.People.Leave`): a company's leave
 //! types, effective-dated entitlement policies, an append-only balance
-//! ledger, self-service requests with approval, and ordered year-end
-//! carry-forward. All three Leave pages are live.
-//!
-//! This is the module's one facade. Other People modules and pages reach it
-//! through [`Leave`], resolved from the registry as [`SERVICE`]; the schema,
-//! SQL and validation stay private. Every function takes the sealed
-//! [`Scope`] it was handed and an explicit platform company id. Company and
-//! employee identity come from `people/workforce` and must be current: a
-//! stale or unavailable workforce read is [`LeaveError::NotCurrent`].
-//! Missing, sibling-company and cross-tenant records are indistinguishable
-//! (`NotFound`).
-//!
-//! Every write authorizes the scope's signed-in actor for its self-service,
-//! approval or policy capability when it runs, through the Workforce
-//! `Authorization` helpers, then holds the company's writable lock inside
-//! its mutation transaction, so a revoked grant refuses the next call, an
-//! archived company refuses every write and a company's leave writes are
-//! serialized. Refusals are typed [`LeaveError`] variants carrying Bilimbi's
-//! refusal atoms, never a fatal transport error.
-//!
+//! ledger, self-service leave booking with optional Workflow approval, and
+//! ordered year-end carry-forward. All three Leave pages are live.
 //! See `README.md`.
 mod agent;
 mod agent_reads;
+mod approval;
 mod carry_forward;
 mod contributions;
 mod entries;
@@ -32,6 +15,7 @@ mod policies;
 mod policy_agent;
 mod policy_commands;
 mod policy_web;
+mod request_reads;
 mod requests;
 mod types;
 mod web;
@@ -40,10 +24,10 @@ mod worker;
 pub use bilibi_people_workforce::{FieldError, Freshness};
 pub use carry_forward::{CarryForwardCounts, CarryForwardSkip, CarryForwardSkipped};
 pub use contributions::{
-    CAPABILITIES, POLICIES_MANAGE, REQUESTS_APPROVE, REQUEST_BACKDATE_DAYS_KEY, SELF_VIEW,
-    WORKING_WEEKDAYS_KEY, YEAR_START_MONTH_KEY,
+    APPROVAL_MANAGE, CAPABILITIES, POLICIES_MANAGE, REQUESTS_APPROVE, REQUEST_BACKDATE_DAYS_KEY,
+    SELF_VIEW, WORKING_WEEKDAYS_KEY, YEAR_START_MONTH_KEY,
 };
-pub use requests::{Decision, NewRequest, PendingRequest, Request, SelfSummary};
+pub use requests::{NewRequest, PendingRequest, Request, SelfSummary};
 
 use bilibi_company::WriteError;
 use bilibi_database::{Db, Error, MutationBoundary, MutationTransaction};
@@ -160,6 +144,8 @@ pub enum LeaveError {
     SelfApproval,
     #[error("That request can no longer be cancelled.")]
     NotCancellable,
+    #[error("Publish a leave approval rule in Approval rules before sending this pre-upgrade request, or cancel and submit it again.")]
+    LegacyReviewRequired,
     #[error("The employee is no longer available.")]
     EmployeeUnavailable,
     #[error("The leave type is no longer available.")]
@@ -403,6 +389,8 @@ pub struct RequestRules {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Leave {
+    workflow: Arc<bilibi_workflow::Engine>,
+    directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     mutations: Arc<MutationBoundary>,
     settings: Arc<Settings>,
     workforce: Arc<Workforce>,

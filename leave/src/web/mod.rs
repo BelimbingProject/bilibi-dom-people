@@ -187,8 +187,10 @@ impl Table {
     }
     fn render(&self, caption: &str, rows: Vec<FlexRow>, empty: EmptyState) -> Result<Html> {
         let none = rows.is_empty();
+        let has_actions = rows.iter().any(|r| !r.actions.as_str().is_empty());
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
+        table.actions = has_actions;
         table.event = self.event;
         table.caption = caption;
         table.zoom = self.columns.zoom;
@@ -201,6 +203,17 @@ impl Table {
 }
 fn render(template: &impl askama::Template) -> Result<Html> {
     Html::render(template).map_err(|_| Error::Internal)
+}
+fn status_badge(status: &str) -> Result<Html> {
+    render(&bilibi_ui::Badge::status(
+        match status {
+            "booked" | "approved" => bilibi_ui::BadgeKind::Success,
+            "rejected" => bilibi_ui::BadgeKind::Danger,
+            "pending" => bilibi_ui::BadgeKind::Warning,
+            _ => bilibi_ui::BadgeKind::Neutral,
+        },
+        status,
+    ))
 }
 fn action(event: &str, name: &str, value: &str, label: &str) -> Result<Html> {
     render(&Button {
@@ -226,7 +239,7 @@ fn text(payload: &Value, key: &str) -> String {
         .unwrap_or_default()
         .to_owned()
 }
-fn quantity(value: rust_decimal::Decimal) -> String {
+pub(crate) fn quantity(value: rust_decimal::Decimal) -> String {
     // money-rounding: a leave quantity of at most two decimals, not money
     group_decimal(&format!("{value:.2}"))
 }
@@ -261,7 +274,7 @@ fn group_decimal(raw: &str) -> String {
     }
     out
 }
-fn unit(unit: &str) -> &'static str {
+pub(crate) fn unit(unit: &str) -> &'static str {
     if unit == "hour" {
         "hours"
     } else {
@@ -280,11 +293,18 @@ fn type_name(types: &[crate::LeaveType], id: i64) -> &str {
         .find(|t| t.id == id)
         .map_or("Leave", |t| &t.name)
 }
-fn dates(request: &crate::Request) -> String {
+fn render_date(date: jiff::civil::Date) -> String {
+    bilibi_datetime::DisplayContext::anonymous().render_date(date)
+}
+pub(crate) fn dates(request: &crate::Request) -> String {
     let dates = if request.starts_on == request.ends_on {
-        request.starts_on.to_string()
+        render_date(request.starts_on)
     } else {
-        format!("{} to {}", request.starts_on, request.ends_on)
+        format!(
+            "{} to {}",
+            render_date(request.starts_on),
+            render_date(request.ends_on)
+        )
     };
     match request.day_part.as_str() {
         "am" => format!("{dates} (morning)"),
