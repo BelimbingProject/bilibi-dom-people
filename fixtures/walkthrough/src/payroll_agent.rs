@@ -808,6 +808,7 @@ async fn run(url: &str) -> Result<()> {
 
     crate::payroll_statutory::verify(
         &mut db,
+        &admin,
         &services,
         &manager,
         &authority,

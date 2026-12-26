@@ -26,6 +26,7 @@ fn change(input: Value) -> [PlannedOperation; 1] {
 
 pub(super) async fn verify(
     db: &mut Db,
+    admin: &Scope,
     services: &Services,
     manager: &Scope,
     authority: &dyn PlanAuthority,
@@ -287,6 +288,30 @@ pub(super) async fn verify(
                 .commit(db, manager, authority, &adopt)
                 .await
                 .map_err(fail)?;
+        }
+        if month == 12 {
+            if let Some(out) = std::env::var_os("BILIBI_PAYROLL_PROOF_OUT") {
+                use crate::payroll_documents::setting;
+                use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+                let out = PathBuf::from(out);
+                let root = out.join("statutory-artifacts");
+                fs::create_dir_all(&root).map_err(fail)?;
+                fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).map_err(fail)?;
+                setting(db, services, admin, "artifacts.storage_root", json!(root)).await?;
+                setting(db, services, admin, "artifacts.retention_days", json!(30)).await?;
+                let document = payroll
+                    .generate_document(db, manager, COMPANY, run.id, "payslip", Some(employee_id))
+                    .await
+                    .map_err(fail)?;
+                let pdf = payroll
+                    .read_document(db, manager, COMPANY, &document.artifact_id)
+                    .await
+                    .map_err(fail)?;
+                if !pdf.bytes.starts_with(b"%PDF-") {
+                    return Err(fail("expected a payslip PDF"));
+                }
+                fs::write(out.join("monthly-payslip.pdf"), pdf.bytes).map_err(fail)?;
+            }
         }
         println!("Published shares proved for {start}: net {net}, employer {employer}");
     }

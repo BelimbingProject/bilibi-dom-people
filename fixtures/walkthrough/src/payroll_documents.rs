@@ -51,7 +51,7 @@ fn denied<T>(
         }
     }
 }
-async fn setting(
+pub(super) async fn setting(
     db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
