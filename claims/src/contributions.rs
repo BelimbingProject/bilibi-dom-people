@@ -1,9 +1,4 @@
-//! What Claims adds to the shared catalogs (Bilimbi
-//! `Bilimbi.People.Claims.Contributions`): the module descriptor with its three
-//! migrations and the facade service, the four `people.claims.*`
-//! capabilities with the verb `reimburse` and the `tenant_owner` grants, and
-//! the `people.claims.currencies` company setting. Claims and Claim policies
-//! are the workflow and configuration menu leaves.
+//! Claims registrations for shared catalogs and Workflow.
 use crate::{Claims, MAX_CURRENCIES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
@@ -27,12 +22,15 @@ pub const MANAGE: &str = "people.claims.manage";
 pub const APPROVE: &str = "people.claims.approve";
 /// Pays claims, hands them off and exports a batch.
 pub const REIMBURSE: &str = "people.claims.reimburse";
-/// Every Claims capability; Bilimbi grants all four to the Tenant Owner role.
-pub const CAPABILITIES: [&str; 6] = [
+/// Configures optional Base Workflow approval rules for claims.
+pub const APPROVAL_MANAGE: &str = "people.claims.approval.manage";
+/// Every Claims capability; Bilimbi grants all of them to the Tenant Owner role.
+pub const CAPABILITIES: [&str; 7] = [
     SUBMIT,
     MANAGE,
     APPROVE,
     REIMBURSE,
+    APPROVAL_MANAGE,
     crate::follow_up::MANAGE,
     "people.claims.followup.view",
 ];
@@ -57,7 +55,7 @@ inventory::submit! {
         layer: Layer::Domains,
         dependencies: &["base/records","base/watchers","base/grid","core/activity",
             "base/agent_api", "base/authz", "base/menu", "base/database", "base/datetime", "base/events", "base/ui", "base/module_registry",
-            "base/party_ids", "base/settings", "base/tenancy", "core/company", "core/currency",
+            "base/party_ids", "base/principal_directory", "base/settings", "base/tenancy", "base/workflow", "core/company", "core/currency",
             bilibi_people_settings::MODULE, bilibi_people_workforce::MODULE,
         ],
         migrations: &[
@@ -77,6 +75,9 @@ inventory::submit! {
             ),
         ("people-claims-004-rule-revision", include_str!("../migrations/004-rule-revision.sql")),
         ("people-claims-005-currency-decimals", include_str!("../migrations/005-currency-decimals.sql")),
+        ("people-claims-006-workflow", include_str!("../migrations/006-workflow.sql")),
+        ("people-claims-007-payment-attribution", include_str!("../migrations/007-payment-attribution.sql")),
+        ("people-claims-008-independent-decision", include_str!("../migrations/008-independent-decision.sql")),
 ],
         services: &[Service {
             id: SERVICE,
@@ -87,8 +88,11 @@ inventory::submit! {
                     events: services.get(bilibi_events::SERVICE)?,
                     workforce: services.get(bilibi_people_workforce::SERVICE)?,
                     currencies: services.get(bilibi_currency::SERVICE)?,
+                    principals: services.get("base/principal_directory.directory")?,
+                    workflow: services.get(bilibi_workflow::SERVICE)?,
                 });
                 crate::agent::bind(facade.clone())?;
+                crate::approval::bind(facade.clone(), services.get("base/tenancy.authentication")?)?;
                 Ok(facade)
             },
         }, crate::downloads::SERVICE_DEFINITION, Service {
@@ -105,19 +109,40 @@ inventory::submit! {
 }
 
 // The Authz domain is `people`, shared by every People module. The
-// vocabulary refuses a key whose last segment no module declared, and Base
-// declares neither `submit`, `approve` nor `reimburse` (`approve` comes from
-// Base Workflow, which this module does not depend on), so all three are
-// declared here; verbs are a set, so a repeat is harmless.
+// vocabulary requires each capability's final segment to be a declared verb.
+// Verb declarations are shared across modules and may be repeated.
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/claims.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
         verbs: &["submit", "approve", "reimburse"],
-        capabilities: &[C::tenant(SUBMIT), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(REIMBURSE), C::tenant(crate::follow_up::MANAGE), C::tenant("people.claims.followup.view")],
+        capabilities: &[C::tenant(SUBMIT), C::tenant(MANAGE), C::tenant(APPROVE), C::tenant(REIMBURSE), C::tenant(APPROVAL_MANAGE), C::tenant(crate::follow_up::MANAGE), C::tenant("people.claims.followup.view")],
         roles: &[
             RoleDefinition::extension("tenant_owner", &CAPABILITIES),
-            RoleDefinition::extension("tenant_admin", &CAPABILITIES),
-            RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &CAPABILITIES),
+            RoleDefinition::extension(
+                "tenant_admin",
+                &[
+                    SUBMIT,
+                    MANAGE,
+                    APPROVE,
+                    REIMBURSE,
+                    APPROVAL_MANAGE,
+                    crate::follow_up::MANAGE,
+                    "people.claims.followup.view",
+                    "workflow.approvals.view",
+                ],
+            ),
+            RoleDefinition::extension(
+                bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
+                &[
+                    SUBMIT,
+                    MANAGE,
+                    APPROVE,
+                    REIMBURSE,
+                    crate::follow_up::MANAGE,
+                    "people.claims.followup.view",
+                    "workflow.approvals.view",
+                ],
+            ),
             RoleDefinition::staff(&[SUBMIT, MANAGE]),
         ],
         system_principals: &[],
@@ -148,7 +173,7 @@ inventory::submit! { Contribution::new(bilibi_events::EVENTS, crate::REQUEST_REI
 // One list and one record home for staff and authorized reviewers.
 inventory::submit! { Contribution::new(ROUTES, "people/claims.list", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/people/claims", service: crate::operations_web::SERVICE, operation: "list",
-    access: Access::AnyOf(&[SUBMIT, APPROVE]), framed: true,
+    access: Access::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]), framed: true,
 }) }
 inventory::submit! { Contribution::new(ROUTES, "people/claims.record", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/people/claims/{id}", service: crate::operations_web::SERVICE, operation: "record",
@@ -156,7 +181,9 @@ inventory::submit! { Contribution::new(ROUTES, "people/claims.record", provenanc
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, crate::operations_web::SERVICE, provenance!(), &PageWrites {
     service: crate::operations_web::SERVICE, contracts: &[
-        ("submit_claim","people.claims.request.submit"), ("confirm_withdraw","people.claims.request.withdraw"),
+        ("submit_claim","people.claims.request.submit"), ("confirm_record","people.claims.request.submit"),
+        ("confirm_withdraw","people.claims.request.withdraw"),
+        ("confirm","people.claims.request.decide"),
         ("confirm","people.claims.request.approve"), ("confirm","people.claims.request.reject"), ("confirm","people.claims.request.reimburse"),
         ("confirm","people.claims.handoff.create"), ("confirm","people.claims.handoff.reimburse"),
     ], pending: Pending::None,
@@ -166,7 +193,7 @@ bilibi_menu::contribute!(
     MenuItem::page("people.my_work.claims", "Claims", "/people/claims")
         .company_scoped()
         .under("people.my_work")
-        .requires(Requirement::AnyOf(&[SUBMIT, APPROVE]))
+        .requires(Requirement::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]))
         .order(30)
 );
 

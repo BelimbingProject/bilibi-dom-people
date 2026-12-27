@@ -40,8 +40,8 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
     ctx.services
         .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
         .set_enforced(false);
-    ctx.services
-        .get::<Grants>("base/authz.grants")?
+    let grants = ctx.services.get::<Grants>("base/authz.grants")?;
+    grants
         .set_direct(
             &mut ctx.db,
             &ctx.admin,
@@ -50,6 +50,20 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
             Some(Direct::Allow(bilibi_authz::Reach::All)),
         )
         .await?;
+    for key in [
+        bilibi_people_claims::APPROVAL_MANAGE,
+        "workflow.approvals.view",
+    ] {
+        grants
+            .set_direct(
+                &mut ctx.db,
+                &ctx.admin,
+                crate::MANAGER,
+                key,
+                Some(Direct::Allow(bilibi_authz::Reach::All)),
+            )
+            .await?;
+    }
     let staff = {
         let client = ctx.db.get().await?;
         ctx.services
@@ -264,6 +278,14 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
             matches!(made, Err(ClaimsError::Invalid(_))),
         )?;
     }
+    crate::claim_review::publish(
+        db,
+        &ctx.services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
     for (kind, currency, typed, stored) in [
         (kinds[0], "MYR", "100.5", "100.50"),
         (kinds[1], "JPY", "101", "101"),
@@ -279,27 +301,43 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
             made.amount.to_string() == stored,
         )?;
         let finer = d(if currency == "KWD" { "1.0001" } else { "1.001" })?;
-        let refused = claims
-            .approve_request(
+        let finer_text = finer.to_string();
+        let refused = crate::claim_review::vote(
+            db,
+            &ctx.services,
+            &manager,
+            COMPANY,
+            made.id,
+            true,
+            "Part",
+            Some(&finer_text),
+        )
+        .await;
+        proof(
+            &format!("{currency} approved amount {finer} is refused"),
+            matches!(refused, Err(Error::Invalid)),
+        )?;
+        must(
+            crate::claim_review::vote(
                 db,
+                &ctx.services,
                 &manager,
                 COMPANY,
                 made.id,
-                &Approval {
-                    approved_amount: Some(finer),
-                    decision_reason: Some("Part".into()),
-                },
+                true,
+                "",
+                None,
             )
-            .await;
-        proof(
-            &format!("{currency} approved amount {finer} is refused"),
-            matches!(refused, Err(ClaimsError::Invalid(_))),
+            .await,
         )?;
         let approved = must(
             claims
-                .approve_request(db, &manager, COMPANY, made.id, &Approval::default())
+                .employee_requests(db, &manager, COMPANY, ctx.staff_employment.id)
                 .await,
-        )?;
+        )?
+        .into_iter()
+        .find(|r| r.id == made.id)
+        .ok_or(Error::NotFound)?;
         proof(
             &format!("{currency} approval in full keeps {stored}"),
             approved.approved_amount.map(|a| a.to_string()).as_deref() == Some(stored),
@@ -325,7 +363,7 @@ walkthrough_command!("money-rounding", |url, _argument| async move {
     db.get()
         .await?
         .execute(
-            "UPDATE people_claim_submissions SET currency='ZZZ' WHERE id=$1",
+            "UPDATE people_claim_submissions SET currency='ZZZ', approval_request=NULL, approval_pending=false, approval_round=0 WHERE id=$1",
             &[&legacy.id],
         )
         .await?;

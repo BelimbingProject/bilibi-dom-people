@@ -4,7 +4,7 @@ use bilibi_affiliation::{AffiliationInput, AffiliationService, EffectiveDates, O
 use bilibi_authz::grants::Grants;
 use bilibi_module_registry::Services;
 use bilibi_people_claims::{
-    Approval, Claims, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement,
+    Claims, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement,
 };
 use bilibi_people_organisation::{NewAssignment, NewPosition, NewVersion, Organisation};
 use bilibi_people_payroll::{NewClassification, NewContribution, NewItem, NewPeriod, Payroll};
@@ -267,9 +267,9 @@ async fn main() -> Outcome<()> {
                 },
             )
             .await?;
-        claims
-            .approve_request(db, &admin, 1, request.id, &Approval::default())
-            .await?;
+        if request.status != "approved" {
+            return Err("expected direct approved claim when no Workflow rule is published".into());
+        }
         if day == 3 {
             claims
                 .reimburse_request(

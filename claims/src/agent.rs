@@ -10,6 +10,7 @@ use bilibi_agent_api::{
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
 use bilibi_tenancy::Scope;
+use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -61,11 +62,27 @@ struct Input {
     receipt_number: Option<String>,
     #[serde(default)]
     confirm_duplicate: bool,
+    requires_approval: Option<bool>,
+    unpaid_count: Option<i32>,
+    unpaid_total: Option<String>,
     approved_amount: Option<String>,
     decision_reason: Option<String>,
     payment_reference: Option<String>,
 }
 impl Input {
+    fn batch_balance(&self) -> bilibi_agent_api::Result<Option<(i32, Decimal)>> {
+        match (self.unpaid_count, self.unpaid_total.as_deref()) {
+            (Some(count), Some(total)) if count > 0 => {
+                let total = total.parse::<Decimal>().map_err(|_| Error::Invalid)?;
+                Ok(Some((count, total)))
+            }
+            _ => Err(refusal(ClaimsError::Invalid(vec![crate::FieldError::new(
+                "unpaid_total",
+                "Provide the confirmed unpaid count and total together.",
+            )]))),
+        }
+    }
+
     fn request(&self) -> bilibi_agent_api::Result<NewRequest> {
         let input = NewRequest {
             claim_type_id: self.claim_type_id.ok_or(Error::Invalid)?,
@@ -127,6 +144,22 @@ enum Action {
     PayBatch,
 }
 impl Action {
+    fn input(self, value: &Value) -> bilibi_agent_api::Result<Input> {
+        if matches!(self, Self::Submit) && !value["requires_approval"].is_boolean() {
+            return Err(refusal(ClaimsError::Invalid(vec![crate::FieldError::new(
+                "requires_approval",
+                "Pass requires_approval from people.claims.my.get.",
+            )])));
+        }
+        if (!matches!(self, Self::Submit) && value.get("requires_approval").is_some())
+            || (!matches!(self, Self::PayBatch)
+                && (value.get("unpaid_count").is_some() || value.get("unpaid_total").is_some()))
+        {
+            return Err(Error::Invalid.into());
+        }
+        serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
+    }
+
     fn capability(self) -> &'static str {
         match self {
             Self::Submit | Self::Withdraw => SUBMIT,
@@ -153,7 +186,15 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
+            if scope.impersonator().is_some()
+                && matches!(
+                    self.0,
+                    Action::Submit | Action::Reimburse | Action::PayBatch
+                )
+            {
+                return Err(bilibi_agent_api::Error::Forbidden);
+            }
+            let input = self.0.input(value)?;
             let claims = facade()?;
             let connection = client.sql_client().await?;
             // Use the supplied client for company reach and grant decisions.
@@ -186,7 +227,21 @@ impl WriteHandler for Write {
                     {
                         return Err(refusal(ClaimsError::ClaimTypeUnavailable));
                     }
-                    json!({"employee":me.id,"claim_type_id":request.claim_type_id,"incurred_on":request.incurred_on.to_string(),"amount":request.amount.to_string(),"currency":request.currency})
+                    let requires_approval = claims
+                        .requires_approval_on(
+                            client.transaction().ok_or(Error::Internal)?,
+                            scope,
+                            input.company_id,
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    if input
+                        .requires_approval
+                        .is_some_and(|expected| expected != requires_approval)
+                    {
+                        return Err(refusal(ClaimsError::ApprovalModeChanged));
+                    }
+                    json!({"requires_approval":requires_approval,"employee":me.id,"claim_type_id":request.claim_type_id,"incurred_on":request.incurred_on.to_string(),"amount":request.amount.to_string(),"currency":request.currency})
                 }
                 Action::Handoff => {
                     let currency = input.currency.as_deref().ok_or(Error::Invalid)?;
@@ -200,29 +255,66 @@ impl WriteHandler for Write {
                         .ok_or_else(|| refusal(ClaimsError::NothingToHandOff))?)
                 }
                 Action::PayBatch => {
+                    let expected = input.batch_balance()?;
                     let batches = claims
-                        .handoff_batches_on(connection, scope, input.company_id)
-                        .await
-                        .map_err(refusal)?;
-                    json!(batches
-                        .into_iter()
-                        .find(|b| Some(b.id) == input.batch_id)
-                        .ok_or(Error::NotFound)?)
-                }
-                _ => {
-                    let team = !matches!(self.0, Action::Withdraw);
-                    let rows = claims
-                        .requests_on(
+                        .handoff_payments_on(
                             connection,
                             scope,
                             input.company_id,
-                            team,
-                            "",
-                            None,
-                            Some(input.id()?),
+                            Some(input.batch()?),
                         )
                         .await
                         .map_err(refusal)?;
+                    let batch = batches.first().ok_or(Error::NotFound)?;
+                    if batch.unpaid_count == 0 {
+                        return Err(refusal(ClaimsError::NothingToReimburse));
+                    }
+                    crate::handoff::confirm_balance(
+                        expected,
+                        batch.unpaid_count,
+                        batch.unpaid_total,
+                    )
+                    .map_err(refusal)?;
+                    json!({"id":batch.id, "unpaid_count":batch.unpaid_count,
+                        "unpaid_total":batch.unpaid_total, "currency":batch.currency})
+                }
+                _ => {
+                    let team = match self.0 {
+                        Action::Withdraw => false,
+                        Action::Reimburse => {
+                            bilibi_people_workforce::authorization::allowed(
+                                connection,
+                                scope,
+                                input.company_id,
+                                APPROVE,
+                            )
+                            .await
+                        }
+                        _ => true,
+                    };
+                    let rows = if !team && matches!(self.0, Action::Reimburse) {
+                        claims
+                            .own_payments_on(
+                                client.transaction().ok_or(Error::Internal)?,
+                                scope,
+                                input.company_id,
+                                Some(input.id()?),
+                            )
+                            .await
+                    } else {
+                        claims
+                            .requests_on(
+                                connection,
+                                scope,
+                                input.company_id,
+                                team,
+                                "",
+                                None,
+                                Some(input.id()?),
+                            )
+                            .await
+                    }
+                    .map_err(refusal)?;
                     let row = rows.first().ok_or(Error::NotFound)?;
                     let expected = if matches!(self.0, Action::Reimburse) {
                         "approved"
@@ -231,6 +323,44 @@ impl WriteHandler for Write {
                     };
                     if row.request.status != expected {
                         return Err(refusal(ClaimsError::NotDecidable));
+                    }
+                    if matches!(self.0, Action::Approve | Action::Reject)
+                        && (row.request.approval_pending || row.request.approval_request.is_some())
+                    {
+                        return Err(refusal(ClaimsError::NotDecidable));
+                    }
+                    if matches!(self.0, Action::Approve | Action::Reject | Action::Reimburse) {
+                        let linked = claims
+                            .workforce
+                            .linked_employee(connection, scope, input.company_id)
+                            .await
+                            .map_err(ClaimsError::from)
+                            .map_err(refusal)?;
+                        if row.request.is_own(scope.user(), linked) {
+                            if !matches!(self.0, Action::Reimburse)
+                                || !row.request.allows_self_payment(
+                                    claims
+                                        .requires_approval_on(
+                                            client.transaction().ok_or(Error::Internal)?,
+                                            scope,
+                                            input.company_id,
+                                        )
+                                        .await
+                                        .map_err(refusal)?,
+                                )
+                            {
+                                return Err(refusal(ClaimsError::OwnClaim));
+                            }
+                            let me = claims
+                                .workforce
+                                .self_employee(connection, scope, input.company_id)
+                                .await
+                                .map_err(ClaimsError::from)
+                                .map_err(refusal)?;
+                            if me.employee_id != row.request.employee_id {
+                                return Err(refusal(ClaimsError::OwnClaim));
+                            }
+                        }
                     }
                     match self.0 {
                         Action::Approve => {
@@ -252,7 +382,28 @@ impl WriteHandler for Write {
                         }
                         _ => {}
                     }
-                    json!(row)
+                    if matches!(self.0, Action::Withdraw)
+                        && row.request.approval_pending
+                        && scope.impersonator().is_some()
+                    {
+                        return Err(bilibi_agent_api::Error::Forbidden);
+                    }
+                    let mut record = if matches!(self.0, Action::Reimburse) {
+                        row.request.payment_summary()
+                    } else {
+                        json!(row)
+                    };
+                    if let Some(map) = record.as_object_mut() {
+                        for stamp in [
+                            "submitted_by_actor_id",
+                            "decided_by_actor_id",
+                            "withdrawn_by_actor_id",
+                            "reimbursed_by_actor_id",
+                        ] {
+                            map.remove(stamp);
+                        }
+                    }
+                    record
                 }
             };
             Ok(json!({"company_id":input.company_id,"record":facts,"input":value}).into())
@@ -265,11 +416,25 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
+            if scope.impersonator().is_some()
+                && matches!(
+                    self.0,
+                    Action::Submit | Action::Reimburse | Action::PayBatch
+                )
+            {
+                return Err(bilibi_agent_api::Error::Forbidden);
+            }
+            let input = self.0.input(value)?;
             let claims = facade()?;
             let output = match self.0 {
                 Action::Submit => json!(claims
-                    .submit_request_in(tx, scope, input.company_id, &input.request()?)
+                    .submit_request_in(
+                        tx,
+                        scope,
+                        input.company_id,
+                        &input.request()?,
+                        input.requires_approval
+                    )
                     .await
                     .map_err(refusal)?),
                 Action::Withdraw => json!(claims
@@ -307,6 +472,7 @@ impl WriteHandler for Write {
                         crate::workflow::Decision::Reimburse(&input.payment())
                     )
                     .await
+                    .map(crate::PaymentReceipt::individual)
                     .map_err(refusal)?),
                 Action::Handoff => json!(claims
                     .create_handoff_batch_in(
@@ -323,7 +489,8 @@ impl WriteHandler for Write {
                         scope,
                         input.company_id,
                         input.batch()?,
-                        &input.payment()
+                        &input.payment(),
+                        input.batch_balance()?
                     )
                     .await
                     .map_err(refusal)?),
@@ -332,34 +499,45 @@ impl WriteHandler for Write {
         })
     }
 }
-fn schema(required: &[&str]) -> Value {
+fn schema(action: Action, required: &[&str]) -> Value {
     let mut fields = vec!["company_id"];
     fields.extend(required);
-    json!({"type":"object","required":fields,"properties":{
-        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get (your own) or people.claims.request.list (everyone else's)."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
+    let mut schema = json!({"type":"object","required":fields,"properties":{
+        "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get, people.claims.handoff.list (own payments) or people.claims.request.list."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
         "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
-    }})
+    }});
+    match action {
+        Action::Submit => {
+            schema["properties"]["requires_approval"] = json!({"type":"boolean","description":"Use requires_approval from people.claims.my.get."});
+        }
+        Action::PayBatch => {
+            schema["properties"]["unpaid_count"] = json!({"type":"integer","minimum":1,"description":"Confirmed unpaid claim count. Supply with unpaid_total."});
+            schema["properties"]["unpaid_total"] = json!({"type":"string","description":"Confirmed unpaid amount. Supply with unpaid_count."});
+        }
+        _ => {}
+    }
+    schema
 }
 macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[$($required:literal),*] $(, say: [$($say:literal),+])?) => {
-    Operation {key:$key,title:$title,summary:$title,keywords:&["claim" $(, $($say),+)?],capability:$cap,input:||schema(&[$($required),*]),output:||json!({"type":["object","array"]}),handler:Handler::SafeWrite(&Write(Action::$action)),channels:Channels::Every,step_up:&[]}
+    Operation {key:$key,title:$title,summary:$title,keywords:&["claim" $(, $($say),+)?],capability:$cap,input:||schema(Action::$action,&[$($required),*]),output:||json!({"type":["object","array"]}),handler:Handler::SafeWrite(&Write(Action::$action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/claims.agent",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions { operations:&[
     crate::agent_reads::MY,
-    crate::agent_reads::TEAM,
     crate::agent_reads::HANDOFF,
-    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency"], say: ["claim back expenses", "get reimbursed for travel"]),
+    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency","requires_approval"], say: ["claim back expenses", "get reimbursed for travel", "record an expense"]),
     operation!("people.claims.request.withdraw","Withdraw a claim",Withdraw,SUBMIT,["request_id"]),
     operation!("people.claims.request.approve","Approve a claim",Approve,APPROVE,["request_id"], say: ["approve an expense claim"]),
     operation!("people.claims.request.reject","Reject a claim",Reject,APPROVE,["request_id","decision_reason"]),
     operation!("people.claims.request.reimburse","Mark a claim reimbursed",Reimburse,REIMBURSE,["request_id"]),
     operation!("people.claims.handoff.create","Create a claim hand-off batch",Handoff,REIMBURSE,["currency"]),
-    operation!("people.claims.handoff.reimburse","Mark a claim batch reimbursed",PayBatch,REIMBURSE,["batch_id"]),
+    operation!("people.claims.handoff.reimburse","Mark a claim batch reimbursed",PayBatch,REIMBURSE,["batch_id","unpaid_count","unpaid_total"]),
 ], guides:&[] }) }
 
 pub(super) fn page_error(error: bilibi_agent_api::Error) -> ClaimsError {
     match error {
         bilibi_agent_api::Error::Forbidden => ClaimsError::Unauthorized,
         bilibi_agent_api::Error::NotFound => ClaimsError::NotFound,
+        bilibi_agent_api::Error::Backend(Error::Conflict) => ClaimsError::NotDecidable,
         bilibi_agent_api::Error::InvalidInput(fields) => {
             for candidate in [
                 ClaimsError::PossibleDuplicate,
@@ -380,6 +558,8 @@ pub(super) fn page_error(error: bilibi_agent_api::Error) -> ClaimsError {
                 ClaimsError::OwnClaim,
                 ClaimsError::NothingToHandOff,
                 ClaimsError::NothingToReimburse,
+                ClaimsError::BatchBalanceChanged,
+                ClaimsError::ApprovalModeChanged,
             ] {
                 if fields
                     .values()

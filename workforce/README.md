@@ -120,10 +120,10 @@ handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the s
 The Authz domain is `people` ("People domain modules"); every People
 module's keys live under it. `view` and `manage` are verbs Base declares.
 Workforce also contributes the built-in `People manager` (`people_manager`,
-`PEOPLE_MANAGER_ROLE`) system role. `people/leave` and `people/claims` extend
-it with leave and claim approval and team-claim capabilities so `Staff` keeps
-only self-service leave and claim access. `people/attendance` extends it with
-missed-punch approval and `workflow.approvals.view`.
+`PEOPLE_MANAGER_ROLE`) system role. `people/leave` extends it with leave
+approval capabilities and `people/attendance` extends it with missed-punch
+approval and `workflow.approvals.view`. See [Claims authorization](../claims/README.md#authorization)
+for the Claims role grants.
 
 ### Self-service
 
@@ -444,4 +444,4 @@ An AI does a job for a person through the same screens the person has. Each Peop
 - **Point each write's id at the read that gives it**, in the input description.
 - A page that opens with a permission to approve or manage uses `PageRead::opened_by` and names an operation of the same contribution holding that permission.
 
-`fixtures/walkthrough/src/people_reads.rs` opens every read with and without permission, and carries a leave request and a claim from submission to approval using only what the reads answer. Add a new read to its list.
+`fixtures/walkthrough/src/people_reads.rs` opens every read with and without permission. It follows a leave request from submission to approval and exercises [both Claims submission modes](../claims/README.md#requests-and-decisions). Add a new read to its list.

@@ -1,7 +1,7 @@
 //! Bilimbi Claims.Web.OperationsLive: decisions, reimbursement and hand-off.
 use crate::{
-    AssignableEmployee, Claims, ClaimsError, HandoffBatch, HandoffWaiting, QueueClaim, APPROVE,
-    REIMBURSE,
+    handoff::HandoffPayment, AssignableEmployee, Claims, ClaimsError, HandoffWaiting, QueueClaim,
+    APPROVE, REIMBURSE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -27,7 +27,9 @@ pub(crate) const SERVICE: &str = "people/claims.pages";
 const PATH: &str = "/people/claims";
 #[path = "operations_web/decisions.rs"]
 mod decisions;
-use decisions::{selection_refusal, Action, Pending, Selection, Subject};
+use decisions::{
+    selection_refusal, status_badge, status_label, Action, Pending, Selection, Subject,
+};
 
 const FORBIDDEN_ACTION: &str = "do that for this company";
 struct Core {
@@ -99,7 +101,14 @@ fn columns(id: &str, fields: &[(&str, &str)]) -> Result<ListColumns> {
         id,
         fields
             .iter()
-            .map(|(id, label)| BuiltinColumn::new(id, label))
+            .map(|(key, label)| {
+                let col = BuiltinColumn::new(key, label);
+                if matches!(*key, "claimed" | "approved" | "count" | "total") {
+                    col.right()
+                } else {
+                    col
+                }
+            })
             .collect(),
     )
     .map_err(|_| Error::Internal)
@@ -129,17 +138,24 @@ struct Operations {
     waiting_columns: ListColumns,
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
+    requires_approval: bool,
+    impersonating: bool,
+    can_handoff: bool,
+    can_vote: bool,
     can_reimburse: bool,
     can_review: bool,
+    can_view_workflow: bool,
+    can_open_rules: bool,
     actor_id: i64,
-    approvers: Vec<String>,
+    linked_employee: Option<i64>,
+    payment_employee: Option<i64>,
     submission: crate::submission::Submission,
     record: Option<i64>,
     workspace: bool,
 
     rows: Vec<QueueClaim>,
     employees: Vec<AssignableEmployee>,
-    batches: Vec<HandoffBatch>,
+    batches: Vec<HandoffPayment>,
     waiting: Vec<HandoffWaiting>,
     selection: Option<Selection>,
     pending: Option<Pending>,
@@ -163,7 +179,8 @@ impl Operations {
             core,
             can_review: false,
             actor_id: 0,
-            approvers: vec![],
+            linked_employee: None,
+            payment_employee: None,
             record: params::positive_id(query.get("id").map(String::as_str)),
             workspace: false,
             list: ListState::parse(query, spec()?).map_err(|_| Error::Internal)?,
@@ -172,8 +189,8 @@ impl Operations {
                 "claim-batches-list",
                 &[
                     ("batch", "Batch"),
-                    ("count", "Claims"),
-                    ("total", "Total"),
+                    ("count", "Unpaid claims"),
+                    ("total", "Amount due"),
                     ("created", "Created"),
                 ],
             )?,
@@ -187,7 +204,13 @@ impl Operations {
             )?,
             companies: vec![],
             company: None,
+            requires_approval: false,
+            impersonating: false,
+            can_handoff: false,
+            can_vote: false,
             can_reimburse: false,
+            can_view_workflow: false,
+            can_open_rules: false,
             rows: vec![],
             employees: vec![],
             batches: vec![],
@@ -216,7 +239,7 @@ impl Operations {
         self.pending = None;
         self.values.clear();
     }
-    fn message(&mut self, kind: StatusKind, message: &str) {
+    pub(super) fn message(&mut self, kind: StatusKind, message: &str) {
         self.flash = Some((kind, message.into()));
     }
     fn flash(&self) -> FlashMap<'_> {
@@ -229,54 +252,96 @@ impl Operations {
         }
         flash
     }
-    async fn load(&mut self, db: &Db, scope: &Scope) -> Result<()> {
-        let client = db.get().await?;
+    async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.actor_id = scope.user();
-        self.approvers.clear();
+        self.impersonating = scope.impersonator().is_some();
+        self.linked_employee = None;
+        self.payment_employee = None;
         let current = scope.current_company().map(|id| id.get());
-        self.companies =
-            match authorization::company_choices(&**client, scope, crate::SUBMIT, current).await {
-                Ok(rows) => rows,
-                Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
-                Err(_) => vec![],
-            };
-        let review = match authorization::company_choices(&**client, scope, APPROVE, current).await
         {
-            Ok(rows) => rows,
-            Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
-            Err(_) => vec![],
-        };
-        for c in review {
-            if !self.companies.iter().any(|r| r.id == c.id) {
-                self.companies.push(c);
+            let client = db.get().await?;
+            self.companies.clear();
+            for capability in [crate::SUBMIT, APPROVE, REIMBURSE] {
+                match authorization::company_choices(&**client, scope, capability, current).await {
+                    Ok(rows) => {
+                        for c in rows {
+                            if !self.companies.iter().any(|r| r.id == c.id) {
+                                self.companies.push(c);
+                            }
+                        }
+                    }
+                    Err(bilibi_people_workforce::WorkforceError::Failed(e)) => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            self.company = self
+                .companies
+                .iter()
+                .find(|c| Some(c.id) == current)
+                .cloned();
+            if let Some(c) = &self.company {
+                self.can_review = authorization::allowed(&**client, scope, c.id, APPROVE).await;
+                self.can_handoff = authorization::allowed(&**client, scope, c.id, REIMBURSE).await;
+                self.can_reimburse = scope.impersonator().is_none() && self.can_handoff;
+                if !c.archived && (self.can_review || self.can_reimburse) {
+                    self.linked_employee = self
+                        .core
+                        .claims
+                        .workforce
+                        .linked_employee(&**client, scope, c.id)
+                        .await
+                        .map_err(|error| match error {
+                            bilibi_people_workforce::WorkforceError::Failed(error) => error,
+                            _ => Error::Internal,
+                        })?;
+                }
+                if self.can_reimburse && self.linked_employee.is_some() {
+                    self.payment_employee = self
+                        .core
+                        .claims
+                        .workforce
+                        .self_employee(&**client, scope, c.id)
+                        .await
+                        .ok()
+                        .map(|employee| employee.employee_id);
+                }
+                self.can_view_workflow =
+                    authorization::allowed(&**client, scope, c.id, "workflow.approvals.view").await;
+                self.can_open_rules = self.can_view_workflow
+                    && authorization::allowed(&**client, scope, c.id, crate::APPROVAL_MANAGE).await;
+                self.display =
+                    bilibi_datetime::DisplayPolicy::new(self.core.claims.settings.clone())
+                        .display(
+                            &**client,
+                            scope,
+                            Some(
+                                bilibi_party_ids::OrganisationId::new(c.id)
+                                    .map_err(|_| Error::Invalid)?,
+                            ),
+                            "en",
+                        )
+                        .await?;
+            } else {
+                self.can_review = false;
+                self.can_handoff = false;
+                self.can_reimburse = false;
+                self.can_view_workflow = false;
+                self.can_open_rules = false;
             }
         }
-        self.company = self
-            .companies
-            .iter()
-            .find(|c| Some(c.id) == current)
-            .cloned();
-        self.can_review = if let Some(c) = &self.company {
-            authorization::allowed(&**client, scope, c.id, APPROVE).await
+        self.requires_approval = if let Some(c) = &self.company {
+            self.core
+                .claims
+                .requires_approval(db, scope, c.id)
+                .await
+                .unwrap_or(true)
         } else {
             false
         };
-        self.can_reimburse = if let Some(c) = &self.company {
-            authorization::allowed(&**client, scope, c.id, REIMBURSE).await
-        } else {
-            false
-        };
-        if let Some(c) = &self.company {
-            self.display = bilibi_datetime::DisplayPolicy::new(self.core.claims.settings.clone())
-                .display(
-                    &**client,
-                    scope,
-                    Some(bilibi_party_ids::OrganisationId::new(c.id).map_err(|_| Error::Invalid)?),
-                    "en",
-                )
-                .await?;
-        }
-        self.submission.load(db, scope).await?;
+        self.submission
+            .load(db, scope, self.requires_approval)
+            .await?;
+        self.can_vote = false;
         self.rows.clear();
         self.employees.clear();
         self.batches.clear();
@@ -298,27 +363,57 @@ impl Operations {
                     .filters
                     .insert("employee_id".into(), String::new());
             }
-            let loaded = self
-                .core
-                .claims
-                .requests(
-                    db,
-                    scope,
-                    company,
-                    if self.record.is_some() {
-                        self.can_review
-                    } else {
-                        team
-                    },
-                    self.tab(),
-                    params::positive_id(self.list.filters.get("employee_id").map(String::as_str)),
-                    self.record,
-                )
-                .await;
+            if self.payment_only() {
+                self.list.filters.insert("status".into(), String::new());
+            }
+            let loaded = if self.payment_only() {
+                self.core
+                    .claims
+                    .own_payments(db, scope, company)
+                    .await
+                    .map(|mut rows| {
+                        rows.retain(|r| self.tab().is_empty() || self.tab() == r.request.status);
+                        rows
+                    })
+            } else {
+                self.core
+                    .claims
+                    .requests(
+                        db,
+                        scope,
+                        company,
+                        if self.record.is_some() {
+                            self.can_review
+                        } else {
+                            team
+                        },
+                        self.tab(),
+                        params::positive_id(
+                            self.list.filters.get("employee_id").map(String::as_str),
+                        ),
+                        self.record,
+                    )
+                    .await
+            };
             match loaded {
                 Ok(rows) => self.rows = rows,
                 Err(ClaimsError::Failed(e)) => return Err(e),
                 Err(e) => self.refused(e),
+            }
+            if self.record.is_some() {
+                if let Some(id) = self
+                    .rows
+                    .first()
+                    .filter(|r| r.request.approval_pending && self.can_decide(r))
+                    .and_then(|r| r.request.approval_request)
+                {
+                    self.can_vote = self
+                        .core
+                        .claims
+                        .approval_vote_target(db, scope, id)
+                        .await
+                        .is_some();
+                }
             }
             if team && self.record.is_none() {
                 match self
@@ -332,7 +427,7 @@ impl Operations {
                     Err(e) => self.refused(e),
                 }
             }
-            if self.can_review && self.can_reimburse && self.record.is_none() {
+            if self.can_handoff && self.record.is_none() {
                 self.waiting = self
                     .core
                     .claims
@@ -342,42 +437,7 @@ impl Operations {
                 self.batches = self
                     .core
                     .claims
-                    .handoff_batches(db, scope, company)
-                    .await
-                    .unwrap_or_default();
-            }
-            if self.record.is_some() {
-                if let Some(row) = self.rows.first() {
-                    if row.request.status == "submitted" && !self.can_decide(row) {
-                        self.approvers = self
-                            .core
-                            .claims
-                            .workforce
-                            .approvers(
-                                &**client,
-                                scope,
-                                company,
-                                APPROVE,
-                                Some(row.request.submitted_by_actor_id),
-                                Some(row.request.employee_id),
-                            )
-                            .await
-                            .unwrap_or_default();
-                    }
-                }
-            } else if !self.can_review {
-                self.approvers = self
-                    .core
-                    .claims
-                    .workforce
-                    .approvers(
-                        &**client,
-                        scope,
-                        company,
-                        APPROVE,
-                        Some(scope.user()),
-                        self.submission.own_id(),
-                    )
+                    .handoff_payments(db, scope, company)
                     .await
                     .unwrap_or_default();
             }
@@ -389,11 +449,38 @@ impl Operations {
             .or(self.selection.as_ref());
         if selected.is_some_and(|selection| {
             self.company.as_ref().map(|c| c.id) != Some(selection.company)
-                || !self.can_review
-                || selection.action.capability() == REIMBURSE && !self.can_reimburse
+                || match &selection.subject {
+                    Subject::Claim(previous) => !self.rows.iter().any(|current| {
+                        current.request.id == previous.request.id
+                            && current.request.status == previous.request.status
+                            && match selection.action {
+                                Action::Reimburse => self.can_reimburse_row(current),
+                                _ => self.can_decide(current),
+                            }
+                    }),
+                    Subject::Batch(batch) => !self.batches.iter().any(|b| b == batch),
+                    Subject::Currency(currency) => {
+                        !self.waiting.iter().any(|w| w.currency == *currency)
+                    }
+                }
+                || (selection.action.capability() == APPROVE && !self.can_review)
+                || (selection.action.capability() == REIMBURSE
+                    && (!self.can_handoff
+                        || (!self.can_reimburse
+                            && !matches!(selection.subject, Subject::Currency(_)))))
         }) {
+            // A settled batch may have left a payment-only queue entirely.
+            let stale_batch = selected.is_some_and(|s| {
+                matches!(s.subject, Subject::Batch(_))
+                    && self.can_reimburse
+                    && self.company.as_ref().map(|c| c.id) == Some(s.company)
+            });
             self.clear();
-            self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
+            if stale_batch {
+                self.refused(ClaimsError::BatchBalanceChanged);
+            } else {
+                self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
+            }
         }
         Ok(())
     }
@@ -416,48 +503,14 @@ impl Operations {
             return Ok(false);
         };
         let client = db.get().await?;
-        let allowed = authorization::allowed(&**client, scope, company, APPROVE).await
-            && authorization::allowed(&**client, scope, company, capability).await;
+        let allowed = authorization::allowed(&**client, scope, company, capability).await;
         if !allowed {
             self.clear();
             self.message(StatusKind::Error, refusal);
         }
         Ok(allowed)
     }
-    /// Why a typed approved amount is finer than the claim's currency, said
-    /// before the confirmation rather than after it.
-    async fn finer_than_currency(
-        &self,
-        db: &Db,
-        scope: &Scope,
-    ) -> Result<Option<bilibi_currency::TooManyDecimals>> {
-        let Some(Selection {
-            action: Action::Approve,
-            subject: Subject::Claim(row),
-            ..
-        }) = &self.selection
-        else {
-            return Ok(None);
-        };
-        let Ok(typed) = self.value("approved_amount").trim().parse::<Decimal>() else {
-            return Ok(None);
-        };
-        if typed == row.request.amount {
-            return Ok(None);
-        }
-        let client = db.get().await?;
-        let places = self
-            .core
-            .claims
-            .places(&**client, scope, &row.request.currency)
-            .await
-            .map_err(|_| Error::Internal)?;
-        Ok(places
-            .unwrap_or(bilibi_currency::Places::UNIT_PRICE)
-            .check(typed)
-            .err())
-    }
-    fn refused(&mut self, error: ClaimsError) {
+    pub(super) fn refused(&mut self, error: ClaimsError) {
         let text: String = match error {
             ClaimsError::OwnClaim => "You cannot act on your own claim.".into(),
             ClaimsError::NotDecidable => {
@@ -467,6 +520,7 @@ impl Operations {
                 "No approved claims in that currency are waiting.".into()
             }
             ClaimsError::NothingToReimburse => "No approved claims are left in this batch.".into(),
+            ClaimsError::BatchBalanceChanged => error.to_string(),
             ClaimsError::NotFound => "That record is no longer available.".into(),
             ClaimsError::Unauthorized => bilibi_ui::forbidden("do that for this company's claims"),
             ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
@@ -474,7 +528,7 @@ impl Operations {
                 "Enter a reason for this decision.".into()
             }
             ClaimsError::Invalid(errors) if errors.iter().any(|e| e.field == "approved_amount") => {
-                "Check the approved amount: up to the claim.".into()
+                "Enter an amount between zero and the claimed amount.".into()
             }
             ClaimsError::Invalid(_) => "Check the values entered.".into(),
             _ => "The action could not be completed.".into(),
@@ -563,6 +617,7 @@ impl Operations {
                                 company: c.id,
                                 action: Action::Batch,
                                 subject: Subject::Currency(value.into()),
+                                vote: None,
                             },
                             values: HashMap::new(),
                         });
@@ -586,7 +641,7 @@ impl Operations {
                 let subject = if event == "reimburse_batch" {
                     self.batches
                         .iter()
-                        .find(|b| Some(b.id) == id)
+                        .find(|b| Some(b.id) == id && b.unpaid_count > 0)
                         .cloned()
                         .map(Subject::Batch)
                 } else {
@@ -604,122 +659,60 @@ impl Operations {
                         .cloned()
                         .map(|row| Subject::Claim(Box::new(row)))
                 };
-                if let (Some(subject), Some(c), Some(action)) = (subject, &self.company, action) {
+                if let (Some(subject), Some(c), Some(action)) =
+                    (subject, self.company.as_ref().map(|c| c.id), action)
+                {
+                    let vote = match &subject {
+                        Subject::Claim(row)
+                            if matches!(action, Action::Approve | Action::Reject) =>
+                        {
+                            if !self.can_decide(row) {
+                                self.message(StatusKind::Error, &selection_refusal(event));
+                                return Ok(());
+                            }
+                            match row.request.approval_request {
+                                Some(id) if row.request.approval_pending => {
+                                    let Some(target) =
+                                        self.core.claims.approval_vote_target(db, scope, id).await
+                                    else {
+                                        self.message(StatusKind::Error, "No approval decision is available to you for this claim.");
+                                        return Ok(());
+                                    };
+                                    Some(target)
+                                }
+                                None if !row.request.approval_pending => None,
+                                _ => {
+                                    self.message(StatusKind::Error, &selection_refusal(event));
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        Subject::Claim(row) if !self.can_reimburse_row(row) => {
+                            self.message(StatusKind::Error, &selection_refusal(event));
+                            return Ok(());
+                        }
+                        _ => None,
+                    };
                     self.selection = Some(Selection {
-                        company: c.id,
+                        company: c,
                         action,
                         subject,
+                        vote,
                     });
                 } else {
                     self.message(StatusKind::Error, &selection_refusal(event));
                 }
             }
-            "review" => {
-                if self.pending.is_some() {
-                    return Ok(());
-                }
-                self.values = params::form_values_checked(payload, "decision", params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?;
-                if let Some(selection) = self.selection.clone() {
-                    if matches!(selection.action, Action::Reject)
-                        && self.value("decision_reason").trim().is_empty()
-                    {
-                        self.message(
-                            StatusKind::Error,
-                            "Enter a reason before rejecting a claim.",
-                        );
-                    } else if matches!(selection.action, Action::Approve)
-                        && !self.value("approved_amount").trim().is_empty()
-                        && self.value("approved_amount").parse::<Decimal>().is_err()
-                    {
-                        self.message(
-                            StatusKind::Error,
-                            "Check the approved amount: up to the claim.",
-                        );
-                    } else if let Some(finer) = self.finer_than_currency(db, scope).await? {
-                        self.message(StatusKind::Error, &finer.to_string());
-                    } else {
-                        // An earlier refusal is answered; do not leave it
-                        // beside the confirmation.
-                        self.flash = None;
-                        self.pending = Some(Pending {
-                            selection,
-                            values: self.values.clone(),
-                        });
-                    }
-                }
-            }
-            "confirm" => {
-                if let Some(pending) = self.pending.take() {
-                    self.selection = None;
-                    self.values.clear();
-                    let Pending { selection, values } = pending;
-                    let company = selection.company;
-                    let mut input = serde_json::json!({"company_id":company});
-                    for key in ["approved_amount", "decision_reason", "payment_reference"] {
-                        if let Some(value) = values.get(key).filter(|v| !v.trim().is_empty()) {
-                            input[key] = Value::String(value.clone());
-                        }
-                    }
-                    let (contract, message) = match (selection.action, selection.subject) {
-                        (Action::Approve, Subject::Claim(row)) => {
-                            input["request_id"] = row.request.id.into();
-                            ("people.claims.request.approve", "Claim approved.")
-                        }
-                        (Action::Reject, Subject::Claim(row)) => {
-                            input["request_id"] = row.request.id.into();
-                            ("people.claims.request.reject", "Claim rejected.")
-                        }
-                        (Action::Reimburse, Subject::Claim(row)) => {
-                            input["request_id"] = row.request.id.into();
-                            (
-                                "people.claims.request.reimburse",
-                                "Claim marked reimbursed.",
-                            )
-                        }
-                        (_, Subject::Currency(currency)) => {
-                            input["currency"] = currency.into();
-                            ("people.claims.handoff.create", "Hand-off batch created.")
-                        }
-                        (_, Subject::Batch(batch)) => {
-                            input["batch_id"] = batch.id.into();
-                            (
-                                "people.claims.handoff.reimburse",
-                                "Batch marked reimbursed.",
-                            )
-                        }
-                        _ => return Ok(()),
-                    };
-                    let result = self
-                        .core
-                        .contracts
-                        .submit(
-                            db,
-                            &bilibi_agent_api::page::Call {
-                                scope,
-                                credential,
-                                service: SERVICE,
-                                event: "confirm",
-                                contract,
-                            },
-                            input,
-                        )
-                        .await
-                        .map_err(crate::agent::page_error);
-                    match result {
-                        Ok(_) => self.message(StatusKind::Success, message),
-                        Err(error) => self.refused(error),
-                    }
-                }
-            }
+            "review" => self.review_decision(db, scope, payload).await?,
+            "confirm" => self.confirm_decision(db, scope, credential).await?,
             _ => {}
         }
         Ok(())
     }
-    fn value(&self, key: &str) -> &str {
+    pub(super) fn value(&self, key: &str) -> &str {
         self.values.get(key).map_or("", String::as_str)
     }
-    fn moment(&self, id: String, value: Option<&str>) -> Result<Html> {
+    pub(super) fn moment(&self, id: String, value: Option<&str>) -> Result<Html> {
         let Some(instant) = value.and_then(|s| s.parse::<jiff::Timestamp>().ok()) else {
             return Ok(Html::text("—"));
         };
@@ -739,7 +732,38 @@ impl Operations {
             ),
         })
     }
+    fn payment_only(&self) -> bool {
+        self.record.is_none()
+            && self.can_handoff
+            && !self.can_review
+            && !self.submission.available()
+    }
+
     fn queue(&self) -> Result<Html> {
+        if self.payment_only() {
+            let layout = columns(
+                "claims-to-pay",
+                &[("claim", "Claim"), ("approved", "Amount")],
+            )?;
+            let mut rows = Vec::new();
+            for claim in &self.rows {
+                let r = &claim.request;
+                let mut row = FlexRow::new(format!("claim-row-{}", r.id))
+                    .slot("claim", Html::text(&format!("Claim #{}", r.id)))
+                    .slot(
+                        "approved",
+                        Html::text(&format!("{} {}", money(r.approved_amount), r.currency)),
+                    );
+                row.actions = self.claim_actions(claim)?;
+                rows.push(row);
+            }
+            let mut table = FlexTable::new("claim-queue-table", layout.flex_columns(), rows)
+                .phone_columns(&["claim", "approved"]);
+            table.actions = true;
+            table.event = "grid";
+            table.zoom = self.columns.zoom;
+            return render(&table);
+        }
         let compact = self.columns.mode() == bilibi_ui::RowMode::Compact;
         let rows = self
             .rows
@@ -774,13 +798,19 @@ impl Operations {
                             ),
                         })?,
                     )
-                    .slot("status", Html::text(&r.status))
-                    .slot("date", Html::text(&r.incurred_on.to_string()))
+                    .slot("status", status_badge(&r.status)?)
+                    .slot("date", render(&QueueValue(r.incurred_on.to_string()))?)
                     .slot(
                         "claimed",
-                        Html::text(&format!("{} {}", r.amount, r.currency)),
+                        render(&QueueValue(format!("{} {}", r.amount, r.currency)))?,
                     )
-                    .slot("approved", Html::text(&money(r.approved_amount)))
+                    .slot(
+                        "approved",
+                        render(&QueueValue(r.approved_amount.map_or_else(
+                            || "—".into(),
+                            |amount| format!("{amount} {}", r.currency),
+                        )))?,
+                    )
                     .slot(
                         "receipt",
                         Html::text(r.receipt_number.as_deref().unwrap_or("—")),
@@ -789,7 +819,7 @@ impl Operations {
                         "batch",
                         Html::text(
                             &r.handoff_batch_id
-                                .map_or_else(|| "—".into(), |id| id.to_string()),
+                                .map_or_else(|| "—".into(), |id| format!("#{id}")),
                         ),
                     )
                     .slot(
@@ -801,106 +831,23 @@ impl Operations {
                 Ok(item)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut table = FlexTable::new("claim-queue-table", self.columns.flex_columns(), rows);
+        let mut table = FlexTable::new("claim-queue-table", self.columns.flex_columns(), rows)
+            .phone_columns(&["claim", "status", "claimed", "approved", "employee", "date"]);
         table.event = "grid";
         table.zoom = self.columns.zoom;
         table.suggestions = self.columns.flex_suggestions();
         table.actions = true;
         table.empty = Some(TableEmpty::State(
-            EmptyState::missing("No claims match these filters.", "").id("claim-queue-empty"),
-        ));
-        render(&table)
-    }
-    fn batch_table(&self) -> Result<Html> {
-        if !self.can_reimburse {
-            return render(
-                &EmptyState::forbidden("view hand-off batches").id("claim-batches-forbidden"),
-            );
-        }
-        let rows = self
-            .batches
-            .iter()
-            .map(|batch| {
-                let mut actions = render(&Button {
-                    id: &format!("claim-batch-download-{}", batch.id),
-                    href: &format!(
-                        "/people/claims/handoff/{}/{}",
-                        self.company.as_ref().map_or(0, |c| c.id),
-                        batch.id
-                    ),
-                    body: Html::text(&format!("Download claim-handoff-{}.csv", batch.id)),
-                    ..Button::default()
-                })?;
-                actions.push(&action(
-                    "reimburse_batch",
-                    "Mark reimbursed",
-                    &batch.id.to_string(),
-                )?);
-                let mut row = FlexRow::new(format!("claim-batch-{}", batch.id))
-                    .slot("batch", Html::text(&format!("Batch {}", batch.id)))
-                    .slot("count", Html::text(&batch.request_count.to_string()))
-                    .slot(
-                        "total",
-                        Html::text(&format!("{} {}", batch.total_amount, batch.currency)),
-                    )
-                    .slot(
-                        "created",
-                        self.moment(
-                            format!("claim-batch-created-{}", batch.id),
-                            Some(&batch.created_at),
-                        )?,
-                    );
-                row.actions = actions;
-                Ok(row)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut table = FlexTable::new(
-            "claim-batches-list",
-            self.batches_columns.flex_columns(),
-            rows,
-        );
-        table.event = "batches_grid";
-        table.zoom = self.batches_columns.zoom;
-        table.suggestions = self.batches_columns.flex_suggestions();
-        table.actions = true;
-        table.empty = Some(TableEmpty::State(
             EmptyState::missing(
-                "No hand-off batches have been created for this company.",
+                if self.tab().is_empty() && self.list.filters["employee_id"].is_empty() {
+                    "No claims yet."
+                } else {
+                    "No claims match these filters."
+                },
                 "",
             )
-            .id("claim-batches-empty"),
+            .id("claim-queue-empty"),
         ));
-        render(&table)
-    }
-    fn waiting_table(&self) -> Result<Html> {
-        if !self.can_review || !self.can_reimburse || self.waiting.is_empty() {
-            return Ok(Html::EMPTY);
-        }
-        let rows = self
-            .waiting
-            .iter()
-            .map(|w| {
-                let mut row = FlexRow::new(&w.currency)
-                    .slot("currency", Html::text(&w.currency))
-                    .slot("count", Html::text(&w.request_count.to_string()))
-                    .slot("total", Html::text(&w.total_amount.to_string()));
-                row.actions = action(
-                    "handoff",
-                    &format!("Create {} hand-off batch", w.currency),
-                    &w.currency,
-                )?;
-                Ok(row)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut table = FlexTable::new(
-            "claim-handoff-waiting",
-            self.waiting_columns.flex_columns(),
-            rows,
-        );
-        table.event = "waiting_grid";
-        table.zoom = self.waiting_columns.zoom;
-        table.suggestions = self.waiting_columns.flex_suggestions();
-        table.actions = true;
         render(&table)
     }
     fn render(&self) -> Result<String> {
@@ -920,7 +867,11 @@ impl Operations {
             "Status",
             self.tab(),
             std::iter::once(Choice::new("All statuses", ""))
-                .chain(crate::REQUEST_STATUSES.iter().map(|s| Choice::new(*s, *s)))
+                .chain(
+                    crate::REQUEST_STATUSES
+                        .iter()
+                        .map(|s| Choice::new(status_label(s), *s)),
+                )
                 .collect(),
         ));
         if self.can_review && self.list.filters["audience"] == "team" {
@@ -939,19 +890,37 @@ impl Operations {
                     .collect(),
             ));
         }
+        let header_actions = match (&self.company, self.record, self.can_open_rules) {
+            (Some(c), None, true) => render(&Button {
+                id: "claims-approval-rules",
+                href: &format!(
+                    "/workflow/approval-rules?case={}&company={}",
+                    crate::approval::CASE_KEY,
+                    c.id
+                ),
+                body: Html::text("Approval rules"),
+                ..Button::default()
+            })?,
+            _ => Html::EMPTY,
+        };
         View {
             flash: self.flash(),
-            subtitle: if self.company.is_some() && self.record.is_none() && !self.can_review {
-                authorization::approver_sentence(&self.approvers, "claims")
-            } else {
-                String::new()
-            },
+            header_actions,
             available: self.company.is_some(),
-            filters: render(&FilterToolbar::new("claims-filters", controls))?,
+            filters: if self.payment_only() {
+                Html::EMPTY
+            } else {
+                render(&FilterToolbar::new("claims-filters", controls))?
+            },
             table: if self.record.is_some() {
                 self.record_view()?
             } else {
                 self.queue()?
+            },
+            record_actions: if self.record.is_some() {
+                self.record_actions()?
+            } else {
+                Html::EMPTY
             },
             empty: render(&EmptyState::missing(
                 "No company is available for claims.",
@@ -967,7 +936,7 @@ impl Operations {
             } else {
                 Html::EMPTY
             },
-            batches: if self.record.is_none() && self.can_review && self.can_reimburse {
+            batches: if self.record.is_none() && self.can_handoff {
                 self.batch_table()?
             } else {
                 Html::EMPTY
@@ -975,6 +944,7 @@ impl Operations {
             truncated: self.record.is_none()
                 && self.list.filters["audience"] == "team"
                 && self.rows.len() >= 500,
+            mine: self.list.filters["audience"] == "mine",
             detail: self.record.is_some(),
             record_id: self.record.map(|id| id.to_string()).unwrap_or_default(),
             dialog: self.dialog()?,
@@ -1007,6 +977,9 @@ impl LiveState<Scope, Error> for Operations {
                     if matches!(
                         kind,
                         "submit_claim"
+                            | "record_claim"
+                            | "confirm_record"
+                            | "cancel_record"
                             | "withdraw_claim"
                             | "confirm_withdraw"
                             | "cancel_withdraw"
@@ -1051,18 +1024,27 @@ fn action(event: &str, label: &str, value: &str) -> Result<Html> {
     })
 }
 #[derive(Template)]
+#[template(
+    source = r#"<span class="whitespace-nowrap">{{ self.0 }}</span>"#,
+    ext = "html"
+)]
+struct QueueValue(String);
+
+#[derive(Template)]
 #[template(path = "operations.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    subtitle: String,
+    header_actions: Html,
     available: bool,
     filters: Html,
     empty: Html,
     table: Html,
+    record_actions: Html,
     submission: Html,
     waiting: Html,
     batches: Html,
     truncated: bool,
+    mine: bool,
     detail: bool,
     record_id: String,
     dialog: Html,
@@ -1071,7 +1053,7 @@ struct View<'a> {
 }
 #[derive(Template)]
 #[template(
-    source = "{% import \"lists.html\" as lists %}{% call lists::record_link(workspace=workspace, kind=\"people/claims\", record_id=row.request.id.to_string(), href=href) %}{{ row.claim_type_name }}{% endcall %}<div> <span class=\"text-ink-muted\">· {{ row.category_name }}</span></div>{% if !compact %}{% if let Some(description) = row.request.description %}<div class=\"text-xs text-ink-muted\">{{ description }}</div>{% endif %}{% if row.request.duplicate_confirmed %}<div class=\"text-xs text-warning-ink\">Submitter confirmed a similar claim.</div>{% endif %}{% endif %}",
+    source = "{% import \"lists.html\" as lists %}{% call lists::record_link(workspace=workspace, kind=\"people/claims\", record_id=row.request.id.to_string(), href=href) %}{{ row.claim_type_name }}{% endcall %}<div> <span class=\"text-ink-muted\">{{ row.category_name }}</span></div>{% if !compact %}{% if let Some(description) = row.request.description %}<div class=\"text-xs text-ink-muted\">{{ description }}</div>{% endif %}{% if row.request.duplicate_confirmed %}<div class=\"text-xs text-warning-ink\">Submitter confirmed a similar claim.</div>{% endif %}{% endif %}",
     ext = "html"
 )]
 struct ClaimCell<'a> {

@@ -4,7 +4,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_claims::{
-    Approval, Claims, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement, Rejection,
+    Claims, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement, APPROVAL_MANAGE,
     APPROVE, REIMBURSE, SUBMIT,
 };
 use bilibi_tenancy::Authentication;
@@ -104,6 +104,27 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
             )),
         )
         .await?;
+    for key in [APPROVAL_MANAGE, "workflow.approvals.view"] {
+        grants
+            .set_direct(
+                db,
+                &admin,
+                MANAGER,
+                key,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
+    crate::claim_review::publish(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let check = |error| {
         eprintln!("PC5 fixture: {error:?}");
@@ -184,24 +205,21 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
             .await
             .map_err(check)?;
         if matches!(status, "approved" | "reimbursed" | "batch") {
-            claims
-                .approve_request(db, &manager, COMPANY, request.id, &Approval::default())
-                .await
-                .map_err(check)?;
+            crate::claim_review::vote(db, services, &manager, COMPANY, request.id, true, "", None)
+                .await?;
         }
         if status == "rejected" {
-            claims
-                .reject_request(
-                    db,
-                    &manager,
-                    COMPANY,
-                    request.id,
-                    &Rejection {
-                        decision_reason: "Outside the policy".into(),
-                    },
-                )
-                .await
-                .map_err(check)?;
+            crate::claim_review::vote(
+                db,
+                services,
+                &manager,
+                COMPANY,
+                request.id,
+                false,
+                "Outside the policy",
+                None,
+            )
+            .await?;
         }
         if status == "reimbursed" {
             claims

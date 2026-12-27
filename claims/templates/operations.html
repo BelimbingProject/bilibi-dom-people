@@ -8,15 +8,17 @@
 {% if detail %}
 {% call workspace::announce(kind="people/claims",record_id=record_id) %}{% endcall %}
 {% call ui::back_link(href="/people/claims") %}Claims{% endcall %}
-{% call ui::header() %}Claim{% endcall %}
+{% call ui::header() %}Claim #{{ record_id }}{% endcall %}
 {% else %}
-{% call ui::header(subtitle=subtitle) %}Claims{% endcall %}
+{% call ui::header(actions=header_actions) %}Claims{% endcall %}
 {% endif %}
 {% if available %}
+{% if mine %}{{ submission }}{% endif %}
 {% if !detail %}{{ filters }}{% endif %}
 {{ table }}
+{% if !record_actions.is_empty() %}{{ record_actions }}{% endif %}
 {% if truncated %}{% call feedback::alert(kind=bilibi_ui::StatusKind::Info) %}Showing the first 500 matching claims, so filter by employee or status to narrow the list.{% endcall %}{% endif %}
-{{ submission }}
+{% if !mine %}{{ submission }}{% endif %}
 {% if !waiting.is_empty() %}{% call ui::section_heading(id="claims-waiting-heading",title="Hand-off") %}{% endcall %}{{ waiting }}{% endif %}
 {% if !batches.is_empty() %}{% call ui::section_heading(id="claims-batches-heading",title="Hand-off batches") %}{% endcall %}{{ batches }}{% endif %}
 {% else %}{{ empty }}{% endif %}

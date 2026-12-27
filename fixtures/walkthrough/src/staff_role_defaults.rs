@@ -467,6 +467,8 @@ async fn run_proof(url: &str) -> Result<()> {
         .map_err(|e| fail(format!("create_policy: {e}")))?;
 
     crate::leave_review::upgrade(db, 1, company).await?;
+    crate::claim_review::publish(db, &services, "dana.admin@example.test", PASSWORD, company)
+        .await?;
     let mut ada_leave_req = NewLeaveRequest::new(leave_type.id, monday, "ada-pending-leave");
     ada_leave_req.reason = Some("Manager conference".into());
     let ada_leave = leave
@@ -508,16 +510,46 @@ async fn run_proof(url: &str) -> Result<()> {
         )
         .await
         .map_err(|e| fail(format!("ada submit_claim 2: {e}")))?;
-    claims
-        .approve_request(
+    crate::claim_review::vote(
+        db,
+        &services,
+        &dana,
+        company,
+        ada_approved_claim.id,
+        true,
+        "",
+        None,
+    )
+    .await?;
+    let engine = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+    let wf = ada_approved_claim.approval_request.ok_or(Error::NotFound)?;
+    let before = engine.approval_history(db, &dana, wf, 0, 1).await?;
+    check(
+        before.request.id == wf && !before.events.is_empty() && !before.summary.is_empty(),
+        "A Claims reviewer can read the request, its events and the expense summary",
+    )?;
+    grants
+        .set_direct(
             db,
-            &dana,
-            company,
-            ada_approved_claim.id,
-            &ClaimApproval::default(),
+            &admin,
+            dana_user,
+            bilibi_people_claims::APPROVE,
+            Some(Direct::Deny),
         )
-        .await
-        .map_err(|e| fail(format!("dana approve_claim: {e}")))?;
+        .await?;
+    check(
+        matches!(
+            engine.approval_history(db, &dana, wf, 0, 1).await,
+            Err(Error::Forbidden)
+        ),
+        "A rule manager loses access to the request and all approval events when review access is revoked",
+    )?;
+    engine
+        .approval_policy(db, &dana, crate::claim_review::CASE, company)
+        .await?;
+    grants
+        .set_direct(db, &admin, dana_user, bilibi_people_claims::APPROVE, None)
+        .await?;
     let existing_batch = claims
         .create_handoff_batch(db, &dana, company, "USD")
         .await
@@ -558,6 +590,7 @@ async fn run_proof(url: &str) -> Result<()> {
     grants.reconcile(db).await?;
 
     crate::leave_review::upgrade(db, 1, company).await?;
+    crate::claim_review::publish(db, &services, "ai@agent.my", PASSWORD, company).await?;
     let sam = login_scope(db, &services, "sam.staff@example.test").await?;
     let ada = login_scope(db, &services, "ada.manager@example.test").await?;
     let dana = login_scope(db, &services, "dana.admin@example.test").await?;
@@ -601,8 +634,14 @@ async fn run_proof(url: &str) -> Result<()> {
                 && !bilibi_authz::holds(&**conn, &ada, bilibi_people_leave::APPROVAL_MANAGE)
                     .await?
                 && !bilibi_authz::holds(&**conn, &sam, bilibi_people_leave::APPROVAL_MANAGE)
+                    .await?
+                && bilibi_authz::holds(&**conn, &dana, bilibi_people_claims::APPROVAL_MANAGE)
+                    .await?
+                && !bilibi_authz::holds(&**conn, &ada, bilibi_people_claims::APPROVAL_MANAGE)
+                    .await?
+                && !bilibi_authz::holds(&**conn, &sam, bilibi_people_claims::APPROVAL_MANAGE)
                     .await?,
-            "only Tenant Owner and Tenant Admin hold people.leave.approval.manage by default",
+            "only Tenant Owner and Tenant Admin hold leave and claims approval.manage by default",
         )?;
         check(
             bilibi_authz::holds(&**conn, &ada, "workflow.approvals.view").await?
@@ -701,17 +740,13 @@ async fn run_proof(url: &str) -> Result<()> {
         .await
         .map_err(fail)?["result"]
         .clone();
-    let claim_approvers: Vec<&str> = my_claims["approvers"]
-        .as_array()
-        .ok_or_else(|| fail("people.claims.my.get missing approvers"))?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
     check(
-        claim_approvers.first() == Some(&"Ada Manager") && !claim_approvers.contains(&"Sam Staff"),
-        format!(
-            "people.claims.my.get ranks supervisor first and excludes self: {claim_approvers:?}"
-        ),
+        my_claims["claims"].as_array().is_some_and(|claims| {
+            claims
+                .iter()
+                .any(|claim| claim["id"] == sam_claim.id && claim["status"] == "submitted")
+        }) && my_claims.get("approvers").is_none(),
+        "Claims Mine shows the pending claim without a company-wide reviewer list",
     )?;
 
     // Rendered HTML of Leave and Claims pages shows who can approve and hides dead controls.
@@ -762,10 +797,9 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        claims_list_html.contains("Ada Manager")
-            && claims_list_html.contains("can approve claims.")
+        !claims_list_html.contains("can approve claims.")
             && !claims_list_html.contains("claims-audience"),
-        "Claims list HTML shows who can approve claims and omits 1-option Audience filter",
+        "Claims list omits the company-wide reviewer list and the single-option Audience filter",
     )?;
 
     let claim_record_path = HashMap::from([("id".into(), sam_claim.id.to_string())]);
@@ -780,10 +814,9 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        sam_claim_record_html.contains("Can approve")
-            && sam_claim_record_html.contains("Ada Manager")
+        !sam_claim_record_html.contains("Can approve")
             && !sam_claim_record_html.contains("event=\"approve\""),
-        "Submitted claim record HTML shows Can approve fact without decision buttons for Staff",
+        "Pending claim record omits unverified reviewer names and decision controls for Staff",
     )?;
 
     // 3. Staff cannot approve leave/claims or read others' claims through any door.
@@ -855,6 +888,10 @@ async fn run_proof(url: &str) -> Result<()> {
                 .approve_request(db, &sam, company, ada_claim.id, &ClaimApproval::default())
                 .await,
             Err(ClaimsError::Unauthorized)
+        ) && matches!(
+            crate::claim_review::vote(db, &services, &sam, company, ada_claim.id, true, "", None)
+                .await,
+            Err(Error::Forbidden)
         ),
         "Staff cannot approve another employee's claim",
     )?;
@@ -893,7 +930,8 @@ async fn run_proof(url: &str) -> Result<()> {
         )?;
     }
 
-    // 4. People manager sees Audience selector, reads team queues, sees independent approvers on own request, and approves Staff's leave & claim.
+    // 4. People manager sees Audience selector, reads team queues, cannot decide an own request, and approves Staff's leave & claim.
+    let team_query = HashMap::from([("audience".into(), "team".into())]);
     let manager_claims_html = render_page(
         db,
         &services,
@@ -901,12 +939,19 @@ async fn run_proof(url: &str) -> Result<()> {
         "list",
         &ada,
         &empty_map,
-        &empty_map,
+        &team_query,
     )
     .await?;
     check(
         manager_claims_html.contains("claims-audience"),
         "People manager sees Audience (Mine / Team) filter on Claims",
+    )?;
+    check(
+        manager_claims_html.contains(&format!(
+            "href=\"/people/claims/{}?company_id={company}\"",
+            sam_claim.id
+        )) && !manager_claims_html.contains(&format!("href=\"/people/claims/{}\"", sam_claim.id)),
+        "The team queue links to the pending claim through its claim cell",
     )?;
     let ada_own_claim_path = HashMap::from([("id".into(), ada_claim.id.to_string())]);
     let ada_own_claim_html = render_page(
@@ -920,10 +965,23 @@ async fn run_proof(url: &str) -> Result<()> {
     )
     .await?;
     check(
-        ada_own_claim_html.contains("Can approve")
-            && ada_own_claim_html.contains("Dana Admin")
-            && !ada_own_claim_html.contains("Can approve</dt><dd>Ada Manager"),
-        "People manager's own submitted claim shows other approvers (Dana Admin) and excludes self",
+        !ada_own_claim_html.contains("Can approve")
+            && !ada_own_claim_html.contains("event=\"approve\""),
+        "A manager cannot decide their own claim and sees no unverified reviewer names",
+    )?;
+    let actionable = render_page(
+        db,
+        &services,
+        "people/claims.pages",
+        "record",
+        &ada,
+        &claim_record_path,
+        &company_query,
+    )
+    .await?;
+    check(
+        actionable.contains("Approve") && actionable.contains("Reject"),
+        "The reviewer can decide the employee's claim on its record",
     )?;
 
     crate::leave_review::vote(
@@ -973,13 +1031,54 @@ async fn run_proof(url: &str) -> Result<()> {
             && !direct_html.contains("can approve leave requests."),
         "withdrawn rule lets Staff book leave directly without approver noise",
     )?;
+    crate::claim_review::vote(db, &services, &ada, company, sam_claim.id, true, "", None).await?;
     let decided_claim = claims
-        .approve_request(db, &ada, company, sam_claim.id, &ClaimApproval::default())
+        .self_requests(db, &sam, company)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .find(|r| r.id == sam_claim.id)
+        .ok_or(Error::NotFound)?;
+    check(
+        decided_claim.status == "approved"
+            && decided_claim.decided_by_name.as_deref() == Some("Ada Manager"),
+        "People manager approves Staff's claim",
+    )?;
+    crate::claim_review::withdraw(db, &services, "dana.admin@example.test", PASSWORD, company)
+        .await?;
+    let direct_claim_html = render_page(
+        db,
+        &services,
+        "people/claims.pages",
+        "list",
+        &sam,
+        &empty_map,
+        &empty_map,
+    )
+    .await?;
+    let direct_claim = claims
+        .submit_request(
+            db,
+            &sam,
+            company,
+            &NewClaim {
+                claim_type_id: claim_type.id,
+                incurred_on: date(2026, 2, 14),
+                amount: Decimal::new(1200, 2),
+                currency: "USD".into(),
+                description: Some("Direct fare".into()),
+                receipt_number: None,
+                confirm_duplicate: false,
+            },
+        )
         .await
         .map_err(fail)?;
     check(
-        decided_claim.status == "approved",
-        "People manager approves Staff's claim",
+        direct_claim.status == "approved"
+            && direct_claim.decided_by_name.as_deref() == Some("Sam Staff")
+            && direct_claim_html.contains("Record claim")
+            && !direct_claim_html.contains("can approve claims."),
+        "withdrawn rule lets Staff record claims directly without approver noise",
     )?;
     let csv = claims
         .handoff_export(db, &ada, company, existing_batch.id)
@@ -1185,6 +1284,7 @@ async fn seed_browser(url: &str) -> Result<()> {
         .map_err(fail)?;
 
     crate::leave_review::upgrade(db, 1, company).await?;
+    crate::claim_review::publish(db, &services, "ai@agent.my", PASSWORD, company).await?;
     let sam = login_scope(db, &services, "sam.staff@example.test").await?;
     let mut leave_req = NewLeaveRequest::new(leave_type.id, monday, "sam-browser-leave");
     leave_req.reason = Some("Dentist appointment".into());

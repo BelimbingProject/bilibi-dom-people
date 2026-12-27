@@ -111,7 +111,7 @@ impl Claims {
             )
             .await?;
         let saved = self
-            .submit_request_in(&mut tx, scope, company_id, input)
+            .submit_request_in(&mut tx, scope, company_id, input, None)
             .await?;
         tx.commit().await?;
         Ok(saved)
@@ -122,7 +122,11 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
         input: &NewRequest,
+        expected_review: Option<bool>,
     ) -> Result<Request> {
+        if scope.impersonator().is_some() {
+            return Err(ClaimsError::Unauthorized);
+        }
         writable(tx.sql(), scope, company_id).await?;
         let me = self
             .workforce
@@ -183,17 +187,46 @@ impl Claims {
         }
         submission_limits(tx.sql(), scope, company_id, me.employee_id, &input, &policy).await?;
         let confirmed = duplicates(tx.sql(), scope, company_id, me.employee_id, &input).await?;
-        let saved = requests::insert(
-            tx,
-            scope,
-            company_id,
-            me.employee_id,
-            policy.id,
-            input,
-            confirmed,
-        )
-        .await?;
-        Ok(saved)
+        let review = self
+            .requires_approval_on(tx.sql(), scope, company_id)
+            .await?;
+        if expected_review.is_some_and(|expected| expected != review) {
+            return Err(ClaimsError::ApprovalModeChanged);
+        }
+        if review {
+            let submitted = requests::insert_submitted(
+                tx,
+                scope,
+                company_id,
+                me.employee_id,
+                policy.id,
+                input,
+                confirmed,
+            )
+            .await?;
+            let wf_id = crate::approval::submit_in(
+                tx,
+                scope,
+                &self.workflow,
+                submitted.id,
+                submitted.approval_round,
+            )
+            .await?;
+            requests::bind_workflow(tx, scope.tenant(), company_id, submitted, wf_id).await
+        } else {
+            let actor_name = self.account_name(tx.sql(), scope, scope.user()).await?;
+            let saved = requests::insert_approved(
+                tx,
+                scope,
+                (company_id, me.employee_id, policy.id),
+                input,
+                confirmed,
+                actor_name,
+            )
+            .await?;
+            self.publish_claim(tx, scope, company_id, &saved).await?;
+            Ok(saved)
+        }
     }
 
     pub async fn withdraw_request(
@@ -237,6 +270,29 @@ impl Claims {
         if old.status != "submitted" {
             return Err(ClaimsError::NotWithdrawable);
         }
+        if old.approval_pending {
+            if scope.impersonator().is_some() {
+                return Err(ClaimsError::Unauthorized);
+            }
+            let wf_id = old.approval_request.ok_or(ClaimsError::NotWithdrawable)?;
+            let history = self
+                .workflow
+                .approval_history_on(tx.sql(), scope, wf_id, 0, 1)
+                .await?;
+            if !history.can_recall {
+                return Err(ClaimsError::NotWithdrawable);
+            }
+            self.workflow
+                .recall_approval_in(
+                    tx,
+                    scope,
+                    wf_id,
+                    history.request.version,
+                    "Claim withdrawn.",
+                )
+                .await?;
+            return requests::find(tx.sql(), scope.tenant(), company_id, request_id, false).await;
+        }
         let mut new = old.clone();
         new.status = "withdrawn".into();
         new.withdrawn_by_actor_id = Some(scope.user());
@@ -274,7 +330,7 @@ impl Claims {
         company_id: i64,
         request_id: i64,
         input: &Reimbursement,
-    ) -> Result<Request> {
+    ) -> Result<crate::PaymentReceipt> {
         self.decide(
             db,
             scope,
@@ -283,6 +339,7 @@ impl Claims {
             Decision::Reimburse(input),
         )
         .await
+        .map(crate::PaymentReceipt::individual)
     }
     async fn decide(
         &self,
@@ -317,6 +374,9 @@ impl Claims {
         id: i64,
         decision: Decision<'_>,
     ) -> Result<Request> {
+        if matches!(decision, Decision::Reimburse(_)) && scope.impersonator().is_some() {
+            return Err(ClaimsError::Unauthorized);
+        }
         let (capability, from, _action) = match decision {
             Decision::Approve(_) => (APPROVE, "submitted", "people.claims.approve_request"),
             Decision::Reject(_) => (APPROVE, "submitted", "people.claims.reject_request"),
@@ -328,14 +388,38 @@ impl Claims {
         if unlocked.status != from {
             return Err(ClaimsError::NotDecidable);
         }
-        self.refuse_own(tx, scope, company_id, &unlocked, capability)
-            .await?;
+        let legacy_review = matches!(decision, Decision::Approve(_) | Decision::Reject(_));
+        if legacy_review && (unlocked.approval_pending || unlocked.approval_request.is_some()) {
+            return Err(ClaimsError::NotDecidable);
+        }
+        let payment = if legacy_review {
+            self.refuse_own(tx, scope, company_id, &unlocked, capability)
+                .await?;
+            None
+        } else {
+            let requires_approval = self
+                .requires_approval_on(tx.sql(), scope, company_id)
+                .await?;
+            let self_paid = self
+                .prove_payer(tx, scope, company_id, &unlocked, requires_approval)
+                .await?;
+            let payer = self.account_name(tx.sql(), scope, scope.user()).await?;
+            Some((payer, self_paid))
+        };
         let old = requests::find(tx.sql(), scope.tenant(), company_id, id, true).await?;
-        if old.status != from {
+        if old.status != from
+            || (legacy_review && (old.approval_pending || old.approval_request.is_some()))
+        {
             return Err(ClaimsError::NotDecidable);
         }
         let places = self.places(tx.sql(), scope, &old.currency).await?;
-        let new = decision.apply(&old, scope.user(), places)?;
+        let mut new = decision.apply(&old, scope.user(), places)?;
+        if let Some((payer, self_paid)) = payment {
+            new.reimbursed_by_name = Some(payer);
+            new.self_paid = Some(self_paid);
+        } else {
+            new.decided_by_name = Some(self.account_name(tx.sql(), scope, scope.user()).await?);
+        }
         let saved =
             requests::transition(tx, scope.tenant(), company_id, old, new, scope.user()).await?;
         if saved.status != "rejected" {
@@ -343,6 +427,34 @@ impl Claims {
         }
         Ok(saved)
     }
+    pub(super) async fn prove_payer(
+        &self,
+        tx: &Tx<'_>,
+        scope: &Scope,
+        company: i64,
+        request: &Request,
+        requires_approval: bool,
+    ) -> Result<bool> {
+        let linked = self
+            .workforce
+            .owns_employee(tx, scope, company, request.employee_id, REIMBURSE)
+            .await?;
+        let self_paid = request.is_own(scope.user(), linked.then_some(request.employee_id));
+        if self_paid {
+            if !request.allows_self_payment(requires_approval) {
+                return Err(ClaimsError::OwnClaim);
+            }
+            let me = self
+                .workforce
+                .lock_self_employee(tx, scope, company, REIMBURSE)
+                .await?;
+            if me.employee_id != request.employee_id {
+                return Err(ClaimsError::OwnClaim);
+            }
+        }
+        Ok(self_paid)
+    }
+
     pub(crate) async fn refuse_own(
         &self,
         tx: &Tx<'_>,
@@ -557,7 +669,7 @@ impl Claims {
     }
 }
 
-pub(super) enum Decision<'a> {
+pub(crate) enum Decision<'a> {
     Approve(&'a Approval),
     Reject(&'a Rejection),
     Reimburse(&'a Reimbursement),

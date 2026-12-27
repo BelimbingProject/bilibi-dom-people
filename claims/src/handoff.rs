@@ -10,14 +10,55 @@ use serde::Serialize;
 use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PaymentReceipt {
+    pub id: i64,
+    pub paid_count: usize,
+    pub total_amount: Decimal,
+    pub currency: String,
+}
+
+impl PaymentReceipt {
+    pub(super) fn individual(claim: Request) -> Self {
+        Self {
+            id: claim.id,
+            paid_count: 1,
+            // An approved amount is mandatory on paid claims.
+            total_amount: claim.approved_amount.unwrap_or(claim.amount),
+            currency: claim.currency,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HandoffBatch {
     pub id: i64,
     pub currency: String,
     pub request_count: i32,
     pub total_amount: Decimal,
-    pub created_by_actor_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_actor_id: Option<i64>,
     pub created_at: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct HandoffPayment {
+    pub id: i64,
+    pub currency: String,
+    pub unpaid_count: i32,
+    pub unpaid_total: Decimal,
+    pub created_at: String,
+}
+
+pub(super) fn confirm_balance(
+    expected: Option<(i32, Decimal)>,
+    count: i32,
+    total: Decimal,
+) -> Result<()> {
+    if expected.is_some_and(|balance| balance != (count, total)) {
+        return Err(ClaimsError::BatchBalanceChanged);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HandoffWaiting {
     pub currency: String,
@@ -40,6 +81,18 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         created_at: row.get("created_at"),
     }
 }
+// Reviewers and payers can see company totals. This does not grant team
+// claim access, and exporting the underlying rows still requires REIMBURSE.
+async fn authorize_totals(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+) -> Result<()> {
+    if !authorization::allowed(client, scope, company, REIMBURSE).await {
+        authorization::authorize(client, scope, company, APPROVE).await?;
+    }
+    Ok(())
+}
 impl Claims {
     pub async fn handoff_waiting(
         &self,
@@ -57,7 +110,7 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<HandoffWaiting>> {
-        authorization::authorize(client, scope, company_id, APPROVE).await?;
+        authorize_totals(client, scope, company_id).await?;
         Ok(client.query("SELECT currency,count(*) AS count,sum(approved_amount) AS total FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND status='approved' AND handoff_batch_id IS NULL GROUP BY currency ORDER BY currency", &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(|r|HandoffWaiting{currency:r.get("currency"),request_count:r.get("count"),total_amount:r.get("total")}).collect())
     }
     /// Every approved, unbatched claim in exactly one currency. Company lock
@@ -148,17 +201,42 @@ impl Claims {
         company_id: i64,
     ) -> Result<Vec<HandoffBatch>> {
         let client = db.get().await.map_err(Error::from)?;
-        self.handoff_batches_on(&**client, scope, company_id).await
+        Ok(handoff_rows(&**client, scope, company_id, None)
+            .await?
+            .iter()
+            .map(read_batch)
+            .collect())
     }
 
-    pub(super) async fn handoff_batches_on(
+    pub(super) async fn handoff_payments(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+    ) -> Result<Vec<HandoffPayment>> {
+        let client = db.get().await.map_err(Error::from)?;
+        self.handoff_payments_on(&**client, scope, company_id, None)
+            .await
+    }
+
+    pub(super) async fn handoff_payments_on(
         &self,
         client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
-    ) -> Result<Vec<HandoffBatch>> {
-        authorization::authorize(client, scope, company_id, APPROVE).await?;
-        Ok(client.query(&format!("SELECT {BATCH_COLUMNS} FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 ORDER BY id DESC LIMIT 500"), &[&scope.tenant(),&company_id]).await.map_err(Error::from)?.iter().map(read_batch).collect())
+        batch_id: Option<i64>,
+    ) -> Result<Vec<HandoffPayment>> {
+        Ok(handoff_rows(client, scope, company_id, batch_id)
+            .await?
+            .iter()
+            .map(|row| HandoffPayment {
+                id: row.get("id"),
+                currency: row.get("currency"),
+                unpaid_count: row.get("unpaid_count"),
+                unpaid_total: row.get("unpaid_total"),
+                created_at: row.get("created_at"),
+            })
+            .collect())
     }
     /// Re-read stored facts and current statuses; owner reauthorizes each export.
     pub async fn handoff_export(
@@ -184,7 +262,7 @@ impl Claims {
             content: csv(batch_id, &rows),
         })
     }
-    /// Preflight every claim before mutating any; one own claim refuses the batch.
+    /// Prove payment eligibility for every outstanding claim before writing any payment.
     pub async fn reimburse_batch(
         &self,
         db: &mut Db,
@@ -192,7 +270,7 @@ impl Claims {
         company_id: i64,
         batch_id: i64,
         input: &Reimbursement,
-    ) -> Result<Vec<Request>> {
+    ) -> Result<PaymentReceipt> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         let mut tx = self
@@ -203,7 +281,7 @@ impl Claims {
             )
             .await?;
         let result = self
-            .reimburse_batch_in(&mut tx, scope, company_id, batch_id, input)
+            .reimburse_batch_in(&mut tx, scope, company_id, batch_id, input, None)
             .await?;
         tx.commit().await?;
         Ok(result)
@@ -215,7 +293,11 @@ impl Claims {
         company_id: i64,
         batch_id: i64,
         input: &Reimbursement,
-    ) -> Result<Vec<Request>> {
+        expected: Option<(i32, Decimal)>,
+    ) -> Result<PaymentReceipt> {
+        if scope.impersonator().is_some() {
+            return Err(ClaimsError::Unauthorized);
+        }
         writable(tx.sql(), scope, company_id).await?;
         authorization::authorize(tx.sql(), scope, company_id, REIMBURSE).await?;
         if tx.sql().query_opt("SELECT id FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?.is_none() {return Err(ClaimsError::NotFound);}
@@ -227,28 +309,85 @@ impl Claims {
         if claims.is_empty() {
             return Err(ClaimsError::NothingToReimburse);
         }
-        let mut prepared = Vec::with_capacity(claims.len());
-        // Prove every employment before taking any Claims row locks.
-        for claim in &claims {
-            self.refuse_own(tx, scope, company_id, claim, REIMBURSE)
-                .await?;
-        }
+        let requires_approval = self
+            .requires_approval_on(tx.sql(), scope, company_id)
+            .await?;
+        let mut payments = Vec::with_capacity(claims.len());
         for claim in claims {
-            let locked =
-                requests::find(tx.sql(), scope.tenant(), company_id, claim.id, true).await?;
-            let new = workflow::reimbursement(&locked, scope.user(), input)?;
+            let self_paid = self
+                .prove_payer(tx, scope, company_id, &claim, requires_approval)
+                .await?;
+            payments.push((claim.id, self_paid));
+        }
+        let payer = self.account_name(tx.sql(), scope, scope.user()).await?;
+        let mut prepared = Vec::with_capacity(payments.len());
+        for (id, self_paid) in payments {
+            let locked = requests::find(tx.sql(), scope.tenant(), company_id, id, true).await?;
+            let mut new = workflow::reimbursement(&locked, scope.user(), input)?;
+            new.reimbursed_by_name = Some(payer.clone());
+            new.self_paid = Some(self_paid);
             prepared.push((locked, new));
         }
-        let mut done = Vec::with_capacity(prepared.len());
+        let total_amount = prepared
+            .iter()
+            .try_fold(Decimal::ZERO, |total, (_, claim)| {
+                Ok::<_, Error>(total + claim.approved_amount.ok_or(Error::Internal)?)
+            })?;
+        confirm_balance(
+            expected,
+            i32::try_from(prepared.len()).map_err(|_| total_too_large())?,
+            total_amount,
+        )?;
+        let receipt = PaymentReceipt {
+            id: batch_id,
+            paid_count: prepared.len(),
+            total_amount,
+            currency: prepared
+                .first()
+                .ok_or(ClaimsError::NothingToReimburse)?
+                .0
+                .currency
+                .clone(),
+        };
         for (old, new) in prepared {
             let saved =
                 requests::transition(tx, scope.tenant(), company_id, old, new, scope.user())
                     .await?;
             self.publish_claim(tx, scope, company_id, &saved).await?;
-            done.push(saved);
         }
-        Ok(done)
+        Ok(receipt)
     }
+}
+async fn handoff_rows(
+    client: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    batch_id: Option<i64>,
+) -> Result<Vec<tokio_postgres::Row>> {
+    authorize_totals(client, scope, company_id).await?;
+    let reviewer = authorization::allowed(client, scope, company_id, APPROVE).await;
+    Ok(client
+        .query(
+            "SELECT b.id, b.currency, CASE WHEN $3 THEN b.request_count ELSE due.request_count END AS request_count,
+                CASE WHEN $3 THEN b.total_amount ELSE due.total_amount END AS total_amount,
+                due.request_count AS unpaid_count, due.total_amount AS unpaid_total,
+                CASE WHEN $3 THEN b.created_by_actor_id END AS created_by_actor_id,
+                to_char(b.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+         FROM people_claim_handoff_batches b
+         CROSS JOIN LATERAL (
+             SELECT count(*)::integer AS request_count,
+                    coalesce(sum(r.approved_amount), 0) AS total_amount
+             FROM people_claim_submissions r
+             WHERE (r.tenant_id,r.company_id,r.handoff_batch_id)=(b.tenant_id,b.company_id,b.id)
+               AND r.status='approved'
+         ) due
+         WHERE b.tenant_id=$1 AND b.company_id=$2 AND ($4::bigint IS NULL OR b.id=$4)
+           AND ($3 OR $4 IS NOT NULL OR due.request_count > 0)
+         ORDER BY b.id DESC LIMIT 500",
+            &[&scope.tenant(), &company_id, &reviewer, &batch_id],
+        )
+        .await
+        .map_err(Error::from)?)
 }
 fn total_too_large() -> ClaimsError {
     ClaimsError::Invalid(vec![FieldError::new("total_amount", "is too large")])

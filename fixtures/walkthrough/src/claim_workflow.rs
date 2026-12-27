@@ -4,7 +4,7 @@ use bilibi_database::{Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_people_claims::{
     Approval, Claims, ClaimsError, NewCategory, NewClaimType, NewPolicy, NewRequest, Reimbursement,
-    Rejection, APPROVE, REIMBURSE, SUBMIT,
+    APPROVAL_MANAGE, APPROVE, REIMBURSE, SUBMIT,
 };
 use bilibi_people_workforce::{EmploymentChange, Workforce};
 use bilibi_tenancy::{Authentication, Scope};
@@ -108,6 +108,19 @@ pub(crate) async fn run(
             )
             .await?;
     }
+    for capability in [APPROVAL_MANAGE, "workflow.approvals.view"] {
+        grants
+            .set_direct(
+                db,
+                admin,
+                1,
+                capability,
+                Some(bilibi_authz::grants::Direct::Allow(
+                    bilibi_authz::Reach::All,
+                )),
+            )
+            .await?;
+    }
     let staff = authentication
         .authenticate(client, 1, STAFF, "pc2-proof".into())
         .await?;
@@ -181,6 +194,18 @@ pub(crate) async fn run(
         )?;
         types.push(kind.id);
     }
+    crate::claim_review::prove_direct_mode(
+        db, services, client, admin, manager, &staff, COMPANY, types[3],
+    )
+    .await?;
+    crate::claim_review::publish(
+        db,
+        services,
+        "manager@example.test",
+        bilibi_walkthrough_fixture::PASSWORD,
+        COMPANY,
+    )
+    .await?;
     let input = NewRequest {
         claim_type_id: types[0],
         incurred_on: date(2025, 1, 10),
@@ -190,6 +215,46 @@ pub(crate) async fn run(
         receipt_number: Some("  inv   one  ".into()),
         confirm_duplicate: false,
     };
+    let login = users
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let submitter = users.sessions.check(client, &login.token).await?;
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let record = bilibi_agent_api::page::Call {
+        scope: &submitter,
+        credential: &login.token,
+        service: "people/claims.pages",
+        event: "confirm_record",
+        contract: "people.claims.request.submit",
+    };
+    let mut expense = serde_json::json!({
+        "company_id": COMPANY,
+        "claim_type_id": input.claim_type_id,
+        "incurred_on": input.incurred_on.to_string(),
+        "amount": input.amount.to_string(),
+        "currency": "USD",
+        "receipt_number": input.receipt_number.as_deref(),
+    });
+    ensure(
+        "submission requires the reviewed approval mode",
+        contracts
+            .submit(db, &record, expense.clone())
+            .await
+            .is_err(),
+    )?;
+    expense["requires_approval"] = false.into();
+    let stale_mode = contracts.submit(db, &record, expense).await;
+    ensure(
+        "a direct-record confirmation refuses the newly published rule",
+        matches!(stale_mode, Err(bilibi_agent_api::Error::InvalidInput(fields))
+            if fields.values().flatten().any(|message| message == "The approval rule changed. Review the claim again.")),
+    )?;
     refuses(
         "unlinked admin submits",
         claims.submit_request(db, admin, COMPANY, &input).await,
@@ -366,11 +431,77 @@ pub(crate) async fn run(
             )
             .await,
     )?;
+    let assigned_wf = assigned.approval_request.ok_or(Error::Internal)?;
+    let working_statuses = workforce
+        .working_statuses(client, admin, COMPANY)
+        .await
+        .map_err(|_| Error::Internal)?
+        .require_current()
+        .map_err(|_| Error::Internal)?;
+    let other_statuses: Vec<_> = working_statuses
+        .iter()
+        .filter(|status| status.as_str() != staff_employment.status.as_str())
+        .cloned()
+        .collect();
+    saved(
+        "exclude staff employment status from working statuses",
+        workforce
+            .put_working_statuses(db, admin, COMPANY, &other_statuses)
+            .await
+            .map_err(ClaimsError::from),
+    )?;
+    {
+        let workflow = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
+        let mutations =
+            services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+        let mut tx = mutations
+            .begin(
+                db.get_mut().await?,
+                staff.mutation_context("people.claims.recall_proof"),
+            )
+            .await?;
+        let history = workflow
+            .approval_history_on(tx.sql(), &staff, assigned_wf, 0, 1)
+            .await?;
+        ensure(
+            "Workflow recall refuses the submitter after their employment stops working",
+            matches!(
+                workflow
+                    .recall_approval_in(
+                        &mut tx,
+                        &staff,
+                        assigned_wf,
+                        history.request.version,
+                        "Claim withdrawn."
+                    )
+                    .await,
+                Err(Error::Forbidden)
+            ),
+        )?;
+    }
+    saved(
+        "restore working statuses for staff",
+        workforce
+            .put_working_statuses(db, admin, COMPANY, &working_statuses)
+            .await
+            .map_err(ClaimsError::from),
+    )?;
     saved(
         "withdraw assignment proof",
         claims
             .withdraw_request(db, &staff, COMPANY, assigned.id)
             .await,
+    )?;
+    let recalled_state: String = client
+        .query_one(
+            "SELECT state FROM base_workflow_approval_requests WHERE id = $1",
+            &[&assigned_wf],
+        )
+        .await?
+        .get(0);
+    ensure(
+        "withdraw recalls Workflow round",
+        recalled_state == "recalled",
     )?;
     let first = saved(
         "submit staff claim",
@@ -413,74 +544,82 @@ pub(crate) async fn run(
         ClaimsError::MonthlyLimitExceeded,
     )?;
     refuses(
-        "own approval",
+        "direct legacy approve blocked while Workflow pending",
         claims
-            .approve_request(db, &staff, COMPANY, first.id, &Approval::default())
+            .approve_request(db, manager, COMPANY, first.id, &Approval::default())
             .await,
-        ClaimsError::OwnClaim,
+        ClaimsError::NotDecidable,
     )?;
-    refuses(
+    ensure(
+        "own approval refused in Workflow",
+        matches!(
+            crate::claim_review::vote(db, services, &staff, COMPANY, first.id, true, "", None)
+                .await,
+            Err(Error::Forbidden)
+        ),
+    )?;
+    ensure(
         "approval exceeds claim",
-        claims
-            .approve_request(
+        matches!(
+            crate::claim_review::vote(
                 db,
+                services,
                 manager,
                 COMPANY,
                 first.id,
-                &Approval {
-                    approved_amount: Some(amount(101)),
-                    decision_reason: None,
-                },
+                true,
+                "",
+                Some("101"),
             )
             .await,
-        invalid(),
+            Err(Error::Invalid)
+        ),
     )?;
-    refuses(
+    ensure(
         "partial approval needs reason",
-        claims
-            .approve_request(
+        matches!(
+            crate::claim_review::vote(
                 db,
+                services,
                 manager,
                 COMPANY,
                 first.id,
-                &Approval {
-                    approved_amount: Some(amount(80)),
-                    decision_reason: Some(" ".into()),
-                },
+                true,
+                " ",
+                Some("80"),
             )
             .await,
-        invalid(),
+            Err(Error::Invalid)
+        ),
     )?;
-    refuses(
-        "own rejection",
-        claims
-            .reject_request(
+    ensure(
+        "own rejection refused in Workflow",
+        matches!(
+            crate::claim_review::vote(
                 db,
+                services,
                 &staff,
                 COMPANY,
                 first.id,
-                &Rejection {
-                    decision_reason: "Own rejection".into(),
-                },
+                false,
+                "Own rejection",
+                None,
             )
             .await,
-        ClaimsError::OwnClaim,
+            Err(Error::Forbidden)
+        ),
     )?;
-    saved(
-        "approve staff claim for 80 with reason",
-        claims
-            .approve_request(
-                db,
-                manager,
-                COMPANY,
-                first.id,
-                &Approval {
-                    approved_amount: Some(amount(80)),
-                    decision_reason: Some("Adjusted to evidenced expense".into()),
-                },
-            )
-            .await,
-    )?;
+    crate::claim_review::vote(
+        db,
+        services,
+        manager,
+        COMPANY,
+        first.id,
+        true,
+        "Adjusted to evidenced expense",
+        Some("80"),
+    )
+    .await?;
     refuses(
         "own individual reimbursement",
         claims
@@ -565,35 +704,25 @@ pub(crate) async fn run(
             .await,
         ClaimsError::NotFound,
     )?;
-    refuses(
+    ensure(
         "reject needs reason",
-        claims
-            .reject_request(
-                db,
-                manager,
-                COMPANY,
-                second.id,
-                &Rejection {
-                    decision_reason: "  ".into(),
-                },
-            )
-            .await,
-        invalid(),
+        matches!(
+            crate::claim_review::vote(db, services, manager, COMPANY, second.id, false, "  ", None)
+                .await,
+            Err(Error::Invalid)
+        ),
     )?;
-    saved(
-        "reject staff claim",
-        claims
-            .reject_request(
-                db,
-                manager,
-                COMPANY,
-                second.id,
-                &Rejection {
-                    decision_reason: "Outside this claim's scope".into(),
-                },
-            )
-            .await,
-    )?;
+    crate::claim_review::vote(
+        db,
+        services,
+        manager,
+        COMPANY,
+        second.id,
+        false,
+        "Outside this claim's scope",
+        None,
+    )
+    .await?;
     saved(
         "rejected claim releases receipt and limit",
         claims
@@ -685,12 +814,7 @@ pub(crate) async fn run(
             )
             .await,
     )?;
-    saved(
-        "approve separate currency",
-        claims
-            .approve_request(db, manager, COMPANY, euro.id, &Approval::default())
-            .await,
-    )?;
+    crate::claim_review::vote(db, services, manager, COMPANY, euro.id, true, "", None).await?;
     let manager_claim = saved(
         "manager submits own expense",
         claims
@@ -706,12 +830,17 @@ pub(crate) async fn run(
             )
             .await,
     )?;
-    saved(
-        "staff approves manager's expense",
-        claims
-            .approve_request(db, &staff, COMPANY, manager_claim.id, &Approval::default())
-            .await,
-    )?;
+    crate::claim_review::vote(
+        db,
+        services,
+        &staff,
+        COMPANY,
+        manager_claim.id,
+        true,
+        "",
+        None,
+    )
+    .await?;
     let batch = saved(
         "create USD hand off",
         claims
@@ -770,6 +899,99 @@ pub(crate) async fn run(
     let status=client.query_one("SELECT count(*) FROM people_claim_submissions WHERE handoff_batch_id=$1 AND status='approved'", &[&batch.id]).await?.get::<_,i64>(0);
     ensure("own-claim batch refusal rolls back all", status == 2)?;
     saved(
+        "admin pays one USD claim individually",
+        claims
+            .reimburse_request(
+                db,
+                admin,
+                COMPANY,
+                manager_claim.id,
+                &Reimbursement::default(),
+            )
+            .await,
+    )?;
+    let snapshots = saved(
+        "reviewer reads partially paid batch",
+        claims.handoff_batches(db, admin, COMPANY).await,
+    )?;
+    ensure(
+        "reviewer sees the original hand-off of two claims for USD 110",
+        snapshots.iter().any(|snapshot| snapshot == &batch),
+    )?;
+    let login = users
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let payer = users.sessions.check(client, &login.token).await?;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let payments = registry
+        .read(
+            db,
+            &payer,
+            "people.claims.handoff.list",
+            &serde_json::json!({"company_id": COMPANY}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    ensure(
+        "the payment list shows one unpaid claim for USD 80",
+        payments["result"]["batches"]
+            .as_array()
+            .is_some_and(|batches| {
+                batches.iter().any(|row| {
+                    row["id"] == batch.id
+                        && row["unpaid_count"] == 1
+                        && row["unpaid_total"]
+                            .as_str()
+                            .and_then(|value| value.parse::<Decimal>().ok())
+                            == Some(amount(80))
+                })
+            }),
+    )?;
+    let pay_batch = bilibi_agent_api::page::Call {
+        scope: &payer,
+        credential: &login.token,
+        service: "people/claims.pages",
+        event: "confirm",
+        contract: "people.claims.handoff.reimburse",
+    };
+    ensure(
+        "payment requires the reviewed balance",
+        contracts
+            .submit(
+                db,
+                &pay_batch,
+                serde_json::json!({
+                    "company_id": COMPANY, "batch_id": batch.id
+                }),
+            )
+            .await
+            .is_err(),
+    )?;
+    for (count, total) in [(2, "110"), (1, "110"), (2, "80")] {
+        let result = contracts
+            .submit(
+                db,
+                &pay_batch,
+                serde_json::json!({
+                    "company_id": COMPANY,
+                    "batch_id": batch.id,
+                    "unpaid_count": count,
+                    "unpaid_total": total,
+                }),
+            )
+            .await;
+        ensure(
+            "batch payment refuses a stale count or total",
+            matches!(result, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                if fields.values().flatten().any(|message| message == "The unpaid batch balance changed. Review the batch again.")),
+        )?;
+    }
+    let receipt = saved(
         "independent admin pays USD batch",
         claims
             .reimburse_batch(
@@ -782,6 +1004,18 @@ pub(crate) async fn run(
                 },
             )
             .await,
+    )?;
+    ensure(
+        "receipt matches the unpaid balance",
+        receipt.paid_count == 1 && receipt.total_amount == amount(80) && receipt.currency == "USD",
+    )?;
+    let snapshots = saved(
+        "reviewer reads settled batch",
+        claims.handoff_batches(db, admin, COMPANY).await,
+    )?;
+    ensure(
+        "settlement preserves the original hand-off totals",
+        snapshots.iter().any(|snapshot| snapshot == &batch),
     )?;
     refuses(
         "empty reimbursement batch",
@@ -913,12 +1147,17 @@ pub(crate) async fn run(
         }
     };
     println!("PC2 concurrent duplicate submits: one saved, one refused");
-    saved(
-        "approve concurrent winner",
-        claims
-            .approve_request(db, manager, COMPANY, race_claim.id, &Approval::default())
-            .await,
-    )?;
+    crate::claim_review::vote(
+        db,
+        services,
+        manager,
+        COMPANY,
+        race_claim.id,
+        true,
+        "",
+        None,
+    )
+    .await?;
     let first_request = {
         let claims = claims.clone();
         let manager = manager.clone();
@@ -1012,6 +1251,48 @@ pub(crate) async fn run(
     .into_iter()
     .find(|r| r.status == "submitted")
     .ok_or(Error::Internal)?;
+    let replacement = authentication
+        .authenticate(client, 1, 1, "pc2-replacement".into())
+        .await?;
+    let recalled = saved(
+        "replacement account withdraws the same employee's claim",
+        claims
+            .withdraw_request(db, &replacement, COMPANY, pending.id)
+            .await,
+    )?;
+    ensure(
+        "replacement account is named on withdrawal and closes Workflow",
+        recalled.status == "withdrawn"
+            && recalled.withdrawn_by_actor_id == Some(replacement.user())
+            && !recalled.approval_pending
+            && services
+                .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?
+                .approval_history(
+                    db,
+                    &replacement,
+                    pending.approval_request.ok_or(Error::Internal)?,
+                    0,
+                    1,
+                )
+                .await?
+                .request
+                .state
+                == "recalled",
+    )?;
+    let pending = saved(
+        "replacement account submits another claim",
+        claims
+            .submit_request(
+                db,
+                &replacement,
+                COMPANY,
+                &NewRequest {
+                    confirm_duplicate: true,
+                    ..low.clone()
+                },
+            )
+            .await,
+    )?;
     let current = workforce
         .employment(client, admin, COMPANY, employees.1)
         .await
@@ -1031,12 +1312,33 @@ pub(crate) async fn run(
         )
         .await
         .map_err(|_| Error::Internal)?;
-    refuses(
+    ensure(
+        "stale scope after person relink refused in Workflow",
+        matches!(
+            crate::claim_review::vote(db, services, manager, COMPANY, pending.id, true, "", None)
+                .await,
+            Err(Error::Unauthorized)
+        ),
+    )?;
+    let relinked_manager = authentication
+        .authenticate(client, 1, 1, "pc2-relinked".into())
+        .await?;
+    ensure(
         "relinked account cannot approve linked inactive employee claim",
-        claims
-            .approve_request(db, manager, COMPANY, pending.id, &Approval::default())
+        matches!(
+            crate::claim_review::vote(
+                db,
+                services,
+                &relinked_manager,
+                COMPANY,
+                pending.id,
+                true,
+                "",
+                None,
+            )
             .await,
-        ClaimsError::OwnClaim,
+            Err(Error::Forbidden)
+        ),
     )?;
     users
         .unlink(db, admin, 1)
@@ -1082,6 +1384,10 @@ pub(crate) async fn run(
     )
     .await
     .map_err(|_| Error::Internal)?;
+    crate::claim_review::prove_rule_withdrawal_and_legacy(
+        db, services, client, manager, &staff, COMPANY, types[3],
+    )
+    .await?;
 
     for sql in [
         "UPDATE people_claim_request_events SET reason='changed' WHERE request_id=$1",

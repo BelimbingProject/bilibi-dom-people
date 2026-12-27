@@ -1,8 +1,8 @@
 # Claims
 
-Claims manages employee expenses from submission through approval and reimbursement. It also groups approved claims by currency for hand-off and CSV export.
+Employees can record expenses without a separate approver. A company can turn on independent review in [Approval rules](#requests-and-decisions). Claims groups approved expenses by currency for hand-off and CSV export.
 
-Module ID: `people/claims`; crate: `bilibi-people-claims`; registry service: `people/claims.claims`. Behaviour mirrors Bilimbi's `Bilimbi.People.Claims`. Claims is available at `/people/claims`; each row opens `/people/claims/{id}`. Claim policies is available at `/people/claims/setup`.
+Module ID: `people/claims`; crate: `bilibi-people-claims`; registry service: `people/claims.claims`. See [Claims list and record](#claims-list-and-record) and [Claim policies](#claim-policies) for the browser routes.
 
 ## Ownership
 
@@ -27,8 +27,11 @@ Every write authorizes its own capability for the scope's signed-in actor at
 the moment it runs, through `bilibi_people_workforce::authorization`; a
 system principal cannot reach the facade. Catalog, currency, policy and
 assignment writes need `people.claims.manage`; self-service reads need
-`people.claims.submit`; `people.claims.approve` guards decisions and private queues; `people.claims.reimburse` guards payments, hand-off and export; `people.claims.followup.view` and `people.claims.followup.manage` guard follow-up reads and tasks.
-Built-in `Staff` holds only `people.claims.submit` and `people.claims.manage` (never `people.claims.approve`, `people.claims.reimburse`, `people.claims.followup.view` or `people.claims.followup.manage`); `People manager` (`people_manager`), `Tenant Admin`, `Tenant Owner` and `Administrator` hold all six capabilities, and reconciling existing installations removes the four team/approval/reimbursement/follow-up keys from `Staff` while preserving administrator, HR/manager, custom-role and direct grants. No function takes an
+`people.claims.submit`; `people.claims.approve` guards decisions and private queues; `people.claims.reimburse` guards payments, batch creation and CSV export; `people.claims.approval.manage` configures optional Base Workflow rules for `people.claims.request`; `people.claims.followup.view` and `people.claims.followup.manage` guard follow-up reads and tasks.
+Reading another employee's claim approval history requires
+`people.claims.approve`. An employee with current submit access can read the
+history of claims for their own working employment.
+Built-in `Staff` holds only `people.claims.submit` and `people.claims.manage`; `People manager` (`people_manager`) holds the six operational and follow-up capabilities plus `workflow.approvals.view`, while `Tenant Admin` and `Tenant Owner` also hold `people.claims.approval.manage`. No function takes an
 actor, employee or company from input except the company id it authorizes
 first. Reads of a company's categories, claim types, policies and
 assignments are capability-free company configuration, as in Bilimbi, for
@@ -108,7 +111,17 @@ refusals.
 
 ## Requests and decisions
 
-Call `submit_request(scope, company_id, &NewRequest)` for the signed-in employee. The input names the claim type, expense date, amount, currency, description, receipt number and optional duplicate confirmation. It never names an employee or submitter.
+Call `submit_request(scope, company_id, &NewRequest)` for the signed-in employee. The input names the claim type, expense date, amount, currency, description, receipt number and optional duplicate confirmation. It never names an employee or submitter, and refuses impersonation.
+
+With no published rule (the default), **Record claim** asks the employee to confirm the company, type, date and amount before committing an irreversible entry. Confirmation saves the full amount as `approved` for reimbursement, records the submitting account's display name in `decided_by_name` and creates one history entry. See [Events for other Domains](#events-for-other-domains) for what is published. Withdrawal is available only while a claim is submitted.
+
+To require independent review, open **Approval rules** from the Claims list and publish the **Expense claim** rule for the selected company. The link requires `workflow.approvals.view` and `people.claims.approval.manage`. The default draft has one review stage with a reviewer seat for `people.claims.approve`.
+
+With a published rule, **Submit claim** creates a submitted claim and starts a Workflow request. The request keeps its review steps if the rule changes or is turned off. Withdrawal recalls the request in the same transaction. A replacement account must represent the initiating person recorded by Workflow and still hold the working employment under lock. A reviewer uses `people.claims.request.decide` with the stage, seat and versions returned by `people.claims.request.list`. Only the final approval sets the amount. When `approval.final_vote` is true, pass `input.approved_amount` and a reason to approve less than claimed.
+
+If the company switches between direct recording and review while the form is open, the page asks the employee to review the claim again. Agent callers must pass `requires_approval` from `people.claims.my.get` when previewing and committing `people.claims.request.submit`. A changed mode refuses the write.
+
+Migration `people-claims-006-workflow` adds the decision name and Workflow references without changing existing claims or publishing rules. Pending claims without a Workflow request still require an independent reviewer. Migration `people-claims-008-independent-decision` prevents the submitter from deciding a submitted claim in PostgreSQL.
 
 The write holds Company → Employment locks and re-proves the account link under the employment lock. It checks that the claim type and category are active, any assignment covers the expense date, and the date is not in the future in the company's time zone. The policy must cover that expense date. Its currency must match the request and remain in the company's allowed currencies.
 
@@ -121,30 +134,34 @@ Calendar-month and calendar-year limits count every live claim of that type and 
 | `self_requests`, `self_request_events` | `people.claims.submit` | Resolve the linked employee again on every read. |
 | `withdraw_request` | `people.claims.submit` | Only the linked employee's submitted claims. |
 | `employee_requests`, `request_events`, team `requests` | `people.claims.approve` | Private claims and history for this company. |
-| `approve_request` with `Approval` | `people.claims.approve` | Submitted only; absent amount means full approval. A lower amount needs a reason. |
-| `reject_request` with `Rejection` | `people.claims.approve` | Submitted only; a reason is required. |
+| `approve_request` with `Approval` | `people.claims.approve` | Submitted claims without a Workflow request. An absent amount means full approval. A lower amount needs a reason. |
+| `reject_request` with `Rejection` | `people.claims.approve` | Submitted claims without a Workflow request. A reason is required. |
 | `reimburse_request` with `Reimbursement` | `people.claims.reimburse` | Approved only; payment reference is optional, at most 100 characters. |
 | `requested_claim_type_ids` | Company configuration read | Distinct live types incurred in the inclusive date range, for Payroll. |
 
-An account cannot approve, reject or reimburse a claim it submitted, or a claim of the employee it is linked to now. `Workforce::owns_employee` checks the current account link under the employment lock, including inactive employments. Refusals use `OwnClaim` and `NotDecidable`. Every transition saves one `people_claim_request_events` row, including the decision reason for approval and rejection. A refusal rolls back the request, history, audit and outbox together.
+An account cannot review a claim it submitted or one belonging to its current employee. The same ownership check applies to payment. Self-payment requires a directly recorded claim, a current working link to that claim's employment and no published approval rule. A direct claim has round zero, a recorded name and the same actor for submission and decision. `Workforce::owns_employee` checks the current account link under the employment lock, including inactive employments. Refusals use `OwnClaim` and `NotDecidable`. Every transition saves one `people_claim_request_events` row, including the decision reason for approval and rejection. A refusal rolls back the request, history, audit and outbox together.
 
 The unified `requests` read accepts an empty status (all) or any request status, an optional employee and an optional request id. Mine resolves the signed-in employee and returns the complete matching history. Team reads require `people.claims.approve` and return at most 500 matching records: submitted claims oldest first, other filters newest first. `request_employees` supplies employees with matching claims independently of that window, including every employment status. Rows include employee numbers and names through Workforce and category/type labels through this module's catalog. Employee claim lists sort by newest expense date and then newest id. Returned timestamps are ISO 8601 UTC strings; render them through Base DateTime in a page.
 
 ## Hand-off and CSV download
 
-`handoff_waiting` groups approved, unbatched claims by currency. `create_handoff_batch` requires `people.claims.reimburse` and claims every waiting approved request in the chosen currency under the company lock. The stored batch records its creator, time, count and exact approved total. It refuses empty queues with `NothingToHandOff`. A total of more than twelve integer digits is a `total_amount` field error.
+`handoff_waiting` groups approved, unbatched claims by currency. Reviewers and payers can read these totals and the batch list. `create_handoff_batch` claims every waiting approved request in the chosen currency under the company lock. The stored batch records its creator, time, count and exact approved total. It refuses empty queues with `NothingToHandOff`. A total of more than twelve integer digits is a `total_amount` field error.
 
-`handoff_batches` needs `people.claims.approve` and returns the newest 500 batches. `reimburse_batch` needs `people.claims.reimburse`; it pays every still-approved claim in one transaction. One own claim refuses the entire batch before any payment is recorded. A fully paid batch returns `NothingToReimburse`. Already reimbursed claims are skipped when the remaining claims are paid.
+`handoff_batches` returns the original count and total to reviewers. For payers without review access, it returns the outstanding count and total in those fields. The Claims payment table, `people.claims.handoff.list` and the batch payment preview show the remaining balance. The agent list and preview expose it as `unpaid_count` and `unpaid_total`. Reviewers see the newest 500 batches, including settled batches. Payers without review access see open batches only.
+
+The page confirms the unpaid count and total before marking a batch reimbursed. Agent callers must pass both values from `people.claims.handoff.list` to `people.claims.handoff.reimburse`. For a batch with unpaid claims, the write checks the confirmed count and total under the company lock before recording any payment. `reimburse_batch` needs `people.claims.reimburse` and pays every still-approved claim in one transaction. If any claim requires a different payer, the entire batch is refused before recording any payments. A fully paid batch returns `NothingToReimburse` from the write.
+
+A payer with only `people.claims.reimburse` can find their own expenses that qualify for [self-payment](#requests-and-decisions) in the Claims list and in `own_payments` on `people.claims.handoff.list`. Settled expenses leave the payment queue. The payment operations return a receipt with the claim or batch ID, paid count, total and currency.
 
 Download a batch at **`GET /people/claims/handoff/{company_id}/{id}`**. The `DOWNLOADS` contribution and `Claims::handoff_export` both recheck `people.claims.reimburse`; another company's batch returns not found. The filename is `claim-handoff-{id}.csv`. `FileBody` supplies UTF-8, attachment disposition, `private, no-store`, `nosniff` and the download security policy.
 
-The export re-reads stored claims and their current statuses. It uses Bilimbi's 17 columns: `batch_id`, `claim_id`, `employee_number`, `employee_name`, `category`, `claim_type_code`, `claim_type_name`, `incurred_on`, `currency`, `claimed_amount`, `approved_amount`, `receipt_number`, `description`, `status`, `approved_at`, `reimbursed_at`, `payment_reference`. It uses CRLF rows and RFC 4180 quoting. Formula prefixes (`=`, `+`, `-`, `@`, tab, carriage return or newline), including formulas after leading whitespace, receive an apostrophe before quoting. CSV timestamps are UTC without a zone suffix, as in Bilimbi.
+The export re-reads stored claims and their current statuses. A payer can download the full batch before or after settlement. The 17 columns are `batch_id`, `claim_id`, `employee_number`, `employee_name`, `category`, `claim_type_code`, `claim_type_name`, `incurred_on`, `currency`, `claimed_amount`, `approved_amount`, `receipt_number`, `description`, `status`, `approved_at`, `reimbursed_at`, `payment_reference`. It uses CRLF rows and RFC 4180 quoting. Formula prefixes (`=`, `+`, `-`, `@`, tab, carriage return or newline), including formulas after leading whitespace, receive an apostrophe before quoting. CSV timestamps are UTC without a zone suffix, as in Bilimbi.
 
 Migration `people-claims-003-workflow-history` makes history rows and batch records immutable. Once handed off, a claim cannot change its batch, approved amount or currency; a batch holds one company and currency. Reimbursement can still add payment facts.
 
 ## Events for other Domains
 
-Approval records **`people/claims.request_approved` v1** and payment records **`people/claims.request_reimbursed` v1**, using Base Events inside the same deciding transaction. This includes every individual claim paid through `reimburse_batch`. A refusal publishes nothing. Repeated decisions refuse by status and create no duplicate event.
+Recording a claim directly or completing its approval publishes **`people/claims.request_approved` v1**. Payment publishes **`people/claims.request_reimbursed` v1** for each claim paid, including in a batch. Both use Base Events inside the transaction that records the change. A refusal publishes nothing. Repeated decisions refuse by status and create no duplicate event.
 
 Both events have subject `claim:{id}`. Their keys are `claim:{id}:approved` and `claim:{id}:reimbursed`, unique within the publisher and tenant. The envelope carries the tenant and version. The JSON payload shared by both is:
 
@@ -164,19 +181,19 @@ IDs are JSON integers. `reference` is the stable `CLM-{claim_id}` reference. The
 
 ## Workflow proof
 
-The appended PC2 block in `fixtures/walkthrough/src/claim_workflow.rs` runs on the same disposable database. It creates its own catalog and policies through the facade, submits and decides claims, groups currencies, checks CSV quoting and formula neutralisation, and verifies exact event payloads and ordered history. It also proves period limits, duplicate receipts, confirmed duplicates, own-claim refusals, batch rollback, grant revocation, account unlinking and relinking to an inactive employee. PostgreSQL refuses changes to the stored history and hand-off records.
+The PC2 block in `fixtures/walkthrough/src/claim_workflow.rs` runs on the same disposable database. It creates its own catalog and policies through the facade, submits and decides claims, groups currencies, checks CSV quoting and formula neutralisation, and verifies exact event payloads and ordered history. The companion `claim_review.rs` exercises direct recording, self-payment, rule publication and withdrawal, and decisions on pending claims created before Workflow. The walkthrough also covers period limits, duplicate receipts, confirmed duplicates, own-claim refusals, batch rollback, grant revocation, account unlinking and relinking to an inactive employee. PostgreSQL refuses changes to the stored history and hand-off records.
 
 ## Claims list and record
 
-Open **People → My work → Claims** at `/people/claims` to submit expenses and follow their decisions. Mine is the default for a working employee; employees without review permission see only their own claims (without the Audience filter) and see who can approve claims in their company on `/people/claims`, as a **Can approve** fact on submitted `/people/claims/{id}` records they cannot decide, and as `approvers` in `people.claims.my.get`. Reviewers can choose Team; reviewers without a linked working employee start there. Employee and status filters stay in the address through `ListState`. Changing a filter clears unfinished decisions.
+Open **People → My work → Claims** at `/people/claims` to submit expenses and follow their decisions. Mine is the default for a working employee; employees without review permission see only their own claims (without the Audience filter). Reviewers can choose Team; reviewers without a linked working employee start there. Employee and status filters stay in the address through `ListState`. Changing a filter clears unfinished decisions.
 
-All claims use one `FlexTable` with employee, type, expense date, claimed and approved amounts, status, receipt, hand-off batch, decision reason and reimbursement. Every row opens the same `/people/claims/{id}` record page. The selected desk supplies the company; a staff account resolves through its Person to the working employment there. Switch desks in the top bar to change workplace. An employee without review permission cannot select another employee or read their record, including by a forged address.
+Mine and Team show employee, type, expense date, claimed and approved amounts, status, receipt, hand-off batch, decision reason and reimbursement in a `FlexTable`. The claim ID opens `/people/claims/{id}` with submit or review access. Open a pending Workflow claim from Team to see **Approve** and **Reject** when you are eligible to vote. The payment-only queue shows plain claim IDs and offers payment on the list. The selected desk supplies the company; a staff account resolves through its Person to the working employment there. Switch desks in the top bar to change workplace. Employees without review permission can open records only for their own working employment.
 
-The submission form keeps the existing receipt, currency, policy, assignment, limits and duplicate checks. Withdraw asks for confirmation and re-proves the signed-in employee under the employment lock. Approve and Reject review their amount and reason before confirmation. Mark reimbursed reviews its payment reference. Cancel and Escape leave the record unchanged. The server retains the selected record and action; confirmation input cannot replace them.
+The submission form keeps the existing receipt, currency, policy, assignment, limits and duplicate checks. Withdraw asks for confirmation and re-proves the signed-in employee under the employment lock. Approval and rejection ask for confirmation. The approval that completes review can set the approved amount. Mark reimbursed reviews its payment reference. Cancel and Escape leave the record unchanged. The server retains the selected record and action; confirmation input cannot replace them.
 
-Reviewers with reimbursement permission can create hand-off batches from waiting currency totals, download them, and mark their remaining claims reimbursed on this same page. Payment and batch controls remain hidden without that permission. Own-claim decisions and payments remain refused, including an entire batch containing an own claim.
+The list also offers [payment and hand-off](#hand-off-and-csv-download). Claim submission and the page and agent payment actions require a session without impersonation. Individual and batch payments capture the payer's display name and whether the expense was self-paid. The claim record and agent claim reads show those payment details. Migration `people-claims-007-payment-attribution` leaves those details blank for earlier payments.
 
-The page and agent use the same reviewed contracts: `people.claims.request.submit`, `.withdraw`, `.approve`, `.reject`, `.reimburse`, and `people.claims.handoff.create` and `.reimburse`. They invoke the same supplied-transaction writes. The owner rechecks grants, company state, employee ownership and record state under its locks and saves request history, audit and events together. For setup, see [Claim policies](#claim-policies).
+The page and agent use the same reviewed contracts: `people.claims.request.submit`, `.withdraw`, `.decide`, `.approve` and `.reject` for earlier pending claims, `.reimburse`, and `people.claims.handoff.create` and `.reimburse`. They invoke the same supplied-transaction writes. The owner rechecks grants, company state, employee ownership and record state under its locks and saves request history, audit and events together. For setup, see [Claim policies](#claim-policies).
 
 The disposable walkthrough commands `claims-page` and `claim-operations` create expenses and change links or grants for browser checks. The task's one-door proof exercises the common list, record and operation contracts with both audiences, including complete owner history beyond 500 claims and reviewer employee choices outside the bounded team window.
 

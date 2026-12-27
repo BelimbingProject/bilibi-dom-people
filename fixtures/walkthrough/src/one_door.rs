@@ -270,6 +270,7 @@ async fn run(url: &str) -> Result<()> {
         .chain(bilibi_people_claims::CAPABILITIES)
         .chain(bilibi_people_training::CAPABILITIES)
         .chain(bilibi_people_leave::CAPABILITIES)
+        .chain(["workflow.approvals.view"])
     {
         grants
             .set_direct(
@@ -354,8 +355,41 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
+    operation(db, &services, "onedoor-employee@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":false,"incurred_on":"2026-10-29","amount":"5","currency":"USD","description":"Direct claim proof"})).await?;
+    let direct_claim = claims
+        .self_requests(db, &staff, company)
+        .await
+        .map_err(fail)?
+        .into_iter()
+        .next()
+        .ok_or(Error::NotFound)?;
+    if direct_claim.status != "approved" || direct_claim.decided_by_name.is_none() {
+        return Err(fail("Direct claim recording without rule failed"));
+    }
+    operation(db, &services, "onedoor-reviewer@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":false,"incurred_on":"2026-10-29","amount":"8","currency":"USD","description":"Direct self-reimburse proof"})).await?;
+    let own_direct = claims
+        .self_requests(db, &manager, company)
+        .await
+        .map_err(fail)?[0]
+        .id;
+    operation(
+        db,
+        &services,
+        "onedoor-reviewer@example.test",
+        "people.claims.request.reimburse",
+        json!({"company_id":company,"request_id":own_direct,"payment_reference":"OD-self-paid"}),
+    )
+    .await?;
+    crate::claim_review::publish(
+        db,
+        &services,
+        "onedoor-reviewer@example.test",
+        "bilibi-dev",
+        company,
+    )
+    .await?;
     for amount in ["10", "20", "30"] {
-        operation(db, &services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
+        operation(db, &services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":true,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
     }
     let own = claims
         .self_requests(db, &staff, company)
@@ -364,12 +398,39 @@ async fn run(url: &str) -> Result<()> {
     let paid = own[0].id;
     let withdrawn = own[1].id;
     let pending_claim = own[2].id;
+    let waiting_claims = services
+        .get::<bilibi_agent_api::Registry>("base/agent_api.registry")?
+        .read(
+            db,
+            &manager,
+            "people.claims.request.list",
+            &json!({"company_id": company, "status": "submitted"}),
+        )
+        .await
+        .map_err(fail)?["result"]
+        .clone();
+    let claim_approval = waiting_claims
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["id"] == paid))
+        .map(|r| &r["approval"])
+        .ok_or(Error::NotFound)?;
     operation(
         db,
         &services,
         "onedoor-reviewer@example.test",
-        "people.claims.request.approve",
-        json!({"company_id":company,"request_id":paid}),
+        "people.claims.request.decide",
+        json!({
+            "request": claim_approval["request"],
+            "stage": claim_approval["stage"],
+            "seat": claim_approval["seat"],
+            "version": claim_approval["version"],
+            "subject_version": claim_approval["subject_version"],
+            "routing_version": claim_approval["routing_version"],
+            "key": "onedoor-claim-decide",
+            "approve": true,
+            "reason": "One-door proof",
+            "input": {},
+        }),
     )
     .await?;
     operation(
@@ -388,7 +449,7 @@ async fn run(url: &str) -> Result<()> {
         json!({"company_id":company,"request_id":withdrawn}),
     )
     .await?;
-    operation(db, &services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
+    operation(db, &services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":true,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
     let manager_claim = claims
         .self_requests(db, &manager, company)
         .await
@@ -437,7 +498,7 @@ async fn run(url: &str) -> Result<()> {
         .request_employees(db, &manager, company, "")
         .await
         .map_err(fail)?;
-    if mine.len() != 504
+    if mine.len() != 505
         || team.len() != 500
         || team.iter().any(|row| row.request.id == manager_claim)
         || !employees
