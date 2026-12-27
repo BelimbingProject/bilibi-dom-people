@@ -1282,9 +1282,8 @@ pub(crate) async fn run(
             return Err(Error::Internal);
         }
     };
-    let admin_person = c.admin.actor().person().ok_or(Error::Internal)?;
     users
-        .set_desk(db, c.admin, archive_company, admin_person.get(), true)
+        .set_desk(db, c.admin, archive_company, c.admin.user(), true)
         .await?;
     // The same Skills write must succeed before archiving, so this cannot
     // pass merely because an invalid subject would have been refused anyway.

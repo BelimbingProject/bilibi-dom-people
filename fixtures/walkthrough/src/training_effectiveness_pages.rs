@@ -741,7 +741,7 @@ async fn setup(
     }
     *admin = sign_in(db, services, "admin@example.test").await?;
     users
-        .set_desk(db, admin, 3, crate::MANAGER_PERSON, true)
+        .set_desk(db, admin, 3, crate::MANAGER, true)
         .await
         .map_err(|_| Error::Internal)?;
     services

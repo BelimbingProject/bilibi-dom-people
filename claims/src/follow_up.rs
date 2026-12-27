@@ -94,7 +94,7 @@ inventory::submit! { Contribution::new(ACTIONS, KEY, provenance!(), &Action { ti
 
 static GRID: GridContribution = GridContribution {
     tables: &[TableDecl::new(TABLE, "Claims", READ,
-        Source::tenant("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,approved_amount,currency FROM people_claim_submissions WHERE tenant_id=$1 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.person_id=d.person_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
+        Source::tenant("SELECT id,company_id,rule_revision AS revision,status,id::text AS label,approved_amount,currency FROM people_claim_submissions WHERE tenant_id=$1 AND ($2::bigint=0 OR company_id IN (SELECT d.company_id FROM user_desks d JOIN users u ON u.tenant_id=d.tenant_id AND u.id=d.user_id WHERE d.tenant_id=$1 AND u.id=$2 AND u.kind='staff' AND u.deleted_at IS NULL))"), "id", &[
             Field::new("id", "ID", FieldType::Integer).protected(),
             Field::new("company_id", "Company ID", FieldType::Integer).protected(),
             Field::new("revision", "Revision", FieldType::Integer).protected(),

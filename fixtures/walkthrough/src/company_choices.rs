@@ -99,7 +99,7 @@ async fn run(url: &str) -> Result<()> {
         // Before the status changes: a desk keeps its company when it is
         // suspended or archived.
         users
-            .set_desk(db, &admin, company.id, person.get(), true)
+            .set_desk(db, &admin, company.id, crate::MANAGER, true)
             .await?;
         references
             .create_entry(

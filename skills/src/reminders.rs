@@ -94,10 +94,10 @@ pub(super) async fn compute(
     let mut by_person = HashMap::<i64, Vec<i64>>::new();
     let mut holders = Vec::new();
     for account in accounts {
-        by_person
-            .entry(account.person.get())
-            .or_default()
-            .push(account.id);
+        let Some(person) = account.person else {
+            continue;
+        };
+        by_person.entry(person.get()).or_default().push(account.id);
         // Audience discovery only; authority for every write remains the caller's
         // sealed scope, checked through Workforce Authorization.
         if bilibi_authz::effective_capabilities_of(client, scope, account.id)
@@ -320,8 +320,8 @@ pub(super) async fn deliver_in(
     )
     .await
     {
-        Ok(_) => {}
-        Err(Error::NotFound) => {
+        Ok(account) if account.person.is_some() => {}
+        Ok(_) | Err(Error::NotFound) => {
             state(w, row, Some("recipient not found")).await?;
             return Ok(Delivery::Failed);
         }
@@ -403,8 +403,8 @@ pub(super) async fn deliver(
         )
         .await
         {
-            Ok(_) => {}
-            Err(Error::NotFound) => {
+            Ok(account) if account.person.is_some() => {}
+            Ok(_) | Err(Error::NotFound) => {
                 state(&mut w, row, Some("recipient not found")).await?;
                 tx.commit().await?;
                 return Ok(Delivery::Failed);

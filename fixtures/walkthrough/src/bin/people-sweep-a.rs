@@ -65,13 +65,7 @@ async fn main() -> Result<()> {
     let seated = bilibi_people_walkthrough::seat_administrator(db, &services, &client).await?;
     services
         .get::<bilibi_user::UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            &seated,
-            62,
-            seated.actor().person().ok_or(Error::Invalid)?.get(),
-            true,
-        )
+        .set_desk(db, &seated, 62, seated.user(), true)
         .await?;
     let (admin, _) = sign_in(db, &services, "admin@example.test").await?;
     let (manager, manager_token) = sign_in(db, &services, "manager@example.test").await?;

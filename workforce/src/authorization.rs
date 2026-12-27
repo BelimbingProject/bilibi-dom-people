@@ -598,14 +598,16 @@ impl Workforce {
             bilibi_user::UserService::list_company_accounts_on(client, scope, company.id)
                 .await?
                 .into_iter()
-                .filter(|account| {
-                    holders.contains(&account.id) && Some(account.person.get()) != exclude_person
+                .filter_map(|account| {
+                    let person = account.person?;
+                    (holders.contains(&account.id) && Some(person.get()) != exclude_person)
+                        .then_some((account, person))
                 })
                 .collect();
         if !desked.is_empty() {
             let mut person_ids = Vec::new();
-            for account in &desked {
-                let pid = account.person.get();
+            for (_, person) in &desked {
+                let pid = person.get();
                 if !person_ids.contains(&pid) && person_ids.len() < crate::LOOKUP_LIMIT {
                     person_ids.push(pid);
                 }
@@ -631,8 +633,8 @@ impl Workforce {
             }
             let mut ranked = Vec::new();
             let mut seen_people = std::collections::BTreeSet::new();
-            for account in &desked {
-                let pid = account.person.get();
+            for (account, person) in &desked {
+                let pid = person.get();
                 if !seen_people.insert(pid) {
                     continue;
                 }

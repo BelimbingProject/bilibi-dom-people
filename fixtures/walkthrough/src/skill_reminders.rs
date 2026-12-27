@@ -469,7 +469,7 @@ pub async fn run(url: &str) -> Result<()> {
         &users,
         &admin,
         recipient,
-        recipient_account.person,
+        recipient_account.person.ok_or(Error::Internal)?,
         recipient_account.organisation,
     )
     .await

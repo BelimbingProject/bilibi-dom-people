@@ -91,13 +91,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let viewer = sign_in(db, &services, "viewer@example.test").await?;
     services
         .get::<bilibi_user::UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            &admin,
-            crate::OTHER_COMPANY,
-            crate::MANAGER_PERSON,
-            true,
-        )
+        .set_desk(db, &admin, crate::OTHER_COMPANY, crate::MANAGER, true)
         .await?;
     let viewer = if viewer.actor().person().is_none() {
         let persons = services.get::<bilibi_person::PersonService>(bilibi_person::SERVICE)?;

@@ -256,21 +256,19 @@ pub async fn give_staff_desk(
                 bilibi_user::LinkError::Access(inner) => inner,
             }
         })?;
-    // Unlinking an account preserves its Person's desk. The audited desk
-    // mutation requires a change, so skip the write when setup is repeated.
+    // Unlinking an account preserves its desk. The audited desk mutation
+    // requires a change, so skip the write when setup is repeated.
     let has_desk: bool = db
         .get()
         .await?
         .query_one(
-            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND person_id=$2 AND company_id=$3)",
-            &[&scope.tenant(), &person.get(), &company.get()],
+            "SELECT EXISTS(SELECT 1 FROM user_desks WHERE tenant_id=$1 AND user_id=$2 AND company_id=$3)",
+            &[&scope.tenant(), &user, &company.get()],
         )
         .await?
         .get(0);
     if !has_desk {
-        users
-            .set_desk(db, scope, company.get(), person.get(), true)
-            .await?;
+        users.set_desk(db, scope, company.get(), user, true).await?;
     }
     Ok(links)
 }
