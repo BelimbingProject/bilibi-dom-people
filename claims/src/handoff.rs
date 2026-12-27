@@ -248,7 +248,7 @@ impl Claims {
             content: csv(batch_id, &rows, review),
         })
     }
-    /// Preflight every claim before mutating any; one own claim refuses the batch.
+    /// Prove payment eligibility for every outstanding claim before writing any payment.
     pub async fn reimburse_batch(
         &self,
         db: &mut Db,

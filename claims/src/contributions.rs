@@ -1,9 +1,4 @@
-//! What Claims adds to the shared catalogs (Bilimbi
-//! `Bilimbi.People.Claims.Contributions`): the module descriptor with its three
-//! migrations and the facade service, the four `people.claims.*`
-//! capabilities with the verb `reimburse` and the `tenant_owner` grants, and
-//! the `people.claims.currencies` company setting. Claims and Claim policies
-//! are the workflow and configuration menu leaves.
+//! Claims registrations for shared catalogs and Workflow.
 use crate::{Claims, MAX_CURRENCIES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
@@ -113,10 +108,8 @@ inventory::submit! {
 }
 
 // The Authz domain is `people`, shared by every People module. The
-// vocabulary refuses a key whose last segment no module declared, and Base
-// declares neither `submit`, `approve` nor `reimburse` (`approve` comes from
-// Base Workflow, which this module does not depend on), so all three are
-// declared here; verbs are a set, so a repeat is harmless.
+// vocabulary requires each capability's final segment to be a declared verb.
+// Verb declarations are shared across modules and may be repeated.
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/claims.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
