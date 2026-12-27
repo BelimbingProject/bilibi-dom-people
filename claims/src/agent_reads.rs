@@ -84,7 +84,7 @@ pub(super) const HANDOFF: Operation = Operation {
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
     output: || {
-        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Use people.claims.handoff.reimburse to record payment. people.claims.request.list has the claims in them.")
+        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Batch counts and amounts are unpaid balances. Use people.claims.handoff.reimburse for a positive balance. people.claims.request.list has the claims in them.")
     },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,

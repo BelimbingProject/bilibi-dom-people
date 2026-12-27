@@ -379,7 +379,7 @@ pub fn returns_rows(description: &str) -> Value {
 macro_rules! declare_approval_case_with_reads {
     ($module:ident, $owner:literal, $case:expr,
      policy: $policy:literal, recall: $recall:literal,
-     $(delegation: $delegation:literal, revoke: $revoke:literal,)? review: $review:literal, step_up: $step_up:expr,
+     $(delegation: $delegation:literal, revoke: $revoke:literal,)? $(review: $review:literal,)? step_up: $step_up:expr,
      decision_input: $input_schema:expr,
      reads: [$($read:expr),* $(,)?],
      decisions: [$(($handler:ident, $contract:literal, $action:literal, $capability:literal)),+ $(,)?]) => {
@@ -395,8 +395,9 @@ macro_rules! declare_approval_case_with_reads {
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Delegate);
             static REVOKE: bilibi_workflow::ApprovalContract =
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::RevokeDelegation);)?
+            $(const REVIEW_KEY: &str = $review;
             static REVIEW: bilibi_workflow::ApprovalContract =
-                bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Review);
+                bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Review);)?
             $(static $handler: bilibi_workflow::ApprovalContract =
                 bilibi_workflow::ApprovalContract::new($owner, CASE.key, bilibi_workflow::ApprovalContractKind::Decision { action: $action });)+
             pub(super) fn bind(engine: std::sync::Arc<bilibi_workflow::Engine>) -> bilibi_module_registry::Result<()> {
@@ -406,7 +407,6 @@ macro_rules! declare_approval_case_with_reads {
                     || CASE.recall_contract != $recall
                     $(|| CASE.delegation_contract != $delegation
                     || CASE.revoke_contract != $revoke)?
-                    || CASE.review_contract != $review
                     || CASE.decisions.len() != decisions.len()
                     || decisions.iter().any(|(contract, action, capability)| {
                         !CASE.decisions.iter().any(|d| d.contract == *contract && d.key == *action && d.capability == *capability)
@@ -420,7 +420,15 @@ macro_rules! declare_approval_case_with_reads {
                 $(for contract in [($delegation, &DELEGATE), ($revoke, &REVOKE)] {
                     contract.1.bind(engine.clone())?;
                 })?
-                for contract in [&POLICY, &RECALL, &REVIEW, $(&$handler),+] {
+                $({
+                    if CASE.review_contract != $review {
+                        return Err(bilibi_module_registry::RegistryError::Service(
+                            "approval review operation disagrees with case".into(),
+                        ));
+                    }
+                    REVIEW.bind(engine.clone())?;
+                })?
+                for contract in [&POLICY, &RECALL, $(&$handler),+] {
                     contract.bind(engine.clone())?;
                 }
                 Ok(())
@@ -499,7 +507,7 @@ macro_rules! declare_approval_case_with_reads {
                     channels: bilibi_agent_api::Channels::Every,
                     step_up: &[],
                 },)?
-                bilibi_agent_api::Operation {
+                $(bilibi_agent_api::Operation {
                     key: $review,
                     title: "Approval exception review",
                     summary: "Record an independent review of a control exception.",
@@ -510,7 +518,7 @@ macro_rules! declare_approval_case_with_reads {
                     handler: bilibi_agent_api::Handler::SafeWrite(&REVIEW),
                     channels: bilibi_agent_api::Channels::Every,
                     step_up: &[],
-                },
+                },)?
             ];
             static DEFINITIONS: bilibi_agent_api::Definitions =
                 bilibi_agent_api::Definitions { operations: OPERATIONS, guides: &[] };
@@ -582,7 +590,7 @@ macro_rules! declare_approval_case_with_reads {
                     },
                 )
             })?
-            inventory::submit! {
+            $(inventory::submit! {
                 bilibi_module_registry::Contribution::new(
                     bilibi_agent_api::page::PAGE_BINDINGS,
                     $review,
@@ -590,10 +598,10 @@ macro_rules! declare_approval_case_with_reads {
                     &bilibi_agent_api::page::PageBinding {
                         service: "base/workflow.approval-pages",
                         event: concat!("approval.", $review),
-                        contract: $review,
+                        contract: REVIEW_KEY,
                     },
                 )
-            }
+            })?
         }
     };
 }

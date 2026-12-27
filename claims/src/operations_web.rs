@@ -189,8 +189,8 @@ impl Operations {
                 "claim-batches-list",
                 &[
                     ("batch", "Batch"),
-                    ("count", "Claims"),
-                    ("total", "Total"),
+                    ("count", "Unpaid claims"),
+                    ("total", "Amount due"),
                     ("created", "Created"),
                 ],
             )?,
@@ -366,9 +366,7 @@ impl Operations {
             if self.payment_only() {
                 self.list.filters.insert("status".into(), String::new());
             }
-            let loaded = if self.payment_only() && self.record.is_some() {
-                Ok(vec![])
-            } else if self.payment_only() {
+            let loaded = if self.payment_only() {
                 self.core
                     .claims
                     .own_payments(db, scope, company, self.record)
@@ -632,7 +630,7 @@ impl Operations {
                 let subject = if event == "reimburse_batch" {
                     self.batches
                         .iter()
-                        .find(|b| Some(b.id) == id)
+                        .find(|b| Some(b.id) == id && b.request_count > 0)
                         .cloned()
                         .map(Subject::Batch)
                 } else {
@@ -965,6 +963,8 @@ impl LiveState<Scope, Error> for Operations {
                     if matches!(
                         kind,
                         "submit_claim"
+                            | "confirm_record"
+                            | "cancel_record"
                             | "withdraw_claim"
                             | "confirm_withdraw"
                             | "cancel_withdraw"

@@ -46,6 +46,7 @@ pub(super) struct Submission {
     possible_duplicate: bool,
     /// Only the selection proven to be an own submitted claim is retained.
     pending_withdraw: Option<i64>,
+    pending_record: Option<(NewRequest, String)>,
     open_columns: ListColumns,
     list: ListState,
     flash: Option<(StatusKind, String)>,
@@ -68,6 +69,7 @@ impl Submission {
             errors: vec![],
             possible_duplicate: false,
             pending_withdraw: None,
+            pending_record: None,
             open_columns: columns(
                 "my-claims-open-types",
                 &[
@@ -88,6 +90,7 @@ impl Submission {
         self.open.clear();
         self.requests.clear();
         self.pending_withdraw = None;
+        self.pending_record = None;
         self.form.clear();
         self.errors.clear();
         self.possible_duplicate = false;
@@ -99,7 +102,14 @@ impl Submission {
         requires_approval: bool,
     ) -> Result<()> {
         // This company comes only from the signed-in account, never from an event.
-        self.company = scope.current_company().map(|id| id.get());
+        let desk = scope.current_company().map(|id| id.get());
+        if desk != self.company {
+            self.clear_private();
+            self.company = desk;
+        }
+        if requires_approval {
+            self.pending_record = None;
+        }
         let Some(company) = self.company else {
             self.clear_private();
             return Ok(());
@@ -168,29 +178,37 @@ impl Submission {
             );
             return Ok(());
         }
+        if kind == "cancel_record" {
+            self.pending_record = None;
+            return Ok(());
+        }
         if kind == "cancel_withdraw" {
             self.pending_withdraw = None;
             return Ok(());
         }
-        if !matches!(kind, "submit_claim" | "withdraw_claim" | "confirm_withdraw") {
+        if !matches!(
+            kind,
+            "submit_claim" | "confirm_record" | "withdraw_claim" | "confirm_withdraw"
+        ) {
             return Err(Error::Invalid);
         }
         // Recheck before parsing write input, then the facade rechecks under its locks.
-        let permitted = if let Some(company) = self.company {
+        let target = if let Some(company) = self.company {
             let client = db.get().await?;
-            match authorization::authorize(&**client, scope, company, SUBMIT).await {
-                Ok(_) => true,
+            match authorization::authorize_company(&**client, scope, company, SUBMIT).await {
+                Ok(company) => Some(company),
                 Err(bilibi_people_workforce::WorkforceError::Failed(error)) => return Err(error),
-                Err(_) => false,
+                Err(_) => None,
             }
         } else {
-            false
+            None
         };
-        if !permitted || self.employee.is_none() {
+        if target.is_none() || self.employee.is_none() {
+            self.pending_record = None;
             self.pending_withdraw = None;
             self.flash(
                 StatusKind::Error,
-                if permitted || self.company.is_none() {
+                if target.is_some() || self.company.is_none() {
                     UNAVAILABLE.to_owned()
                 } else {
                     bilibi_ui::forbidden(NO_PERMISSION_ACTION)
@@ -198,16 +216,52 @@ impl Submission {
             );
             return Ok(());
         }
-        let Some(company) = self.company else {
+        let Some(target) = target else {
             return Ok(());
         };
+        let company = target.id;
         match kind {
-            "submit_claim" => {
-                self.form = claim_values(payload);
+            "submit_claim" | "confirm_record" => {
+                self.pending_withdraw = None;
                 self.errors.clear();
-                let result = parse_request(&self.form).map_err(ClaimsError::Invalid);
-                let result = match result {
-                    Ok(input) => self.contracts.submit(db, &bilibi_agent_api::page::Call {scope,credential,service:crate::operations_web::SERVICE,event:"submit_claim",contract:"people.claims.request.submit"}, serde_json::json!({"company_id":company,"claim_type_id":input.claim_type_id,"incurred_on":input.incurred_on.to_string(),"amount":input.amount.to_string(),"currency":input.currency,"description":input.description.unwrap_or_default(),"receipt_number":input.receipt_number.unwrap_or_default(),"confirm_duplicate":input.confirm_duplicate})).await.map_err(crate::agent::page_error),
+                let input = if kind == "confirm_record" {
+                    let Some((input, _)) = self.pending_record.take() else {
+                        self.flash(StatusKind::Error, "Review the claim again.");
+                        return Ok(());
+                    };
+                    Ok(input)
+                } else {
+                    self.pending_record = None;
+                    self.form = claim_values(payload);
+                    parse_request(&self.form).map_err(ClaimsError::Invalid)
+                };
+                let result = match input {
+                    Ok(input) if kind == "submit_claim" && !self.requires_approval => {
+                        let client = db.get().await?;
+                        match self.claims.checked_request(&**client, scope, &input).await {
+                            Ok(input) => {
+                                let Some(ty) = self.open.iter().find(|t| t.claim_type.id == input.claim_type_id) else {
+                                    self.flash(StatusKind::Error, refusal(&ClaimsError::ClaimTypeUnavailable));
+                                    return Ok(());
+                                };
+                                let detail = format!("{} · {} · {} · {} {}", target.name,
+                                    ty.claim_type.name, input.incurred_on, input.amount, input.currency);
+                                self.pending_record = Some((input, detail));
+                                return Ok(());
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Ok(input) => self.contracts.submit(db, &bilibi_agent_api::page::Call {
+                        scope, credential, service: crate::operations_web::SERVICE,
+                        event: kind, contract: "people.claims.request.submit"
+                    }, serde_json::json!({
+                        "company_id":company,"claim_type_id":input.claim_type_id,
+                        "incurred_on":input.incurred_on.to_string(),"amount":input.amount.to_string(),
+                        "currency":input.currency,"description":input.description.unwrap_or_default(),
+                        "receipt_number":input.receipt_number.unwrap_or_default(),
+                        "confirm_duplicate":input.confirm_duplicate, "requires_approval":self.requires_approval
+                    })).await.map_err(crate::agent::page_error),
                     Err(error) => Err(error),
                 };
                 match result {
@@ -233,6 +287,7 @@ impl Submission {
                 }
             }
             "withdraw_claim" => {
+                self.pending_record = None;
                 let id = params::positive_id(
                     payload
                         .get("value")
@@ -317,7 +372,17 @@ impl Submission {
                 );
             }
         }
-        let confirmation = if let Some(id) = self.pending_withdraw {
+        let confirmation = if let Some((_, detail)) = &self.pending_record {
+            render(&ConfirmDialog {
+                id: "claim-record-confirm",
+                consequence: "Record this claim for payment?",
+                detail,
+                confirm: "Record claim",
+                working: "Recording…",
+                confirm_event: "confirm_record",
+                cancel_event: "cancel_record",
+            })?
+        } else if let Some(id) = self.pending_withdraw {
             render(&ConfirmDialog {
                 id: "my-claims-withdraw-confirm",
                 consequence: "Withdraw this claim?",
@@ -562,6 +627,7 @@ fn parse_request(
 }
 fn refusal(error: &ClaimsError) -> String {
     match error {
+        ClaimsError::NotDecidable => "The approval rule changed. Review the claim again.".into(),
         ClaimsError::Unauthorized => bilibi_ui::forbidden(NO_PERMISSION_ACTION),
         ClaimsError::NotFound | ClaimsError::NotLinked | ClaimsError::EmployeeNotFound => {
             UNAVAILABLE.into()

@@ -859,6 +859,28 @@ pub(crate) async fn run(
     let status=client.query_one("SELECT count(*) FROM people_claim_submissions WHERE handoff_batch_id=$1 AND status='approved'", &[&batch.id]).await?.get::<_,i64>(0);
     ensure("own-claim batch refusal rolls back all", status == 2)?;
     saved(
+        "admin pays one USD claim individually",
+        claims
+            .reimburse_request(
+                db,
+                admin,
+                COMPANY,
+                manager_claim.id,
+                &Reimbursement::default(),
+            )
+            .await,
+    )?;
+    let balances = saved(
+        "reviewer reads partially paid batch",
+        claims.handoff_batches(db, admin, COMPANY).await,
+    )?;
+    ensure(
+        "payment only offers the remaining USD 80",
+        balances
+            .iter()
+            .any(|b| b.id == batch.id && b.request_count == 1 && b.total_amount == amount(80)),
+    )?;
+    let receipt = saved(
         "independent admin pays USD batch",
         claims
             .reimburse_batch(
@@ -871,6 +893,20 @@ pub(crate) async fn run(
                 },
             )
             .await,
+    )?;
+    ensure(
+        "receipt matches the unpaid balance",
+        receipt.paid_count == 1 && receipt.total_amount == amount(80) && receipt.currency == "USD",
+    )?;
+    let balances = saved(
+        "reviewer reads settled batch",
+        claims.handoff_batches(db, admin, COMPANY).await,
+    )?;
+    ensure(
+        "settled batch has no payment left",
+        balances
+            .iter()
+            .any(|b| b.id == batch.id && b.request_count == 0 && b.total_amount == amount(0)),
     )?;
     refuses(
         "empty reimbursement batch",

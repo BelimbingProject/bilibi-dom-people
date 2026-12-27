@@ -79,7 +79,6 @@ bilibi_people_workforce::declare_approval_case_with_reads!(
     CLAIMS_CASE,
     policy: "people.claims.request.rules",
     recall: "people.claims.request.recall",
-    review: "people.claims.request.review",
     step_up: &[],
     decision_input: || json!({
         "type": "object",
@@ -223,7 +222,23 @@ impl SubjectAdapter for Submissions {
         id: i64,
         mode: Load,
     ) -> OwnerFuture<'a, Subject> {
-        Box::pin(load(sql, scope.tenant(), id, mode))
+        Box::pin(async move {
+            // Match facade writes: serialize the company before locking a claim.
+            // Maintenance only locks the subject and never applies a business decision.
+            if matches!(mode, Load::Lock) {
+                let current = load(sql, scope.tenant(), id, Load::Read).await?;
+                let company = fact_i64(&current, "company")?;
+                crate::writable(sql, scope, company)
+                    .await
+                    .map_err(refusal)?;
+                let locked = load(sql, scope.tenant(), id, mode).await?;
+                if fact_i64(&locked, "company")? != company {
+                    return Err(Error::Conflict);
+                }
+                return Ok(locked);
+            }
+            load(sql, scope.tenant(), id, mode).await
+        })
     }
     fn authorize<'a>(
         &'a self,

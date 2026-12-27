@@ -365,6 +365,11 @@ pub async fn prove_direct_mode(
         "payment-only receipt is minimal and the settled claim leaves the list",
         receipt["result"]["id"] == direct.id
             && receipt["result"]["paid_count"] == 1
+            && receipt["result"]["currency"] == "EUR"
+            && receipt["result"]["total_amount"]
+                .as_str()
+                .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
+                == Some(rust_decimal::Decimal::from(15))
             && receipt["result"].as_object().is_some_and(|r| r.len() == 4)
             && after["result"]["own_payments"] == json!([]),
     )?;
@@ -528,9 +533,13 @@ pub async fn prove_direct_mode(
         .await
         .map_err(|_| Error::Internal)?;
     ensure(
-        "payment export includes only payment fields",
-        export.content.lines().next()
-            == Some("batch_id,claim_id,employee_number,employee_name,currency,approved_amount"),
+        "payer retains the reconciliation export",
+        export
+            .content
+            .lines()
+            .next()
+            .is_some_and(|line| line.split(',').count() == 17)
+            && export.content.contains("Manager direct batch expense"),
     )?;
     let login = users
         .login(
@@ -564,13 +573,16 @@ pub async fn prove_direct_mode(
             .await
             .map_err(|_| Error::Internal)?
             .iter()
-            .all(|b| b.id != direct_batch.id)
-            && matches!(
-                claims
-                    .handoff_export(db, manager, company, direct_batch.id)
-                    .await,
-                Err(bilibi_people_claims::ClaimsError::NotFound)
-            ),
+            .all(|b| b.id != direct_batch.id),
+    )?;
+    ensure(
+        "payer can reconcile a settled batch",
+        claims
+            .handoff_export(db, manager, company, direct_batch.id)
+            .await
+            .map_err(|_| Error::Internal)?
+            .content
+            .contains("DIRECT-MIXED-BATCH"),
     )?;
     grants
         .set_direct(db, admin, manager.user(), APPROVE, None)
@@ -679,6 +691,18 @@ pub async fn prove_rule_withdrawal_and_legacy(
             &[&legacy_row.id],
         )
         .await?;
+    let self_decision = client
+        .execute(
+            "UPDATE people_claim_submissions SET status='approved', approved_amount=amount,
+         decided_by_actor_id=submitted_by_actor_id, decided_at=now(), decided_by_name='Self'
+         WHERE id=$1",
+            &[&legacy_row.id],
+        )
+        .await;
+    ensure(
+        "database refuses self-approval on a pending pre-Workflow claim",
+        self_decision.is_err_and(|e| e.code().is_some_and(|code| code.code() == "23514")),
+    )?;
     ensure(
         "legacy pending claim still refuses own approval",
         matches!(

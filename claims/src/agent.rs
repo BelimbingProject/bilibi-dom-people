@@ -61,6 +61,7 @@ struct Input {
     receipt_number: Option<String>,
     #[serde(default)]
     confirm_duplicate: bool,
+    requires_approval: Option<bool>,
     approved_amount: Option<String>,
     decision_reason: Option<String>,
     payment_reference: Option<String>,
@@ -217,17 +218,20 @@ impl WriteHandler for Write {
                 }
                 Action::PayBatch => {
                     let batches = claims
-                        .handoff_batches_on(connection, scope, input.company_id)
+                        .handoff_batches_on(
+                            connection,
+                            scope,
+                            input.company_id,
+                            Some(input.batch_id.ok_or(Error::Invalid)?),
+                        )
                         .await
                         .map_err(refusal)?;
-                    let mut batch = json!(batches
-                        .into_iter()
-                        .find(|b| Some(b.id) == input.batch_id)
-                        .ok_or(Error::NotFound)?);
-                    if let Some(map) = batch.as_object_mut() {
-                        map.remove("created_by_actor_id");
+                    let batch = batches.first().ok_or(Error::NotFound)?;
+                    if batch.request_count == 0 {
+                        return Err(refusal(ClaimsError::NothingToReimburse));
                     }
-                    batch
+                    json!({"id":batch.id, "request_count":batch.request_count,
+                        "total_amount":batch.total_amount, "currency":batch.currency})
                 }
                 _ => {
                     let team = match self.0 {
@@ -379,7 +383,13 @@ impl WriteHandler for Write {
             let claims = facade()?;
             let output = match self.0 {
                 Action::Submit => json!(claims
-                    .submit_request_in(tx, scope, input.company_id, &input.request()?)
+                    .submit_request_in(
+                        tx,
+                        scope,
+                        input.company_id,
+                        &input.request()?,
+                        input.requires_approval
+                    )
                     .await
                     .map_err(refusal)?),
                 Action::Withdraw => json!(claims
@@ -448,7 +458,7 @@ fn schema(required: &[&str]) -> Value {
     fields.extend(required);
     json!({"type":"object","required":fields,"properties":{
         "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.claims.my.get, people.claims.handoff.list (own payments) or people.claims.request.list."},"batch_id":{"type":"integer","minimum":1,"description":"From people.claims.handoff.list."},"claim_type_id":{"type":"integer","minimum":1,"description":"From claim_types in people.claims.my.get."},
-        "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
+        "incurred_on":{"type":"string","format":"date"},"amount":{"type":"string"},"currency":{"type":"string"},"description":{"type":"string","maxLength":500},"receipt_number":{"type":"string","maxLength":100},"confirm_duplicate":{"type":"boolean"},"requires_approval":{"type":"boolean","description":"Refuse if the approval rule changed since review."},"approved_amount":{"type":"string"},"decision_reason":{"type":"string","maxLength":500},"payment_reference":{"type":"string","maxLength":100}
     }})
 }
 macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[$($required:literal),*] $(, say: [$($say:literal),+])?) => {

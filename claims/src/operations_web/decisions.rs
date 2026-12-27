@@ -253,8 +253,16 @@ impl Operations {
                 ),
                 (_, Subject::Batch(batch)) => (
                     format!(
-                        "Approved claims in batch {} will be marked reimbursed.",
-                        batch.id
+                        "Mark {} {} in batch #{} reimbursed for {} {}?",
+                        batch.request_count,
+                        if batch.request_count == 1 {
+                            "claim"
+                        } else {
+                            "claims"
+                        },
+                        batch.id,
+                        batch.total_amount,
+                        batch.currency
                     ),
                     "Record this only after payment. This cannot be undone.",
                     "Mark reimbursed",
@@ -440,7 +448,7 @@ impl Operations {
                     body: Html::text("Download CSV"),
                     ..Button::default()
                 })?;
-                if self.can_reimburse {
+                if self.can_reimburse && batch.request_count > 0 {
                     actions.push(&action(
                         "reimburse_batch",
                         "Mark reimbursed",

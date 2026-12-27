@@ -77,6 +77,7 @@ inventory::submit! {
         ("people-claims-005-currency-decimals", include_str!("../migrations/005-currency-decimals.sql")),
         ("people-claims-006-workflow", include_str!("../migrations/006-workflow.sql")),
         ("people-claims-007-payment-attribution", include_str!("../migrations/007-payment-attribution.sql")),
+        ("people-claims-008-independent-decision", include_str!("../migrations/008-independent-decision.sql")),
 ],
         services: &[Service {
             id: SERVICE,
@@ -176,11 +177,12 @@ inventory::submit! { Contribution::new(ROUTES, "people/claims.list", provenance!
 }) }
 inventory::submit! { Contribution::new(ROUTES, "people/claims.record", provenance!(), &Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Company,
     method: Method::Get, path: "/people/claims/{id}", service: crate::operations_web::SERVICE, operation: "record",
-    access: Access::AnyOf(&[SUBMIT, APPROVE, REIMBURSE]), framed: true,
+    access: Access::AnyOf(&[SUBMIT, APPROVE]), framed: true,
 }) }
 inventory::submit! { Contribution::new(PAGE_WRITES, crate::operations_web::SERVICE, provenance!(), &PageWrites {
     service: crate::operations_web::SERVICE, contracts: &[
-        ("submit_claim","people.claims.request.submit"), ("confirm_withdraw","people.claims.request.withdraw"),
+        ("submit_claim","people.claims.request.submit"), ("confirm_record","people.claims.request.submit"),
+        ("confirm_withdraw","people.claims.request.withdraw"),
         ("confirm","people.claims.request.decide"),
         ("confirm","people.claims.request.approve"), ("confirm","people.claims.request.reject"), ("confirm","people.claims.request.reimburse"),
         ("confirm","people.claims.handoff.create"), ("confirm","people.claims.handoff.reimburse"),

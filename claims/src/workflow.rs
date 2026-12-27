@@ -111,7 +111,7 @@ impl Claims {
             )
             .await?;
         let saved = self
-            .submit_request_in(&mut tx, scope, company_id, input)
+            .submit_request_in(&mut tx, scope, company_id, input, None)
             .await?;
         tx.commit().await?;
         Ok(saved)
@@ -122,6 +122,7 @@ impl Claims {
         scope: &Scope,
         company_id: i64,
         input: &NewRequest,
+        expected_review: Option<bool>,
     ) -> Result<Request> {
         if scope.impersonator().is_some() {
             return Err(ClaimsError::Unauthorized);
@@ -186,10 +187,13 @@ impl Claims {
         }
         submission_limits(tx.sql(), scope, company_id, me.employee_id, &input, &policy).await?;
         let confirmed = duplicates(tx.sql(), scope, company_id, me.employee_id, &input).await?;
-        if self
+        let review = self
             .requires_approval_on(tx.sql(), scope, company_id)
-            .await?
-        {
+            .await?;
+        if expected_review.is_some_and(|expected| expected != review) {
+            return Err(ClaimsError::NotDecidable);
+        }
+        if review {
             let submitted = requests::insert_submitted(
                 tx,
                 scope,
