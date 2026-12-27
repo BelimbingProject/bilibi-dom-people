@@ -480,17 +480,17 @@ impl ApprovalAdapter for Reviews {
                     open(subject, true)?;
                 }
                 ApprovalAccess::Decide => open(subject, true)?,
-                ApprovalAccess::Read => {
-                    if !authorization::allowed(sql, scope, company, APPROVE).await {
-                        let me = self
-                            .claims
-                            .workforce
-                            .authorize_self(sql, scope, company, SUBMIT)
-                            .await
-                            .map_err(|e| refusal(e.into()))?;
-                        if me.employee_id != fact_i64(subject, "employee_id")? {
-                            return Err(Error::Forbidden);
-                        }
+                ApprovalAccess::Read
+                    if !authorization::allowed(sql, scope, company, APPROVE).await =>
+                {
+                    let me = self
+                        .claims
+                        .workforce
+                        .authorize_self(sql, scope, company, SUBMIT)
+                        .await
+                        .map_err(|e| refusal(e.into()))?;
+                    if me.employee_id != fact_i64(subject, "employee_id")? {
+                        return Err(Error::Forbidden);
                     }
                 }
                 _ => {}
