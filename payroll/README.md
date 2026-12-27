@@ -197,7 +197,7 @@ Nobody reads payroll without one of these two permissions.
 
 Open `/people/payroll/setup` to choose a company, set its country and currencies, and add classification versions, pay items, periods and Leave or Claims mappings. The page keeps Bilimbi's labels, refusal messages and append-only version rules. Each list uses the shared FlexTable with column choices and compact rows; these lists have no pagination or sort controls in Bilimbi.
 
-`/people/payroll/setup/mappings` serves the same page with the mappings section focused and highlighted. The Attendance mappings link appears only with `people.payroll.attendance-mappings.manage`. Its destination, `/people/payroll/attendance-mappings`, shows current and future allowance rules, today's mapped items, the add form and mapping history.
+The Attendance mappings link appears only with `people.payroll.attendance-mappings.manage`. Its destination, `/people/payroll/attendance-mappings`, shows current and future allowance rules, today's mapped items, the add form and mapping history.
 
 Freeze setup shows the period, currency and selected contribution rules in the confirmation. Lock permanently asks separately before locking a run. Both selections stay on the server, clear when the company changes, and are checked against your current grant when you confirm. If permanent locking asks for 2FA, the selection stays ready to retry. A read-only viewer sees the setup and Bilimbi's withheld-control sentence. Every write event checks its grant again, then calls the shared payroll operation, which checks inside its transaction.
 

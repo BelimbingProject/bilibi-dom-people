@@ -1,24 +1,22 @@
 # People settings
 
 Module ID: `people/settings`, crate `bilibi-people-settings`. The People
-navigation outline: the `people` menu root and the seven groups every other
+navigation outline: the `people` menu root and the five groups every other
 People module hangs its leaves on. It owns no table, page, setting or
 service. This README is the owner contract; the Bilimbi source it ports is
 [`settings/docs/README.md`](https://github.com/BelimbingProject/b-dom-people/blob/main/settings/docs/README.md).
 
 ## Menu
 
-Bilimbi's `Bilimbi.People.Settings.Contributions`, verbatim (`src/lib.rs`):
+Contributed navigation containers (`src/lib.rs`):
 
 | ID | Label | Icon | Order | Parent |
 | --- | --- | --- | --- | --- |
 | `people` | People | `users` | 50 | — |
 | `people.my_work` | My work | `users` | 10 | `people` |
 | `people.team` | Team | | 20 | `people` |
-| `people.time_and_expenses` | Time and expenses | | 30 | `people` |
 | `people.development` | Development | | 40 | `people` |
 | `people.payroll` | Payroll | | 50 | `people` |
-| `people.reports` | Reports | | 80 | `people` |
 | `people.settings` | Settings | `cog-6-tooth` | 90 | `people` |
 
 Every item is a `MenuItem::container`: no route and no capability. A People

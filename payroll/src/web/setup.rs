@@ -1,4 +1,4 @@
-//! Bilimbi Payroll.Web.SetupLive, including the mappings focus variant.
+//! Bilimbi Payroll.Web.SetupLive.
 use super::*;
 use askama::Template;
 use bilibi_ui::{ActionLink, Card, ConfirmDialog, ErrorSummary, Fact, Facts, SectionHeading};
@@ -19,7 +19,6 @@ struct View<'a> {
     rates: Html,
     runs: Html,
     confirm: Html,
-    mappings_focus: bool,
 }
 #[derive(Template)]
 #[template(path = "form_fields.html")]
@@ -167,7 +166,6 @@ impl State {
             rates: Html::EMPTY,
             runs: Html::EMPTY,
             confirm: self.confirm()?,
-            mappings_focus: self.operation == "mappings",
         };
         if let Some(data) = &self.setup {
             view.policy = self.policy(data)?;
