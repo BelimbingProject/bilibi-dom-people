@@ -114,6 +114,7 @@ impl MyAttendance {
                             name: "event_type",
                             value: event,
                             disabled: !r.can_clock,
+                            working: "Recording clock event…",
                             body: Html::text(label),
                             ..Default::default()
                         })?
