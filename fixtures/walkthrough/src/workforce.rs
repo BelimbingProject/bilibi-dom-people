@@ -374,7 +374,7 @@ pub(super) async fn prepare(url: &str) -> Result<crate::Context> {
     // A company-management grant alone is not a desk. This proof explicitly
     // gives the manager the second workplace before its cross-company work.
     users
-        .set_desk(db, &admin, OTHER_COMPANY, MANAGER_PERSON, true)
+        .set_desk(db, &admin, OTHER_COMPANY, MANAGER, true)
         .await?;
     // The contractor holds no People grant.
     show(

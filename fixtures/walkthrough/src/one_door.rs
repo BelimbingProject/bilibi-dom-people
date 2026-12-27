@@ -166,9 +166,7 @@ async fn account(
         .link_person(db, admin, user, person.id)
         .await
         .map_err(fail)?;
-    users
-        .set_desk(db, admin, company, person.id.get(), true)
-        .await?;
+    users.set_desk(db, admin, company, user, true).await?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let mut input = NewEmployment::new(
         person.id.get(),
@@ -234,13 +232,7 @@ async fn run(url: &str) -> Result<()> {
     };
     services
         .get::<UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            &admin,
-            company,
-            admin.actor().person().ok_or(Error::Invalid)?.get(),
-            true,
-        )
+        .set_desk(db, &admin, company, admin.user(), true)
         .await?;
     let (manager_id, manager_employee) = account(
         db,

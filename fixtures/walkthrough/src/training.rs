@@ -8,7 +8,7 @@
 //! `Asia/Kuala_Lumpur`) with its bounds and its window refusals, shows how
 //! `day_start` resolves a midnight gap and a midnight overlap, and ends with
 //! PostgreSQL refusing what the facade never attempts.
-use crate::{describe, refused, COMPANY, MANAGER, MANAGER_PERSON, OTHER_TENANT_COMPANY};
+use crate::{describe, refused, COMPANY, MANAGER, OTHER_TENANT_COMPANY};
 use bilibi_authz::grants::Grants;
 use bilibi_company::{CompanyService, CreateOutcome, NewCompany};
 use bilibi_database::{Error, MutationBoundary, Result};
@@ -168,7 +168,7 @@ pub(crate) async fn run(
         }
     };
     users
-        .set_desk(db, admin, other_company, MANAGER_PERSON, true)
+        .set_desk(db, admin, other_company, MANAGER, true)
         .await?;
 
     // Courses, and the refusals a form shows.

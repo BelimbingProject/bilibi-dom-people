@@ -68,7 +68,7 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
         let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
         for company in [2, 3, 4] {
             users
-                .set_desk(db, &binder, company, crate::MANAGER_PERSON, true)
+                .set_desk(db, &binder, company, crate::MANAGER, true)
                 .await?;
         }
     }

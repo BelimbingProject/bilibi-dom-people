@@ -95,13 +95,7 @@ pub(super) async fn run_with_pages(url: &str, pages: bool) -> Result<()> {
     // test the record's company, not the administrator's reach.
     services
         .get::<UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            &admin,
-            2,
-            admin.actor().person().ok_or(Error::Invalid)?.get(),
-            true,
-        )
+        .set_desk(db, &admin, 2, admin.user(), true)
         .await?;
     let manager = auth
         .authenticate(&**client, 1, 1, "walkthrough".into())

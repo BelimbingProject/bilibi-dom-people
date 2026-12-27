@@ -871,13 +871,7 @@ pub async fn run(url: &str) -> Result<()> {
     // Policy reads and writes also need the actor's desk in the company.
     services
         .get::<bilibi_user::UserService>("core/user.accounts")?
-        .set_desk(
-            db,
-            &admin,
-            company.id,
-            admin.actor().person().ok_or(Error::Invalid)?.get(),
-            true,
-        )
+        .set_desk(db, &admin, company.id, admin.user(), true)
         .await?;
     saved(pg.draft(db, &admin, company.id, &performance_only).await)?;
     saved(

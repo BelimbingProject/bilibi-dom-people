@@ -162,7 +162,7 @@ impl Skills {
         }
         let client = db.get().await.map_err(Error::from)?;
         self.current_company(&**client, scope, company).await?;
-        bilibi_user::UserService::company_account_on(&**client, scope, company, scope.user())
+        if bilibi_user::UserService::company_account_on(&**client, scope, company, scope.user())
             .await
             .map_err(|e| {
                 if matches!(e, Error::NotFound) {
@@ -170,7 +170,12 @@ impl Skills {
                 } else {
                     e.into()
                 }
-            })?;
+            })?
+            .person
+            .is_none()
+        {
+            return Err(SkillsError::Unauthorized);
+        }
         reminders::inbox(&**client, scope, company, limit).await
     }
 

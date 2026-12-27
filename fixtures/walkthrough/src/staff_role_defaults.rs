@@ -164,10 +164,7 @@ async fn employ_user(
         .link_person(db, admin, user_id, person.id)
         .await
         .map_err(|e| fail(format!("link_person {name}: {e:?}")))?;
-    match users
-        .set_desk(db, admin, company, person.id.get(), true)
-        .await
-    {
+    match users.set_desk(db, admin, company, user_id, true).await {
         Ok(_) | Err(Error::Refused(_)) => {}
         Err(err) => return Err(err),
     }
