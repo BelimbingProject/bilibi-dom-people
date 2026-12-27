@@ -49,6 +49,16 @@ pub(super) fn decimal(text: &str) -> AttendanceDecimal {
     text.parse().expect("a literal decimal")
 }
 
+async fn employee_fact_count(client: &tokio_postgres::Client, employee_id: i64) -> Result<i64> {
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM people_attendance_clock_facts WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3",
+            &[&TENANT, &COMPANY, &employee_id],
+        )
+        .await?
+        .get(0))
+}
+
 /// The attendance core walkthrough; `url` is the database `run` prepared.
 async fn run(url: &str) -> Result<()> {
     let pool = pool(url)?;
@@ -768,6 +778,95 @@ async fn run(url: &str) -> Result<()> {
         staff_employee,
     )
     .await?;
+
+    let before = employee_fact_count(&client, staff_employee).await?;
+    let in_first = attendance
+        .self_clock(
+            db,
+            &staff,
+            COMPANY,
+            EventType::In,
+            "self-rapid-in-1",
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("rapid self_clock in #1 failed: {e}");
+            Error::Internal
+        })?;
+    let in_second = attendance
+        .self_clock(
+            db,
+            &staff,
+            COMPANY,
+            EventType::In,
+            "self-rapid-in-2",
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("rapid self_clock in #2 failed: {e}");
+            Error::Internal
+        })?;
+    let after_in = employee_fact_count(&client, staff_employee).await?;
+    if in_second != in_first || after_in != before + 1 {
+        eprintln!(
+            "rapid self_clock in deduplication failed: first={in_first:?} second={in_second:?} before={before} after={after_in}"
+        );
+        return Err(Error::Internal);
+    }
+    let out_first = attendance
+        .self_clock(
+            db,
+            &staff,
+            COMPANY,
+            EventType::Out,
+            "self-rapid-out-1",
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("rapid self_clock out #1 failed: {e}");
+            Error::Internal
+        })?;
+    let after_out = employee_fact_count(&client, staff_employee).await?;
+    if out_first.id == in_first.id
+        || out_first.event_type != EventType::Out
+        || after_out != before + 2
+    {
+        eprintln!(
+            "normal in then out failed: in={in_first:?} out={out_first:?} before={before} after={after_out}"
+        );
+        return Err(Error::Internal);
+    }
+    let out_second = attendance
+        .self_clock(
+            db,
+            &staff,
+            COMPANY,
+            EventType::Out,
+            "self-rapid-out-2",
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("rapid self_clock out #2 failed: {e}");
+            Error::Internal
+        })?;
+    let after_out_repeat = employee_fact_count(&client, staff_employee).await?;
+    if out_second != out_first || after_out_repeat != before + 2 {
+        eprintln!(
+            "rapid self_clock out deduplication failed: first={out_first:?} second={out_second:?} before={before} after={after_out_repeat}"
+        );
+        return Err(Error::Internal);
+    }
+    println!(
+        "rapid self-clock deduplication: repeated in/in and out/out each recorded one fact; in then out recorded two"
+    );
 
     // PostgreSQL itself refuses what the facade never attempts.
     for (step, sql) in [
