@@ -84,7 +84,7 @@ pub(super) const HANDOFF: Operation = Operation {
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
     output: || {
-        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Batch counts and amounts are unpaid balances. Use people.claims.handoff.reimburse for a positive balance. people.claims.request.list has the claims in them.")
+        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, unpaid_count, unpaid_total, created_at}]. Use people.claims.handoff.reimburse for a positive balance. people.claims.request.list has the claims in them.")
     },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,
@@ -302,13 +302,12 @@ fn handoff<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
         let read = async {
             Ok::<_, ClaimsError>((
                 claims.handoff_waiting(db, scope, company.id()).await?,
-                claims.handoff_batches(db, scope, company.id()).await?,
+                claims.handoff_payments(db, scope, company.id()).await?,
             ))
         };
         let (waiting, batches) = read.await.map_err(refusal)?;
         let mut waiting = page::rows(&waiting);
         let mut batches = page::rows(&batches);
-        page::without(&mut batches, &["created_by_actor_id"]);
         page::keep(&mut waiting, input, &["currency"]);
         page::keep(&mut batches, input, &["currency"]);
         let own = claims

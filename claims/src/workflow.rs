@@ -191,7 +191,7 @@ impl Claims {
             .requires_approval_on(tx.sql(), scope, company_id)
             .await?;
         if expected_review.is_some_and(|expected| expected != review) {
-            return Err(ClaimsError::NotDecidable);
+            return Err(ClaimsError::ApprovalModeChanged);
         }
         if review {
             let submitted = requests::insert_submitted(

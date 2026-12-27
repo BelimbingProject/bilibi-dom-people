@@ -215,6 +215,39 @@ pub(crate) async fn run(
         receipt_number: Some("  inv   one  ".into()),
         confirm_duplicate: false,
     };
+    let login = users
+        .login(db, "staff@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let submitter = users.sessions.check(client, &login.token).await?;
+    let contracts =
+        services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
+    let stale_mode = contracts
+        .submit(
+            db,
+            &bilibi_agent_api::page::Call {
+                scope: &submitter,
+                credential: &login.token,
+                service: "people/claims.pages",
+                event: "confirm_record",
+                contract: "people.claims.request.submit",
+            },
+            serde_json::json!({
+                "company_id": COMPANY,
+                "claim_type_id": input.claim_type_id,
+                "incurred_on": input.incurred_on.to_string(),
+                "amount": input.amount.to_string(),
+                "currency": "USD",
+                "receipt_number": input.receipt_number.as_deref(),
+                "requires_approval": false,
+            }),
+        )
+        .await;
+    ensure(
+        "a direct-record confirmation refuses the newly published rule",
+        matches!(stale_mode, Err(bilibi_agent_api::Error::InvalidInput(fields))
+            if fields.values().flatten().any(|message| message == "The approval rule changed. Review the claim again.")),
+    )?;
     refuses(
         "unlinked admin submits",
         claims.submit_request(db, admin, COMPANY, &input).await,
@@ -870,16 +903,68 @@ pub(crate) async fn run(
             )
             .await,
     )?;
-    let balances = saved(
+    let snapshots = saved(
         "reviewer reads partially paid batch",
         claims.handoff_batches(db, admin, COMPANY).await,
     )?;
     ensure(
-        "payment only offers the remaining USD 80",
-        balances
-            .iter()
-            .any(|b| b.id == batch.id && b.request_count == 1 && b.total_amount == amount(80)),
+        "reviewer sees the original hand-off of two claims for USD 110",
+        snapshots.iter().any(|snapshot| snapshot == &batch),
     )?;
+    let login = users
+        .login(db, "admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let payer = users.sessions.check(client, &login.token).await?;
+    let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
+    let payments = registry
+        .read(
+            db,
+            &payer,
+            "people.claims.handoff.list",
+            &serde_json::json!({"company_id": COMPANY}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    ensure(
+        "the payment list shows one unpaid claim for USD 80",
+        payments["result"]["batches"].as_array().is_some_and(|batches| {
+            batches.iter().any(|row| {
+                row["id"] == batch.id
+                    && row["unpaid_count"] == 1
+                    && row["unpaid_total"]
+                        .as_str()
+                        .and_then(|value| value.parse::<Decimal>().ok())
+                        == Some(amount(80))
+            })
+        }),
+    )?;
+    let pay_batch = bilibi_agent_api::page::Call {
+        scope: &payer,
+        credential: &login.token,
+        service: "people/claims.pages",
+        event: "confirm",
+        contract: "people.claims.handoff.reimburse",
+    };
+    for (count, total) in [(2, "110"), (1, "110"), (2, "80")] {
+        let result = contracts
+            .submit(
+                db,
+                &pay_batch,
+                serde_json::json!({
+                    "company_id": COMPANY,
+                    "batch_id": batch.id,
+                    "unpaid_count": count,
+                    "unpaid_total": total,
+                }),
+            )
+            .await;
+        ensure(
+            "batch payment refuses a stale count or total",
+            matches!(result, Err(bilibi_agent_api::Error::InvalidInput(fields))
+                if fields.values().flatten().any(|message| message == "The unpaid batch balance changed. Review the batch again.")),
+        )?;
+    }
     let receipt = saved(
         "independent admin pays USD batch",
         claims
@@ -898,15 +983,13 @@ pub(crate) async fn run(
         "receipt matches the unpaid balance",
         receipt.paid_count == 1 && receipt.total_amount == amount(80) && receipt.currency == "USD",
     )?;
-    let balances = saved(
+    let snapshots = saved(
         "reviewer reads settled batch",
         claims.handoff_batches(db, admin, COMPANY).await,
     )?;
     ensure(
-        "settled batch has no payment left",
-        balances
-            .iter()
-            .any(|b| b.id == batch.id && b.request_count == 0 && b.total_amount == amount(0)),
+        "settlement preserves the original hand-off totals",
+        snapshots.iter().any(|snapshot| snapshot == &batch),
     )?;
     refuses(
         "empty reimbursement batch",

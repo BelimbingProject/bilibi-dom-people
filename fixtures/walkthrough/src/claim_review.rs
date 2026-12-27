@@ -552,7 +552,7 @@ pub async fn prove_direct_mode(
     let payer = users.sessions.check(client, &login.token).await?;
     let batch_paid = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
         .submit(db,&Call {scope:&payer,credential:&login.token,service:"people/claims.pages",event:"confirm",contract:"people.claims.handoff.reimburse"},
-          json!({"company_id":company,"batch_id":direct_batch.id,"payment_reference":"DIRECT-MIXED-BATCH"}))
+          json!({"company_id":company,"batch_id":direct_batch.id,"payment_reference":"DIRECT-MIXED-BATCH","unpaid_count":2,"unpaid_total":"40"}))
         .await.map_err(|e|{eprintln!("payment-only batch: {e:?}");Error::Internal})?;
     let receipt = &batch_paid["result"];
     ensure(

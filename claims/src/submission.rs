@@ -30,6 +30,7 @@ struct View<'a> {
     possible_duplicate: bool,
     duplicate_field: Field,
     submit: Html,
+    submit_event: &'static str,
     errors: Html,
     confirmation: Html,
 }
@@ -188,7 +189,7 @@ impl Submission {
         }
         if !matches!(
             kind,
-            "submit_claim" | "confirm_record" | "withdraw_claim" | "confirm_withdraw"
+            "submit_claim" | "record_claim" | "confirm_record" | "withdraw_claim" | "confirm_withdraw"
         ) {
             return Err(Error::Invalid);
         }
@@ -221,9 +222,21 @@ impl Submission {
         };
         let company = target.id;
         match kind {
-            "submit_claim" | "confirm_record" => {
+            "submit_claim" | "record_claim" | "confirm_record" => {
                 self.pending_withdraw = None;
                 self.errors.clear();
+                let expected_approval = kind == "submit_claim";
+                if kind != "confirm_record" {
+                    self.form = claim_values(payload);
+                }
+                if expected_approval != self.requires_approval {
+                    self.pending_record = None;
+                    self.flash(
+                        StatusKind::Error,
+                        ClaimsError::ApprovalModeChanged.to_string(),
+                    );
+                    return Ok(());
+                }
                 let input = if kind == "confirm_record" {
                     let Some((input, _)) = self.pending_record.take() else {
                         self.flash(StatusKind::Error, "Review the claim again.");
@@ -232,11 +245,10 @@ impl Submission {
                     Ok(input)
                 } else {
                     self.pending_record = None;
-                    self.form = claim_values(payload);
                     parse_request(&self.form).map_err(ClaimsError::Invalid)
                 };
                 let result = match input {
-                    Ok(input) if kind == "submit_claim" && !self.requires_approval => {
+                    Ok(input) if kind == "record_claim" => {
                         let client = db.get().await?;
                         match self.claims.checked_request(&**client, scope, &input).await {
                             Ok(input) => {
@@ -260,7 +272,7 @@ impl Submission {
                         "incurred_on":input.incurred_on.to_string(),"amount":input.amount.to_string(),
                         "currency":input.currency,"description":input.description.unwrap_or_default(),
                         "receipt_number":input.receipt_number.unwrap_or_default(),
-                        "confirm_duplicate":input.confirm_duplicate, "requires_approval":self.requires_approval
+                        "confirm_duplicate":input.confirm_duplicate, "requires_approval":expected_approval
                     })).await.map_err(crate::agent::page_error),
                     Err(error) => Err(error),
                 };
@@ -418,6 +430,11 @@ impl Submission {
                         .get("confirm_duplicate")
                         .is_some_and(|v| v == "true"),
                 ),
+            submit_event: if self.requires_approval {
+                "submit_claim"
+            } else {
+                "record_claim"
+            },
             submit: render(&Button {
                 id: "my-claims-submit",
                 button_type: "submit",
@@ -627,7 +644,7 @@ fn parse_request(
 }
 fn refusal(error: &ClaimsError) -> String {
     match error {
-        ClaimsError::NotDecidable => "The approval rule changed. Review the claim again.".into(),
+        ClaimsError::ApprovalModeChanged => error.to_string(),
         ClaimsError::Unauthorized => bilibi_ui::forbidden(NO_PERMISSION_ACTION),
         ClaimsError::NotFound | ClaimsError::NotLinked | ClaimsError::EmployeeNotFound => {
             UNAVAILABLE.into()

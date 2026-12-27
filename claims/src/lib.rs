@@ -159,6 +159,10 @@ pub enum ClaimsError {
     NothingToHandOff,
     #[error("No approved claims are left in this batch.")]
     NothingToReimburse,
+    #[error("The unpaid batch balance changed. Review the batch again.")]
+    BatchBalanceChanged,
+    #[error("The approval rule changed. Review the claim again.")]
+    ApprovalModeChanged,
     #[error("Invalid currency")]
     InvalidCurrency,
     /// Refused values, in the words a form shows beside each field.

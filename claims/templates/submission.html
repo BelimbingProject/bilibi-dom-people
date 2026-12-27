@@ -8,7 +8,7 @@
 {% call ui::stack(parts=open_types) %}
 {% if has_types %}
 {{ errors }}
-{% call forms::form(id="my-claims-form", event="submit_claim", actions=submit) %}
+{% call forms::form(id="my-claims-form", event=submit_event, actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>

@@ -1,7 +1,7 @@
 //! Claim decision modal, confirmation dialog, detail view, and hand-off tables
 //! split out of `operations_web` by responsibility.
 use super::{action, money, render, Operations, FORBIDDEN_ACTION, SERVICE};
-use crate::{ClaimsError, HandoffBatch, QueueClaim, APPROVE, REIMBURSE};
+use crate::{handoff::HandoffPayment, ClaimsError, QueueClaim, APPROVE, REIMBURSE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_tenancy::Scope;
@@ -38,7 +38,7 @@ impl Action {
 #[derive(Clone)]
 pub(super) enum Subject {
     Claim(Box<QueueClaim>),
-    Batch(HandoffBatch),
+    Batch(HandoffPayment),
     Currency(String),
 }
 #[derive(Clone)]
@@ -254,14 +254,14 @@ impl Operations {
                 (_, Subject::Batch(batch)) => (
                     format!(
                         "Mark {} {} in batch #{} reimbursed for {} {}?",
-                        batch.request_count,
-                        if batch.request_count == 1 {
+                        batch.unpaid_count,
+                        if batch.unpaid_count == 1 {
                             "claim"
                         } else {
                             "claims"
                         },
                         batch.id,
-                        batch.total_amount,
+                        batch.unpaid_total,
                         batch.currency
                     ),
                     "Record this only after payment. This cannot be undone.",
@@ -448,7 +448,7 @@ impl Operations {
                     body: Html::text("Download CSV"),
                     ..Button::default()
                 })?;
-                if self.can_reimburse && batch.request_count > 0 {
+                if self.can_reimburse && batch.unpaid_count > 0 {
                     actions.push(&action(
                         "reimburse_batch",
                         "Mark reimbursed",
@@ -457,10 +457,10 @@ impl Operations {
                 }
                 let mut row = FlexRow::new(format!("claim-batch-{}", batch.id))
                     .slot("batch", Html::text(&format!("Batch #{}", batch.id)))
-                    .slot("count", Html::text(&batch.request_count.to_string()))
+                    .slot("count", Html::text(&batch.unpaid_count.to_string()))
                     .slot(
                         "total",
-                        Html::text(&format!("{} {}", batch.total_amount, batch.currency)),
+                        Html::text(&format!("{} {}", batch.unpaid_total, batch.currency)),
                     )
                     .slot(
                         "created",
@@ -713,6 +713,8 @@ impl Operations {
                     }
                     (_, Subject::Batch(batch)) => {
                         input["batch_id"] = batch.id.into();
+                        input["unpaid_count"] = batch.unpaid_count.into();
+                        input["unpaid_total"] = batch.unpaid_total.to_string().into();
                         (
                             "people.claims.handoff.reimburse",
                             "Batch marked reimbursed.",

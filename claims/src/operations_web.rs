@@ -1,7 +1,7 @@
 //! Bilimbi Claims.Web.OperationsLive: decisions, reimbursement and hand-off.
 use crate::{
-    AssignableEmployee, Claims, ClaimsError, HandoffBatch, HandoffWaiting, QueueClaim, APPROVE,
-    REIMBURSE,
+    handoff::HandoffPayment, AssignableEmployee, Claims, ClaimsError, HandoffWaiting, QueueClaim,
+    APPROVE, REIMBURSE,
 };
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -155,7 +155,7 @@ struct Operations {
 
     rows: Vec<QueueClaim>,
     employees: Vec<AssignableEmployee>,
-    batches: Vec<HandoffBatch>,
+    batches: Vec<HandoffPayment>,
     waiting: Vec<HandoffWaiting>,
     selection: Option<Selection>,
     pending: Option<Pending>,
@@ -437,7 +437,7 @@ impl Operations {
                 self.batches = self
                     .core
                     .claims
-                    .handoff_batches(db, scope, company)
+                    .handoff_payments(db, scope, company)
                     .await
                     .unwrap_or_default();
             }
@@ -510,6 +510,7 @@ impl Operations {
                 "No approved claims in that currency are waiting.".into()
             }
             ClaimsError::NothingToReimburse => "No approved claims are left in this batch.".into(),
+            ClaimsError::BatchBalanceChanged => error.to_string(),
             ClaimsError::NotFound => "That record is no longer available.".into(),
             ClaimsError::Unauthorized => bilibi_ui::forbidden("do that for this company's claims"),
             ClaimsError::CompanyArchived => "This company is archived and read-only".into(),
@@ -630,7 +631,7 @@ impl Operations {
                 let subject = if event == "reimburse_batch" {
                     self.batches
                         .iter()
-                        .find(|b| Some(b.id) == id && b.request_count > 0)
+                        .find(|b| Some(b.id) == id && b.unpaid_count > 0)
                         .cloned()
                         .map(Subject::Batch)
                 } else {
@@ -963,6 +964,7 @@ impl LiveState<Scope, Error> for Operations {
                     if matches!(
                         kind,
                         "submit_claim"
+                            | "record_claim"
                             | "confirm_record"
                             | "cancel_record"
                             | "withdraw_claim"
