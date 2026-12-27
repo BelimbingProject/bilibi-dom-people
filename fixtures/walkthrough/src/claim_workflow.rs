@@ -216,7 +216,11 @@ pub(crate) async fn run(
         confirm_duplicate: false,
     };
     let login = users
-        .login(db, "staff@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Invalid)?;
     let submitter = users.sessions.check(client, &login.token).await?;
@@ -912,7 +916,11 @@ pub(crate) async fn run(
         snapshots.iter().any(|snapshot| snapshot == &batch),
     )?;
     let login = users
-        .login(db, "admin@example.test", bilibi_walkthrough_fixture::PASSWORD)
+        .login(
+            db,
+            "admin@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
         .await
         .map_err(|_| Error::Invalid)?;
     let payer = users.sessions.check(client, &login.token).await?;
@@ -928,16 +936,18 @@ pub(crate) async fn run(
         .map_err(|_| Error::Internal)?;
     ensure(
         "the payment list shows one unpaid claim for USD 80",
-        payments["result"]["batches"].as_array().is_some_and(|batches| {
-            batches.iter().any(|row| {
-                row["id"] == batch.id
-                    && row["unpaid_count"] == 1
-                    && row["unpaid_total"]
-                        .as_str()
-                        .and_then(|value| value.parse::<Decimal>().ok())
-                        == Some(amount(80))
-            })
-        }),
+        payments["result"]["batches"]
+            .as_array()
+            .is_some_and(|batches| {
+                batches.iter().any(|row| {
+                    row["id"] == batch.id
+                        && row["unpaid_count"] == 1
+                        && row["unpaid_total"]
+                            .as_str()
+                            .and_then(|value| value.parse::<Decimal>().ok())
+                            == Some(amount(80))
+                })
+            }),
     )?;
     let pay_batch = bilibi_agent_api::page::Call {
         scope: &payer,

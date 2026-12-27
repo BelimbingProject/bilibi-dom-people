@@ -189,7 +189,11 @@ impl Submission {
         }
         if !matches!(
             kind,
-            "submit_claim" | "record_claim" | "confirm_record" | "withdraw_claim" | "confirm_withdraw"
+            "submit_claim"
+                | "record_claim"
+                | "confirm_record"
+                | "withdraw_claim"
+                | "confirm_withdraw"
         ) {
             return Err(Error::Invalid);
         }

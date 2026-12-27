@@ -230,7 +230,10 @@ impl WriteHandler for Write {
                         )
                         .await
                         .map_err(refusal)?;
-                    if input.requires_approval.is_some_and(|expected| expected != requires_approval) {
+                    if input
+                        .requires_approval
+                        .is_some_and(|expected| expected != requires_approval)
+                    {
                         return Err(refusal(ClaimsError::ApprovalModeChanged));
                     }
                     json!({"requires_approval":requires_approval,"employee":me.id,"claim_type_id":request.claim_type_id,"incurred_on":request.incurred_on.to_string(),"amount":request.amount.to_string(),"currency":request.currency})
@@ -261,8 +264,12 @@ impl WriteHandler for Write {
                     if batch.unpaid_count == 0 {
                         return Err(refusal(ClaimsError::NothingToReimburse));
                     }
-                    crate::handoff::confirm_balance(expected, batch.unpaid_count, batch.unpaid_total)
-                        .map_err(refusal)?;
+                    crate::handoff::confirm_balance(
+                        expected,
+                        batch.unpaid_count,
+                        batch.unpaid_total,
+                    )
+                    .map_err(refusal)?;
                     json!({"id":batch.id, "unpaid_count":batch.unpaid_count,
                         "unpaid_total":batch.unpaid_total, "currency":batch.currency})
                 }
@@ -496,14 +503,11 @@ fn schema(action: Action, required: &[&str]) -> Value {
     }});
     match action {
         Action::Submit => {
-            schema["properties"]["requires_approval"] =
-                json!({"type":"boolean","description":"Refuse if the approval rule changed since review."});
+            schema["properties"]["requires_approval"] = json!({"type":"boolean","description":"Refuse if the approval rule changed since review."});
         }
         Action::PayBatch => {
-            schema["properties"]["unpaid_count"] =
-                json!({"type":"integer","minimum":1,"description":"Confirmed unpaid claim count. Supply with unpaid_total."});
-            schema["properties"]["unpaid_total"] =
-                json!({"type":"string","description":"Confirmed unpaid amount. Supply with unpaid_count."});
+            schema["properties"]["unpaid_count"] = json!({"type":"integer","minimum":1,"description":"Confirmed unpaid claim count. Supply with unpaid_total."});
+            schema["properties"]["unpaid_total"] = json!({"type":"string","description":"Confirmed unpaid amount. Supply with unpaid_count."});
         }
         _ => {}
     }
