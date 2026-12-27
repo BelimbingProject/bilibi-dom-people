@@ -28,6 +28,9 @@ the moment it runs, through `bilibi_people_workforce::authorization`; a
 system principal cannot reach the facade. Catalog, currency, policy and
 assignment writes need `people.claims.manage`; self-service reads need
 `people.claims.submit`; `people.claims.approve` guards decisions and private queues; `people.claims.reimburse` guards payments, hand-off and export; `people.claims.approval.manage` configures optional Base Workflow rules for `people.claims.request`; `people.claims.followup.view` and `people.claims.followup.manage` guard follow-up reads and tasks.
+Reading another employee's claim approval history requires
+`people.claims.approve`. An employee with current submit access can read the
+history of claims for their own working employment.
 Built-in `Staff` holds only `people.claims.submit` and `people.claims.manage`; `People manager` (`people_manager`) holds the six operational and follow-up capabilities plus `workflow.approvals.view`, while `Tenant Admin` and `Tenant Owner` also hold `people.claims.approval.manage`. No function takes an
 actor, employee or company from input except the company id it authorizes
 first. Reads of a company's categories, claim types, policies and

@@ -287,13 +287,7 @@ impl Operations {
         if r.status == "submitted" {
             if r.approval_pending {
                 if let Some(wf_id) = r.approval_request {
-                    if self.can_decide(row) && self.record.is_none() {
-                        parts.push(render(&Button {
-                            href: &format!("/people/claims/{}", r.id),
-                            body: Html::text("Review"),
-                            ..Button::default()
-                        })?);
-                    } else if self.can_vote && self.can_decide(row) {
+                    if self.can_vote && self.can_decide(row) {
                         parts.push(action("approve", "Approve", &r.id.to_string())?);
                         parts.push(action("reject", "Reject", &r.id.to_string())?);
                     }

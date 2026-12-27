@@ -263,14 +263,18 @@ impl SubjectAdapter for Submissions {
                 return Err(Error::Forbidden);
             }
             let company = fact_i64(subject, "company")?;
-            authorize_any(
-                sql,
-                scope,
-                company,
-                &[APPROVE, SUBMIT, APPROVAL_MANAGE],
-                !matches!(op, Operation::Read | Operation::ReadRun),
-            )
-            .await
+            if matches!(op, Operation::Read | Operation::ReadRun) {
+                authorize_any(sql, scope, company, &[APPROVE, SUBMIT], false).await
+            } else {
+                authorize_any(
+                    sql,
+                    scope,
+                    company,
+                    &[APPROVE, SUBMIT, APPROVAL_MANAGE],
+                    true,
+                )
+                .await
+            }
         })
     }
     fn persist<'a>(
@@ -403,14 +407,7 @@ impl ApprovalAdapter for Reviews {
         Box::pin(async move {
             match access {
                 ApprovalAccess::Read => {
-                    authorize_any(
-                        sql,
-                        scope,
-                        company,
-                        &[APPROVE, SUBMIT, APPROVAL_MANAGE],
-                        false,
-                    )
-                    .await
+                    authorize_any(sql, scope, company, &[APPROVE, SUBMIT], false).await
                 }
                 ApprovalAccess::Submit => {
                     authorize_any(
@@ -464,57 +461,47 @@ impl ApprovalAdapter for Reviews {
         Box::pin(async move {
             let company = fact_i64(subject, "company")?;
             self.authorize_company(sql, scope, company, access).await?;
-            let own = self.owns(sql, scope, company, subject).await?;
             match access {
                 ApprovalAccess::Submit => {
                     let summary = authorization::authorize_company(sql, scope, company, SUBMIT)
                         .await
                         .map_err(|e| refusal(e.into()))?;
-                    if summary.archived || !own {
+                    if summary.archived || !self.owns(sql, scope, company, subject).await? {
                         return Err(Error::Forbidden);
                     }
                     open(subject, false)?;
                 }
                 ApprovalAccess::Recall => {
-                    if !own || scope.impersonator().is_some() {
+                    if scope.impersonator().is_some()
+                        || !self.owns(sql, scope, company, subject).await?
+                    {
                         return Err(Error::Forbidden);
                     }
                     open(subject, true)?;
                 }
                 ApprovalAccess::Decide => open(subject, true)?,
                 ApprovalAccess::Read => {
-                    let reviewer = authorization::allowed(sql, scope, company, APPROVE).await;
-                    let manager =
-                        authorization::allowed(sql, scope, company, APPROVAL_MANAGE).await;
-                    if !own && !reviewer && !manager {
-                        return Err(Error::Forbidden);
+                    if !authorization::allowed(sql, scope, company, APPROVE).await {
+                        let me = self
+                            .claims
+                            .workforce
+                            .authorize_self(sql, scope, company, SUBMIT)
+                            .await
+                            .map_err(|e| refusal(e.into()))?;
+                        if me.employee_id != fact_i64(subject, "employee_id")? {
+                            return Err(Error::Forbidden);
+                        }
                     }
                 }
                 _ => {}
             }
             let mut facts = self.routing(sql, subject).await?;
             if matches!(access, ApprovalAccess::Read) {
-                let reviewer = authorization::allowed(sql, scope, company, APPROVE).await;
-                let self_service = own
-                    && self
-                        .claims
-                        .workforce
-                        .authorize_self(sql, scope, company, SUBMIT)
-                        .await
-                        .is_ok_and(|me| {
-                            Some(me.employee_id) == subject.facts["employee_id"].as_i64()
-                        });
-                if !reviewer && !self_service {
-                    facts.url =
-                        format!("/workflow/approval-rules?case={CASE_KEY}&company={company}");
-                }
-                if self_service || reviewer {
-                    facts.summary = self
-                        .claims
-                        .claim_summary_on(sql, scope, company, subject.id)
-                        .await
-                        .map_err(refusal)?;
-                }
+                facts.summary = self
+                    .claims
+                    .claim_summary_on(sql, scope, company, subject.id)
+                    .await
+                    .map_err(refusal)?;
             }
             Ok(facts)
         })

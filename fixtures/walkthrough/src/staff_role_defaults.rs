@@ -524,6 +524,10 @@ async fn run_proof(url: &str) -> Result<()> {
     let engine = services.get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?;
     let wf = ada_approved_claim.approval_request.ok_or(Error::NotFound)?;
     let before = engine.approval_history(db, &dana, wf, 0, 1).await?;
+    check(
+        before.request.id == wf && !before.events.is_empty() && !before.summary.is_empty(),
+        "A Claims reviewer can read the request, its events and the expense summary",
+    )?;
     grants
         .set_direct(
             db,
@@ -533,11 +537,16 @@ async fn run_proof(url: &str) -> Result<()> {
             Some(Direct::Deny),
         )
         .await?;
-    let after = engine.approval_history(db, &dana, wf, 0, 1).await?;
     check(
-        !before.summary.is_empty() && after.summary.is_empty(),
-        "A rule manager loses access to the expense summary when review access is revoked",
+        matches!(
+            engine.approval_history(db, &dana, wf, 0, 1).await,
+            Err(Error::Forbidden)
+        ),
+        "A rule manager loses access to the request and all approval events when review access is revoked",
     )?;
+    engine
+        .approval_policy(db, &dana, crate::claim_review::CASE, company)
+        .await?;
     grants
         .set_direct(db, &admin, dana_user, bilibi_people_claims::APPROVE, None)
         .await?;
@@ -922,6 +931,7 @@ async fn run_proof(url: &str) -> Result<()> {
     }
 
     // 4. People manager sees Audience selector, reads team queues, cannot decide an own request, and approves Staff's leave & claim.
+    let team_query = HashMap::from([("audience".into(), "team".into())]);
     let manager_claims_html = render_page(
         db,
         &services,
@@ -929,12 +939,20 @@ async fn run_proof(url: &str) -> Result<()> {
         "list",
         &ada,
         &empty_map,
-        &empty_map,
+        &team_query,
     )
     .await?;
     check(
         manager_claims_html.contains("claims-audience"),
         "People manager sees Audience (Mine / Team) filter on Claims",
+    )?;
+    check(
+        manager_claims_html.contains(&format!(
+            "href=\"/people/claims/{}?company_id={company}\"",
+            sam_claim.id
+        )) && !manager_claims_html
+            .contains(&format!("href=\"/people/claims/{}\"", sam_claim.id)),
+        "The team queue links to the pending claim through its claim cell",
     )?;
     let ada_own_claim_path = HashMap::from([("id".into(), ada_claim.id.to_string())]);
     let ada_own_claim_html = render_page(
