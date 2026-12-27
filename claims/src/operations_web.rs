@@ -469,8 +469,18 @@ impl Operations {
                         || (!self.can_reimburse
                             && !matches!(selection.subject, Subject::Currency(_)))))
         }) {
+            // A settled batch may have left a payment-only queue entirely.
+            let stale_batch = selected.is_some_and(|s| {
+                matches!(s.subject, Subject::Batch(_))
+                    && self.can_reimburse
+                    && self.company.as_ref().map(|c| c.id) == Some(s.company)
+            });
             self.clear();
-            self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
+            if stale_batch {
+                self.refused(ClaimsError::BatchBalanceChanged);
+            } else {
+                self.message(StatusKind::Error, &bilibi_ui::forbidden(FORBIDDEN_ACTION));
+            }
         }
         Ok(())
     }

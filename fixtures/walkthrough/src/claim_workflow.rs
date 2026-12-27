@@ -226,27 +226,30 @@ pub(crate) async fn run(
     let submitter = users.sessions.check(client, &login.token).await?;
     let contracts =
         services.get::<bilibi_agent_api::page::PageContracts>(bilibi_agent_api::page::SERVICE)?;
-    let stale_mode = contracts
-        .submit(
-            db,
-            &bilibi_agent_api::page::Call {
-                scope: &submitter,
-                credential: &login.token,
-                service: "people/claims.pages",
-                event: "confirm_record",
-                contract: "people.claims.request.submit",
-            },
-            serde_json::json!({
-                "company_id": COMPANY,
-                "claim_type_id": input.claim_type_id,
-                "incurred_on": input.incurred_on.to_string(),
-                "amount": input.amount.to_string(),
-                "currency": "USD",
-                "receipt_number": input.receipt_number.as_deref(),
-                "requires_approval": false,
-            }),
-        )
-        .await;
+    let record = bilibi_agent_api::page::Call {
+        scope: &submitter,
+        credential: &login.token,
+        service: "people/claims.pages",
+        event: "confirm_record",
+        contract: "people.claims.request.submit",
+    };
+    let mut expense = serde_json::json!({
+        "company_id": COMPANY,
+        "claim_type_id": input.claim_type_id,
+        "incurred_on": input.incurred_on.to_string(),
+        "amount": input.amount.to_string(),
+        "currency": "USD",
+        "receipt_number": input.receipt_number.as_deref(),
+    });
+    ensure(
+        "submission requires the reviewed approval mode",
+        contracts
+            .submit(db, &record, expense.clone())
+            .await
+            .is_err(),
+    )?;
+    expense["requires_approval"] = false.into();
+    let stale_mode = contracts.submit(db, &record, expense).await;
     ensure(
         "a direct-record confirmation refuses the newly published rule",
         matches!(stale_mode, Err(bilibi_agent_api::Error::InvalidInput(fields))
@@ -956,6 +959,19 @@ pub(crate) async fn run(
         event: "confirm",
         contract: "people.claims.handoff.reimburse",
     };
+    ensure(
+        "payment requires the reviewed balance",
+        contracts
+            .submit(
+                db,
+                &pay_batch,
+                serde_json::json!({
+                    "company_id": COMPANY, "batch_id": batch.id
+                }),
+            )
+            .await
+            .is_err(),
+    )?;
     for (count, total) in [(2, "110"), (1, "110"), (2, "80")] {
         let result = contracts
             .submit(

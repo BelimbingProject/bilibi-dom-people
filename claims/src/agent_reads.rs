@@ -43,7 +43,7 @@ pub(super) const MY: Operation = Operation {
         }))
     },
     output: || {
-        page::returns("company_id, requires_approval, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, reimbursed_by_name, self_paid, approval_request, approval_pending, next}]. people.claims.request.submit records an approved expense directly when requires_approval is false, or submits to Workflow when true.")
+        page::returns("company_id, requires_approval, employee {id, display_name, employee_number}, claim_types [{id, code, name, category_name, receipt_requirement, policy: {currency, per_claim_limit, monthly_limit, yearly_limit, receipt_threshold}}], claims [{id, claim_type_id, claim_type_name, incurred_on, amount, currency, description, receipt_number, status, approved_amount, decided_by_name, decision_reason, reimbursed_at, reimbursed_by_name, self_paid, approval_request, approval_pending, next}]. Pass requires_approval to people.claims.request.submit. False records the expense directly and true sends it for approval.")
     },
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
@@ -84,7 +84,7 @@ pub(super) const HANDOFF: Operation = Operation {
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
     output: || {
-        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, unpaid_count, unpaid_total, created_at}]. Use people.claims.handoff.reimburse for a positive balance. people.claims.request.list has the claims in them.")
+        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, unpaid_count, unpaid_total, created_at}]. Pass unpaid_count and unpaid_total to people.claims.handoff.reimburse for a positive balance. people.claims.request.list has the claims in them.")
     },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,

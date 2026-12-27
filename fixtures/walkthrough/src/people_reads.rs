@@ -618,6 +618,7 @@ async fn claims(
             json!({
                 "company_id": my["company_id"], "claim_type_id": kind, "incurred_on": "2025-06-09",
                 "amount": "9.25", "currency": "EUR", "description": "Direct taxi without rule",
+                "requires_approval": my["requires_approval"],
             }),
         )
         .await?;
@@ -643,6 +644,7 @@ async fn claims(
             json!({
                 "company_id": my["company_id"], "claim_type_id": kind, "incurred_on": "2025-06-10",
                 "amount": "12.50", "currency": "EUR", "description": "Taxi for the AI reads proof",
+                "requires_approval": true,
             }),
         )
         .await?;

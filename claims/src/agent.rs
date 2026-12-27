@@ -72,7 +72,6 @@ struct Input {
 impl Input {
     fn batch_balance(&self) -> bilibi_agent_api::Result<Option<(i32, Decimal)>> {
         match (self.unpaid_count, self.unpaid_total.as_deref()) {
-            (None, None) => Ok(None),
             (Some(count), Some(total)) if count > 0 => {
                 let total = total.parse::<Decimal>().map_err(|_| Error::Invalid)?;
                 Ok(Some((count, total)))
@@ -146,6 +145,12 @@ enum Action {
 }
 impl Action {
     fn input(self, value: &Value) -> bilibi_agent_api::Result<Input> {
+        if matches!(self, Self::Submit) && !value["requires_approval"].is_boolean() {
+            return Err(refusal(ClaimsError::Invalid(vec![crate::FieldError::new(
+                "requires_approval",
+                "Pass requires_approval from people.claims.my.get.",
+            )])));
+        }
         if (!matches!(self, Self::Submit) && value.get("requires_approval").is_some())
             || (!matches!(self, Self::PayBatch)
                 && (value.get("unpaid_count").is_some() || value.get("unpaid_total").is_some()))
@@ -503,7 +508,7 @@ fn schema(action: Action, required: &[&str]) -> Value {
     }});
     match action {
         Action::Submit => {
-            schema["properties"]["requires_approval"] = json!({"type":"boolean","description":"Refuse if the approval rule changed since review."});
+            schema["properties"]["requires_approval"] = json!({"type":"boolean","description":"Use requires_approval from people.claims.my.get."});
         }
         Action::PayBatch => {
             schema["properties"]["unpaid_count"] = json!({"type":"integer","minimum":1,"description":"Confirmed unpaid claim count. Supply with unpaid_total."});
@@ -519,13 +524,13 @@ macro_rules! operation { ($key:literal,$title:literal,$action:ident,$cap:ident,[
 inventory::submit! { Contribution::new(DEFINITIONS,"people/claims.agent",Provenance {module:MODULE,source:file!(),line:line!()},&Definitions { operations:&[
     crate::agent_reads::MY,
     crate::agent_reads::HANDOFF,
-    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency"], say: ["claim back expenses", "get reimbursed for travel", "record an expense"]),
+    operation!("people.claims.request.submit","Submit a claim",Submit,SUBMIT,["claim_type_id","incurred_on","amount","currency","requires_approval"], say: ["claim back expenses", "get reimbursed for travel", "record an expense"]),
     operation!("people.claims.request.withdraw","Withdraw a claim",Withdraw,SUBMIT,["request_id"]),
     operation!("people.claims.request.approve","Approve a claim",Approve,APPROVE,["request_id"], say: ["approve an expense claim"]),
     operation!("people.claims.request.reject","Reject a claim",Reject,APPROVE,["request_id","decision_reason"]),
     operation!("people.claims.request.reimburse","Mark a claim reimbursed",Reimburse,REIMBURSE,["request_id"]),
     operation!("people.claims.handoff.create","Create a claim hand-off batch",Handoff,REIMBURSE,["currency"]),
-    operation!("people.claims.handoff.reimburse","Mark a claim batch reimbursed",PayBatch,REIMBURSE,["batch_id"]),
+    operation!("people.claims.handoff.reimburse","Mark a claim batch reimbursed",PayBatch,REIMBURSE,["batch_id","unpaid_count","unpaid_total"]),
 ], guides:&[] }) }
 
 pub(super) fn page_error(error: bilibi_agent_api::Error) -> ClaimsError {

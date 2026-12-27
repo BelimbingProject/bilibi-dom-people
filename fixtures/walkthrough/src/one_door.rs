@@ -355,7 +355,7 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
-    operation(db, &services, "onedoor-employee@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-29","amount":"5","currency":"USD","description":"Direct claim proof"})).await?;
+    operation(db, &services, "onedoor-employee@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":false,"incurred_on":"2026-10-29","amount":"5","currency":"USD","description":"Direct claim proof"})).await?;
     let direct_claim = claims
         .self_requests(db, &staff, company)
         .await
@@ -366,7 +366,7 @@ async fn run(url: &str) -> Result<()> {
     if direct_claim.status != "approved" || direct_claim.decided_by_name.is_none() {
         return Err(fail("Direct claim recording without rule failed"));
     }
-    operation(db, &services, "onedoor-reviewer@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-29","amount":"8","currency":"USD","description":"Direct self-reimburse proof"})).await?;
+    operation(db, &services, "onedoor-reviewer@example.test", "people.claims.request.submit", json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":false,"incurred_on":"2026-10-29","amount":"8","currency":"USD","description":"Direct self-reimburse proof"})).await?;
     let own_direct = claims
         .self_requests(db, &manager, company)
         .await
@@ -389,7 +389,7 @@ async fn run(url: &str) -> Result<()> {
     )
     .await?;
     for amount in ["10", "20", "30"] {
-        operation(db, &services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
+        operation(db, &services,"onedoor-employee@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":true,"incurred_on":"2026-10-30","amount":amount,"currency":"USD","description":"One-door proof"})).await?;
     }
     let own = claims
         .self_requests(db, &staff, company)
@@ -449,7 +449,7 @@ async fn run(url: &str) -> Result<()> {
         json!({"company_id":company,"request_id":withdrawn}),
     )
     .await?;
-    operation(db, &services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
+    operation(db, &services,"onedoor-reviewer@example.test","people.claims.request.submit",json!({"company_id":company,"claim_type_id":kind.id,"requires_approval":true,"incurred_on":"2026-10-30","amount":"40","currency":"USD"})).await?;
     let manager_claim = claims
         .self_requests(db, &manager, company)
         .await
