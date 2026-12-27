@@ -118,6 +118,8 @@ pub(crate) async fn update_request(
     decode(saved)
 }
 
+const SELF_CLOCK_DEDUP_SECONDS: i64 = 10;
+
 impl Attendance {
     /// Browser self-clock; only in/out, the web source and the current server instant are accepted.
     pub async fn self_clock(
@@ -195,6 +197,7 @@ impl Attendance {
             location,
             max_shift_hours,
             clock::Replay::KeepStoredInstant,
+            Some(SELF_CLOCK_DEDUP_SECONDS),
         )
         .await
     }

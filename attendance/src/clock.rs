@@ -572,6 +572,43 @@ pub(crate) struct RecordedClock {
     pub changed: bool,
 }
 
+async fn recent_same_punch(
+    client: &(impl GenericClient + Sync),
+    tenant: i64,
+    company_id: i64,
+    employee_id: i64,
+    event: &Event,
+    window_seconds: i64,
+) -> Result<Option<ClockEvent>> {
+    let Some(row) = client
+        .query_opt(
+            &format!(
+                "SELECT {EVENT_COLUMNS} FROM people_attendance_clock_facts \
+                 WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 \
+                 AND occurred_at <= $4::text::timestamptz \
+                 ORDER BY occurred_at DESC, id DESC LIMIT 1"
+            ),
+            &[
+                &tenant,
+                &company_id,
+                &employee_id,
+                &event.occurred_at.to_string(),
+            ],
+        )
+        .await
+        .map_err(Error::from)?
+    else {
+        return Ok(None);
+    };
+    let latest = read_event(&row).map_err(AttendanceError::Failed)?;
+    let age = seconds_between(latest.occurred_at, event.occurred_at);
+    if latest.event_type == event.event_type && (0..=window_seconds).contains(&age) {
+        Ok(Some(latest.view()))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Bilimbi `write_event/5` inside the caller's transaction, which holds the
 /// company's lock: answers a replay, else finds or creates the day, inserts
 /// the fact and re-projects the day, every row a recorded change.
@@ -593,6 +630,7 @@ pub(crate) async fn write(
         clocking_location_id,
         max_shift_hours,
         Replay::ExactInstant,
+        None,
     )
     .await
 }
@@ -607,6 +645,7 @@ pub(crate) async fn write_with(
     clocking_location_id: Option<i64>,
     max_shift_hours: i64,
     mode: Replay,
+    dedup_seconds: Option<i64>,
 ) -> Result<RecordedClock> {
     let tenant = scope.tenant();
     // A time clock's identity is not a person: it leaves the actor empty.
@@ -618,6 +657,16 @@ pub(crate) async fn write_with(
             event: replay(&existing, employee_id, &event, actor, mode)?,
             changed: false,
         });
+    }
+    if let Some(window) = dedup_seconds {
+        if let Some(existing) =
+            recent_same_punch(tx.sql(), tenant, company_id, employee_id, &event, window).await?
+        {
+            return Ok(RecordedClock {
+                event: existing,
+                changed: false,
+            });
+        }
     }
     let target = shift_day(
         tx.sql(),
