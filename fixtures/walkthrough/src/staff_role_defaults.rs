@@ -950,8 +950,7 @@ async fn run_proof(url: &str) -> Result<()> {
         manager_claims_html.contains(&format!(
             "href=\"/people/claims/{}?company_id={company}\"",
             sam_claim.id
-        )) && !manager_claims_html
-            .contains(&format!("href=\"/people/claims/{}\"", sam_claim.id)),
+        )) && !manager_claims_html.contains(&format!("href=\"/people/claims/{}\"", sam_claim.id)),
         "The team queue links to the pending claim through its claim cell",
     )?;
     let ada_own_claim_path = HashMap::from([("id".into(), ada_claim.id.to_string())]);

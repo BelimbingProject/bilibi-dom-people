@@ -444,4 +444,4 @@ An AI does a job for a person through the same screens the person has. Each Peop
 - **Point each write's id at the read that gives it**, in the input description.
 - A page that opens with a permission to approve or manage uses `PageRead::opened_by` and names an operation of the same contribution holding that permission.
 
-`fixtures/walkthrough/src/people_reads.rs` opens every read with and without permission, and carries a leave request and a claim from submission to approval using only what the reads answer. Add a new read to its list.
+`fixtures/walkthrough/src/people_reads.rs` opens every read with and without permission. It follows a leave request from submission to approval and exercises [both Claims submission modes](../claims/README.md#requests-and-decisions). Add a new read to its list.
