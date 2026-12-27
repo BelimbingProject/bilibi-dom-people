@@ -144,19 +144,7 @@ impl Attendance {
             .into_iter()
             .map(|r| decode(r.get(0)))
             .collect::<Result<_>>()?;
-        let pending = c
-            .query_one(
-                COUNT_PENDING,
-                &[
-                    &scope.tenant(),
-                    &company_id,
-                    &from.to_string(),
-                    &to.to_string(),
-                ],
-            )
-            .await
-            .map_err(Error::from)?
-            .get(0);
+        let pending = pending_count(&**c, scope, company_id, from, to).await?;
         Ok(Roster {
             dates: (0..days)
                 .map(|i| {
@@ -203,6 +191,31 @@ impl Attendance {
                 Ok(entry)
             }
         }
+    }
+    pub(crate) async fn check_roster_targets(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        entries: &[(i64, Date, RosterValue)],
+    ) -> Result<()> {
+        let mut employees = Vec::new();
+        let mut shifts = Vec::new();
+        for &(employee, _, value) in entries {
+            employees.push(employee);
+            if let RosterValue::Shift(id) = value {
+                shifts.push(id);
+            }
+        }
+        let working = self
+            .workforce
+            .working_employee_ids_on(c, scope, company, &employees)
+            .await?
+            .require_current()?;
+        if employees.iter().any(|id| !working.contains(id)) {
+            return Err(Refusal::NotFound);
+        }
+        check_shifts(c, scope, company, &shifts).await
     }
     pub(crate) async fn plan_roster_entry_in(
         &self,
@@ -278,15 +291,7 @@ impl Attendance {
             return Ok(Applied::Unchanged(None));
         }
         if let Some(id) = template {
-            if tx
-                .sql()
-                .query_opt(ACTIVE_SHIFT, &[&scope.tenant(), &company_id, &id])
-                .await
-                .map_err(Error::from)?
-                .is_none()
-            {
-                return Err(Refusal::ShiftUnavailable);
-            }
+            check_shifts(tx.sql(), scope, company_id, &[id]).await?;
         }
         if let Some(existing) = old.as_ref().filter(|entry| {
             entry["kind"] == kind && entry["shift_template_id"].as_i64() == template
@@ -481,15 +486,58 @@ const ROSTER_ENTRIES: &str = concat!(
     "ORDER BY employee_id,on_date",
 );
 
+pub(super) async fn pending_count(
+    c: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company_id: i64,
+    from: Date,
+    to: Date,
+) -> Result<i64> {
+    let pending = c
+        .query_one(
+            COUNT_PENDING,
+            &[
+                &scope.tenant(),
+                &company_id,
+                &from.to_string(),
+                &to.to_string(),
+            ],
+        )
+        .await
+        .map_err(Error::from)?
+        .get(0);
+    Ok(pending)
+}
 const COUNT_PENDING: &str = concat!(
     "SELECT count(*) FROM people_attendance_roster_entries WHERE tenant_id=$1 AND company_id=$2 AND ",
     "on_date BETWEEN $3::text::date AND $4::text::date AND (kind <> coalesce(published_kind,'none') ",
     "OR shift_template_id IS DISTINCT FROM published_shift_template_id)",
 );
 
+async fn check_shifts(
+    c: &(impl tokio_postgres::GenericClient + Sync),
+    scope: &Scope,
+    company: i64,
+    ids: &[i64],
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let active = c
+        .query(ACTIVE_SHIFT, &[&scope.tenant(), &company, &ids])
+        .await
+        .map_err(Error::from)?;
+    if ids
+        .iter()
+        .any(|id| !active.iter().any(|row| row.get::<_, i64>(0) == *id))
+    {
+        return Err(Refusal::ShiftUnavailable);
+    }
+    Ok(())
+}
 const ACTIVE_SHIFT: &str = concat!(
-    "SELECT 1 FROM people_attendance_shift_definitions WHERE tenant_id=$1 AND company_id=$2 AND ",
-    "id=$3 AND status='active'",
+    "SELECT id FROM people_attendance_shift_definitions WHERE tenant_id=$1 AND company_id=$2 AND ",
+    "id=ANY($3) AND status='active'",
 );
 
 const LOCK_ENTRY: &str = concat!(

@@ -1,11 +1,11 @@
 //! Reviewed payroll writes. The pages and AI Connect both call these operations.
 //! The commit runs the Payroll facade on the plan's transaction.
 use crate::agent_input::*;
-use crate::store::{self, Kind};
+
 use crate::{
-    Applied, Classification, EmployeeRate, Item, NewAttendanceAllowanceMapping, NewClassification,
-    NewContribution, NewEmployeeRate, NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run,
-    ATTENDANCE_MAPPINGS_MANAGE, MANAGE, MODULE, VIEW,
+    Applied, NewAttendanceAllowanceMapping, NewClassification, NewContribution, NewEmployeeRate,
+    NewItem, NewMapping, NewPeriod, Payroll, PayrollError, Run, ATTENDANCE_MAPPINGS_MANAGE, MANAGE,
+    MODULE, VIEW,
 };
 use bilibi_agent_api::{
     plans::PlanAuthority, Channels, CreatedRecord, Definitions, Guide, Handler, Operation,
@@ -290,6 +290,71 @@ async fn visible(
     }
 }
 
+impl VersionInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewClassification> {
+        Ok(NewClassification {
+            code: self.code,
+            name: self.name,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: end_date(&self.effective_to)?,
+        })
+    }
+}
+impl ItemInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewItem> {
+        Ok(NewItem {
+            code: self.code,
+            name: self.name,
+            classification_id: self.classification_id,
+            currency: self.currency,
+            amount: amount(&self.amount)?,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: end_date(&self.effective_to)?,
+        })
+    }
+}
+impl PeriodInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewPeriod> {
+        Ok(NewPeriod {
+            code: self.code,
+            starts_on: date("starts_on", &self.starts_on)?,
+            ends_on: date("ends_on", &self.ends_on)?,
+            pay_on: date("pay_on", &self.pay_on)?,
+        })
+    }
+}
+impl MappingInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewMapping> {
+        Ok(NewMapping {
+            source_kind: self.source_kind,
+            source_key: self.source_key,
+            item_id: self.item_id,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: end_date(&self.effective_to)?,
+        })
+    }
+}
+impl AttendanceInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewAttendanceAllowanceMapping> {
+        Ok(NewAttendanceAllowanceMapping {
+            attendance_rule_code: self.attendance_rule_code,
+            item_id: self.item_id,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: end_date(&self.effective_to)?,
+        })
+    }
+}
+impl EmployeeRateInput {
+    fn new_record(self) -> bilibi_agent_api::Result<NewEmployeeRate> {
+        Ok(NewEmployeeRate {
+            employee_id: self.employee_id,
+            item_id: self.item_id,
+            rate: amount(&self.rate)?,
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_to: end_date(&self.effective_to)?,
+        })
+    }
+}
 struct PayrollWrite {
     action: &'static str,
     capability: &'static str,
@@ -337,186 +402,154 @@ impl WriteHandler for PayrollWrite {
         Box::pin(async move {
             // Parse every field the commit reads, then echo the row it would save
             // and check the referenced records exist. Previews only read.
-            let (company_id, mut planned) = match self.action {
+            let company_id = value["company_id"].as_i64().ok_or(Error::Invalid)?;
+            let payroll = facade()?;
+            let connection = client.sql_client().await?;
+            if !matches!(self.action, "schedule" | "add_time") {
+                allow(client, scope, company_id, self.capability).await?;
+            }
+            let mut planned = match self.action {
                 "schedule" => {
                     let input = parse::<crate::schedule::Selection>(value)?;
-                    facade()?
-                        .select_schedule(client.sql_client().await?, scope, &input)
+                    payroll
+                        .select_schedule(connection, scope, &input)
                         .await
                         .map_err(refusal)?;
                     return Ok(json!({"company_id":input.company_id,"choice":input.choice,"employee_id":input.employee_id,"item_id":input.item_id,"setting":input.setting,"effective_on":input.effective_on}).into());
                 }
                 "add_time" => {
                     let input = parse::<crate::time_pay::TimeInput>(value)?;
-                    let plan = facade()?
-                        .time_plan(client.sql_client().await?, scope, &input)
+                    let plan = payroll
+                        .time_plan(connection, scope, &input)
                         .await
                         .map_err(refusal)?;
                     return Ok(plan.preview.into());
                 }
                 "settings" => {
                     let input = parse::<SettingsInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({"country": input.country, "currencies": input.currencies}),
-                    )
+                    let (country, currencies) =
+                        crate::setup::settings_values(&input.country, &input.currencies)
+                            .map_err(refusal)?;
+                    json!({"country":country,"currencies":currencies})
                 }
                 "classification" => {
-                    let input = parse::<VersionInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "code": input.code,
-                            "name": input.name,
-                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
-                        }),
-                    )
+                    let new = parse::<VersionInput>(value)?.new_record()?;
+                    payroll
+                        .classification_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
                 }
                 "item" => {
-                    let input = parse::<ItemInput>(value)?;
-                    crate::input::item_code(&input.code).map_err(refusal)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "code": input.code,
-                            "name": input.name,
-                            "classification_id": input.classification_id,
-                            "currency": input.currency,
-                            "amount": amount(&input.amount)?.to_string(),
-                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
-                        }),
-                    )
+                    let new = parse::<ItemInput>(value)?.new_record()?;
+                    payroll
+                        .item_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
                 }
                 "period" => {
-                    let input = parse::<PeriodInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "code": input.code,
-                            "starts_on": date("starts_on", &input.starts_on)?.to_string(),
-                            "ends_on": date("ends_on", &input.ends_on)?.to_string(),
-                            "pay_on": date("pay_on", &input.pay_on)?.to_string(),
-                        }),
-                    )
-                }
-                "employee_rate" => {
-                    let input = parse::<EmployeeRateInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "employee_id": input.employee_id,
-                            "item_id": input.item_id,
-                            "rate": amount(&input.rate)?.to_string(),
-                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
-                        }),
-                    )
+                    let new = parse::<PeriodInput>(value)?.new_record()?;
+                    payroll
+                        .period_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
                 }
                 "mapping" => {
-                    let input = parse::<MappingInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "source_kind": input.source_kind,
-                            "source_key": input.source_key,
-                            "item_id": input.item_id,
-                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
-                        }),
-                    )
+                    let new = parse::<MappingInput>(value)?.new_record()?;
+                    payroll
+                        .mapping_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
                 }
                 "attendance" => {
-                    let input = parse::<AttendanceInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({
-                            "attendance_rule_code": input.attendance_rule_code,
-                            "item_id": input.item_id,
-                            "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                            "effective_to": end_date(&input.effective_to)?.map(|d| d.to_string()),
-                        }),
-                    )
+                    let new = parse::<AttendanceInput>(value)?.new_record()?;
+                    payroll
+                        .attendance_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
+                }
+                "employee_rate" => {
+                    let new = parse::<EmployeeRateInput>(value)?.new_record()?;
+                    if !payroll
+                        .workforce
+                        .working_employee_ids_on(connection, scope, company_id, &[new.employee_id])
+                        .await
+                        .map_err(PayrollError::from)
+                        .map_err(refusal)?
+                        .require_current()
+                        .map_err(|e| refusal(PayrollError::NotCurrent(e.0)))?
+                        .contains(&new.employee_id)
+                    {
+                        return Err(refusal(PayrollError::NotFound));
+                    }
+                    payroll
+                        .employee_rate_values(connection, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?
+                        .0
                 }
                 "freeze" => {
                     let input = parse::<FreezeInput>(value)?;
-                    (
-                        input.company_id,
-                        json!({"period_id": input.period_id, "currency": input.currency}),
-                    )
+                    json!({"period_id": input.period_id, "currency": input.currency})
                 }
                 "lock" => {
                     let input = parse::<RunInput>(value)?;
-                    (input.company_id, json!({"run_id": input.run_id}))
+                    json!({"run_id": input.run_id})
                 }
                 "calculate" => {
                     let input = parse::<CalculateInput>(value)?;
-                    (input.company_id, json!({"run_id":input.run_id}))
+                    json!({"run_id":input.run_id})
                 }
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
                     let units = units(&input.units)?.to_string();
-                    (
-                        input.company_id,
-                        json!({
-                            "run_id": input.run_id,
-                            "contribution": {
-                                "employee_id": input.employee_id,
-                                "item_id": input.item_id,
-                                "source_key": input.source_key,
-                                "evidence": input.evidence,
-                                "on_date": date("on_date", &input.on_date)?.to_string(),
-                                "units": units,
-                                "direction": input.direction,
-                            },
-                        }),
-                    )
+                    json!({
+                        "run_id": input.run_id,
+                        "contribution": {
+                            "employee_id": input.employee_id,
+                            "item_id": input.item_id,
+                            "source_key": input.source_key,
+                            "evidence": input.evidence,
+                            "on_date": date("on_date", &input.on_date)?.to_string(),
+                            "units": units,
+                            "direction": input.direction,
+                        },
+                    })
                 }
                 "intake_mapped" => {
                     let input = parse::<MappedInput>(value)?;
                     let units = units(&input.units)?.to_string();
-                    (
-                        input.company_id,
-                        json!({
-                            "run_id": input.run_id,
-                            "contribution": {
-                                "employee_id": input.employee_id,
-                                "source_kind": input.source_kind,
-                                "mapping_source": input.mapping_source,
-                                "source_key": input.source_key,
-                                "evidence": input.evidence,
-                                "on_date": date("on_date", &input.on_date)?.to_string(),
-                                "units": units,
-                                "direction": input.direction,
-                            },
-                        }),
-                    )
+                    json!({
+                        "run_id": input.run_id,
+                        "contribution": {
+                            "employee_id": input.employee_id,
+                            "source_kind": input.source_kind,
+                            "mapping_source": input.mapping_source,
+                            "source_key": input.source_key,
+                            "evidence": input.evidence,
+                            "on_date": date("on_date", &input.on_date)?.to_string(),
+                            "units": units,
+                            "direction": input.direction,
+                        },
+                    })
                 }
                 "intake_attendance" => {
                     let input = parse::<AllowanceInput>(value)?;
                     let units = units(&input.units)?.to_string();
-                    (
-                        input.company_id,
-                        json!({
-                            "run_id": input.run_id,
-                            "contribution": {
-                                "employee_id": input.employee_id,
-                                "mapping_source": input.mapping_source,
-                                "source_key": input.source_key,
-                                "evidence": input.evidence,
-                                "on_date": date("on_date", &input.on_date)?.to_string(),
-                                "units": units,
-                                "direction": input.direction,
-                            },
-                        }),
-                    )
+                    json!({
+                        "run_id": input.run_id,
+                        "contribution": {
+                            "employee_id": input.employee_id,
+                            "mapping_source": input.mapping_source,
+                            "source_key": input.source_key,
+                            "evidence": input.evidence,
+                            "on_date": date("on_date", &input.on_date)?.to_string(),
+                            "units": units,
+                            "direction": input.direction,
+                        },
+                    })
                 }
                 _ => return Err(Error::Invalid.into()),
             };
-            allow(client, scope, company_id, self.capability).await?;
-            let connection = client.sql_client().await?;
-            let payroll = facade()?;
             planned["company_id"] = json!(company_id);
             match self.action {
                 "freeze" => {
@@ -549,7 +582,7 @@ impl WriteHandler for PayrollWrite {
                         .await
                         .map_err(refusal)?;
                     planned["run"] = run_plan(&run);
-                    use crate::intake::{reviewed_input, Mapped};
+                    use crate::intake::Mapped;
                     let details = &planned["contribution"];
                     if details.is_object() {
                         let required = |key: &str| details[key].as_str().ok_or(Error::Invalid);
@@ -572,7 +605,13 @@ impl WriteHandler for PayrollWrite {
                             required("units")?,
                             required("direction")?.to_owned(),
                         )?;
-                        reviewed_input(&run, &input, mapping).map_err(refusal)?;
+                        let (resolved, previous) = payroll
+                            .review_intake(connection, scope, company_id, &run, &input, mapping)
+                            .await
+                            .map_err(refusal)?;
+                        planned["contribution"]["item_id"] = json!(resolved.item_id);
+                        planned["contribution"]["direction"] = json!(resolved.direction);
+                        planned["changed"] = json!(previous.is_none());
                     }
 
                     if self.action == "calculate" && run.locked_at.is_some() {
@@ -589,73 +628,6 @@ impl WriteHandler for PayrollWrite {
                         planned["requires_approval"] = json!(review.requires_approval);
                         planned["net"] = json!(review.net);
                         planned["statutory"]=review.scheduled.iter().map(|(code,[deduction,employer])|json!({"code":code,"deduction":bilibi_locale::round_money(*deduction,review.places).to_string(),"employer":bilibi_locale::round_money(*employer,review.places).to_string()})).collect();
-                    }
-                }
-                "item" => {
-                    let id = planned["classification_id"]
-                        .as_i64()
-                        .ok_or(Error::Invalid)?;
-                    let found: Option<Classification> =
-                        store::get(connection, scope, company_id, Kind::Classification, id)
-                            .await
-                            .map_err(refusal)?;
-                    if found.is_none() {
-                        return Err(refusal(PayrollError::InvalidItem));
-                    }
-                }
-                "mapping" => {
-                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
-                    let found: Option<Item> =
-                        store::get(connection, scope, company_id, Kind::Item, id)
-                            .await
-                            .map_err(refusal)?;
-                    if found.is_none() {
-                        return Err(refusal(PayrollError::InvalidMapping));
-                    }
-                }
-                "employee_rate" => {
-                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
-                    let employee = planned["employee_id"].as_i64().ok_or(Error::Invalid)?;
-                    let from = planned["effective_from"]
-                        .as_str()
-                        .ok_or(Error::Invalid)?
-                        .to_owned();
-                    let to = planned["effective_to"].as_str().map(str::to_owned);
-                    let found: Option<Item> =
-                        store::get(connection, scope, company_id, Kind::Item, id)
-                            .await
-                            .map_err(refusal)?;
-                    if found.is_none() {
-                        return Err(refusal(PayrollError::InvalidItem));
-                    }
-                    let existing: Vec<EmployeeRate> =
-                        store::list(connection, scope, company_id, Kind::EmployeeRate)
-                            .await
-                            .map_err(refusal)?;
-                    // A superseded open-ended version is allowed; any other overlap is not.
-                    if existing.iter().any(|r| {
-                        r.employee_id == employee
-                            && r.item_id == id
-                            && crate::input::overlaps(
-                                &from,
-                                to.as_deref(),
-                                &r.effective_from,
-                                r.effective_to.as_deref(),
-                            )
-                            && !(r.effective_to.is_none()
-                                && r.effective_from.as_str() < from.as_str())
-                    }) {
-                        return Err(refusal(PayrollError::OverlappingVersion));
-                    }
-                }
-                "attendance" => {
-                    let id = planned["item_id"].as_i64().ok_or(Error::Invalid)?;
-                    let found: Option<Item> =
-                        store::get(connection, scope, company_id, Kind::Item, id)
-                            .await
-                            .map_err(refusal)?;
-                    if found.is_none() {
-                        return Err(refusal(PayrollError::InvalidAttendanceMapping));
                     }
                 }
                 _ => {}
@@ -704,128 +676,75 @@ impl WriteHandler for PayrollWrite {
                 }
                 "classification" => {
                     let input = parse::<VersionInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_classification_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewClassification {
-                                code: input.code,
-                                name: input.name,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: end_date(&input.effective_to)?,
-                            },
-                        )
+                        .create_classification_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     let receipt = json!({"id": row.id, "outcome": "saved"});
-                    visible(tx, scope, input.company_id, row, receipt)
+                    visible(tx, scope, company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
                 "item" => {
                     let input = parse::<ItemInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_item_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewItem {
-                                code: input.code,
-                                name: input.name,
-                                classification_id: input.classification_id,
-                                currency: input.currency,
-                                amount: amount(&input.amount)?,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: end_date(&input.effective_to)?,
-                            },
-                        )
+                        .create_item_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     let receipt = json!({"id": row.id, "outcome": "saved"});
-                    visible(tx, scope, input.company_id, row, receipt)
+                    visible(tx, scope, company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
                 "employee_rate" => {
                     let input = parse::<EmployeeRateInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_employee_rate_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewEmployeeRate {
-                                employee_id: input.employee_id,
-                                item_id: input.item_id,
-                                rate: amount(&input.rate)?,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: end_date(&input.effective_to)?,
-                            },
-                        )
+                        .create_employee_rate_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     let receipt = json!({"id": row.id, "outcome": "saved"});
-                    visible(tx, scope, input.company_id, row, receipt)
+                    visible(tx, scope, company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
                 "period" => {
                     let input = parse::<PeriodInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_period_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewPeriod {
-                                code: input.code,
-                                starts_on: date("starts_on", &input.starts_on)?,
-                                ends_on: date("ends_on", &input.ends_on)?,
-                                pay_on: date("pay_on", &input.pay_on)?,
-                            },
-                        )
+                        .create_period_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     let receipt = json!({"id": row.id, "outcome": "saved"});
-                    visible(tx, scope, input.company_id, row, receipt)
+                    visible(tx, scope, company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
                 "mapping" => {
                     let input = parse::<MappingInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_mapping_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewMapping {
-                                source_kind: input.source_kind,
-                                source_key: input.source_key,
-                                item_id: input.item_id,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: end_date(&input.effective_to)?,
-                            },
-                        )
+                        .create_mapping_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     let receipt = json!({"id": row.id, "outcome": "saved"});
-                    visible(tx, scope, input.company_id, row, receipt)
+                    visible(tx, scope, company_id, row, receipt)
                         .await
                         .map(Into::into)
                 }
                 "attendance" => {
                     let input = parse::<AttendanceInput>(value)?;
+                    let company_id = input.company_id;
+                    let new_record = input.new_record()?;
                     let row = payroll
-                        .create_attendance_allowance_mapping_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewAttendanceAllowanceMapping {
-                                attendance_rule_code: input.attendance_rule_code,
-                                item_id: input.item_id,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_to: end_date(&input.effective_to)?,
-                            },
-                        )
+                        .create_attendance_allowance_mapping_in(tx, scope, company_id, &new_record)
                         .await
                         .map_err(refusal)?;
                     Ok(json!(row).into())
@@ -986,6 +905,15 @@ impl WriteHandler for DocumentWrite {
     }
     fn requires_single_owner_plan(&self) -> bool {
         true
+    }
+    fn creates(&self) -> Option<CreatedRecord> {
+        Some(CreatedRecord {
+            kind: "payroll_document",
+            id_pointer: "/id",
+        })
+    }
+    fn creates_import_target(&self) -> bool {
+        false
     }
     fn prepares(&self) -> bool {
         true

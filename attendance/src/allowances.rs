@@ -36,7 +36,7 @@ pub struct NewAllowanceRule {
     pub effective_until: Option<Date>,
 }
 pub(crate) const TOO_FINE: &str = "must have at most 4 decimal places";
-fn validate(new: &NewAllowanceRule) -> Result<(String, String, String, String)> {
+pub(super) fn validate(new: &NewAllowanceRule) -> Result<(String, String, String, String)> {
     let mut errors = Vec::new();
     let (code, name) = shifts::code_and_name(&new.code, &new.name, &mut errors);
     let unit = new.unit.trim().to_owned();

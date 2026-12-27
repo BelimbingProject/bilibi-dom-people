@@ -289,6 +289,45 @@ struct RetireInput {
     id: i64,
 }
 
+impl LocationInput {
+    fn location(&self) -> bilibi_agent_api::Result<NewClockingLocation> {
+        Ok(NewClockingLocation {
+            code: self.code.clone(),
+            name: self.name.clone(),
+            latitude: money("latitude", &self.latitude)?,
+            longitude: money("longitude", &self.longitude)?,
+            radius_meters: self.radius_meters,
+        })
+    }
+}
+impl AllowanceInput {
+    fn allowance(&self) -> bilibi_agent_api::Result<NewAllowanceRule> {
+        Ok(NewAllowanceRule {
+            code: self.code.clone(),
+            name: self.name.clone(),
+            unit: self.unit.clone(),
+            value: money("value", &self.value)?,
+            currency: self.currency.clone(),
+            effective_from: date("effective_from", &self.effective_from)?,
+            effective_until: self
+                .effective_until
+                .as_deref()
+                .map(|end| date("effective_until", end))
+                .transpose()?,
+        })
+    }
+}
+impl RulesInput {
+    fn changes(&self) -> RuleChanges {
+        RuleChanges {
+            timezone: Some(self.timezone.clone()),
+            self_clock_enabled: Some(self.self_clock_enabled),
+            max_shift_hours: Some(self.max_shift_hours),
+            location_required: Some(self.location_required),
+            adjustment_window_days: Some(self.adjustment_window_days),
+        }
+    }
+}
 struct SettingsWrite {
     action: &'static str,
     capability: &'static str,
@@ -331,6 +370,7 @@ impl WriteHandler for SettingsWrite {
             let mut planned = match self.action {
                 "rules" => {
                     let input: RulesInput = parse(value)?;
+                    crate::rules::validate(&input.changes()).map_err(refusal)?;
                     json!({
                         "timezone": input.timezone,
                         "self_clock_enabled": input.self_clock_enabled,
@@ -342,9 +382,17 @@ impl WriteHandler for SettingsWrite {
                 "shift" => {
                     let input: ShiftInput = parse(value)?;
                     let template = shift_template(&input)?;
+                    crate::shifts::check_code(
+                        client.sql_client().await?,
+                        scope.tenant(),
+                        company_id,
+                        template.code.trim(),
+                    )
+                    .await
+                    .map_err(refusal)?;
                     json!({
-                        "code": template.code,
-                        "name": template.name,
+                        "code": template.code.trim(),
+                        "name": template.name.trim(),
                         "starts_at": template.starts_at.to_string(),
                         "ends_at": template.ends_at.to_string(),
                         "break_minutes": template.break_minutes,
@@ -356,8 +404,8 @@ impl WriteHandler for SettingsWrite {
                     let template = shift_update_template(&input)?;
                     json!({
                         "id": input.id,
-                        "code": template.code,
-                        "name": template.name,
+                        "code": template.code.trim(),
+                        "name": template.name.trim(),
                         "starts_at": template.starts_at.to_string(),
                         "ends_at": template.ends_at.to_string(),
                         "break_minutes": template.break_minutes,
@@ -366,25 +414,25 @@ impl WriteHandler for SettingsWrite {
                 }
                 "location" => {
                     let input: LocationInput = parse(value)?;
-                    json!({
-                        "code": input.code,
-                        "name": input.name,
-                        "latitude": money("latitude", &input.latitude)?.to_string(),
-                        "longitude": money("longitude", &input.longitude)?.to_string(),
-                        "radius_meters": input.radius_meters,
-                    })
+                    let location = crate::locations::validate(&input.location()?)
+                        .map_err(AttendanceError::Invalid)
+                        .map_err(refusal)?;
+                    crate::locations::check_code(
+                        client.sql_client().await?,
+                        scope.tenant(),
+                        company_id,
+                        &location.code,
+                    )
+                    .await
+                    .map_err(refusal)?;
+                    json!({"code":location.code,"name":location.name,"latitude":location.latitude.to_string(),"longitude":location.longitude.to_string(),"radius_meters":location.radius_meters})
                 }
                 "allowance" => {
                     let input: AllowanceInput = parse(value)?;
-                    json!({
-                        "code": input.code,
-                        "name": input.name,
-                        "unit": input.unit,
-                        "value": money("value", &input.value)?.to_string(),
-                        "currency": input.currency,
-                        "effective_from": date("effective_from", &input.effective_from)?.to_string(),
-                        "effective_until": input.effective_until.as_deref().map(|end| date("effective_until", end).map(|d| d.to_string())).transpose()?,
-                    })
+                    let rule = input.allowance()?;
+                    let (code, name, unit, currency) =
+                        crate::allowances::validate(&rule).map_err(refusal)?;
+                    json!({"code":code,"name":name,"unit":unit,"currency":currency,"value":rule.value.to_string(),"effective_from":rule.effective_from.to_string(),"effective_until":rule.effective_until.map(|d|d.to_string())})
                 }
                 "shift_status" | "location_status" => {
                     let input: StatusInput = parse(value)?;
@@ -415,13 +463,7 @@ impl WriteHandler for SettingsWrite {
             match self.action {
                 "rules" => {
                     let input: RulesInput = parse(value)?;
-                    let changes = RuleChanges {
-                        timezone: Some(input.timezone),
-                        self_clock_enabled: Some(input.self_clock_enabled),
-                        max_shift_hours: Some(input.max_shift_hours),
-                        location_required: Some(input.location_required),
-                        adjustment_window_days: Some(input.adjustment_window_days),
-                    };
+                    let changes = input.changes();
                     facade
                         .put_rules_in(tx, scope, input.company_id, &changes)
                         .await
@@ -494,13 +536,7 @@ impl WriteHandler for SettingsWrite {
                             tx,
                             scope,
                             input.company_id,
-                            &NewClockingLocation {
-                                code: input.code,
-                                name: input.name,
-                                latitude: money("latitude", &input.latitude)?,
-                                longitude: money("longitude", &input.longitude)?,
-                                radius_meters: input.radius_meters,
-                            },
+                            &input.location()?,
                         )
                         .await
                         .map_err(refusal)?;
@@ -523,24 +559,7 @@ impl WriteHandler for SettingsWrite {
                 "allowance" => {
                     let input: AllowanceInput = parse(value)?;
                     let rule = facade
-                        .create_allowance_rule_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewAllowanceRule {
-                                code: input.code,
-                                name: input.name,
-                                unit: input.unit,
-                                value: money("value", &input.value)?,
-                                currency: input.currency,
-                                effective_from: date("effective_from", &input.effective_from)?,
-                                effective_until: input
-                                    .effective_until
-                                    .as_deref()
-                                    .map(|end| date("effective_until", end))
-                                    .transpose()?,
-                            },
-                        )
+                        .create_allowance_rule_in(tx, scope, input.company_id, &input.allowance()?)
                         .await
                         .map_err(refusal)?;
                     Ok(json!(rule).into())

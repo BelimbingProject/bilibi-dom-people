@@ -7,6 +7,25 @@ use crate::{
 use bilibi_database::{Db, MutationTransaction};
 use jiff::civil::Date;
 use serde_json::json;
+pub(super) fn settings_values<'a>(
+    country: &'a str,
+    currencies: &[String],
+) -> Result<(&'a str, Vec<String>)> {
+    let country = country.trim();
+    if !(1..=100).contains(&country.chars().count())
+        || currencies.len() > 20
+        || !currencies.iter().all(|v| contributions::currency_shaped(v))
+    {
+        return Err(PayrollError::InvalidSettings);
+    }
+    let mut unique = Vec::new();
+    for code in currencies {
+        if !unique.contains(code) {
+            unique.push(code.clone());
+        }
+    }
+    Ok((country, unique))
+}
 impl Payroll {
     /// Full setup in stable id order; requires VIEW on a live company.
     pub async fn setup(&self, db: &Db, scope: &Scope, company: i64) -> Result<Setup> {
@@ -144,19 +163,7 @@ impl Payroll {
         currencies: &[String],
     ) -> Result<()> {
         self.guard(tx, scope, company, MANAGE).await?;
-        let country = country.trim();
-        if !(1..=100).contains(&country.chars().count())
-            || currencies.len() > 20
-            || !currencies.iter().all(|v| contributions::currency_shaped(v))
-        {
-            return Err(PayrollError::InvalidSettings);
-        }
-        let mut unique = Vec::new();
-        for code in currencies {
-            if !unique.contains(code) {
-                unique.push(code.clone());
-            }
-        }
+        let (country, unique) = settings_values(country, currencies)?;
         let target =
             Target::Company(OrganisationId::new(company).map_err(|_| PayrollError::NotFound)?);
         self.settings
@@ -196,13 +203,26 @@ impl Payroll {
         new: &NewClassification,
     ) -> Result<Classification> {
         self.guard(tx, scope, company, MANAGE).await?;
+
+        let row = self
+            .classification_values(tx.sql(), scope, company, new)
+            .await?;
+        store::insert(tx, scope, company, Kind::Classification, row).await
+    }
+    pub(super) async fn classification_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewClassification,
+    ) -> Result<serde_json::Value> {
         let code = input::text(&new.code, "code", 60)?;
         let name = input::text(&new.name, "name", 120)?;
         input::dates(new.effective_from, new.effective_to)?;
         let from = new.effective_from.to_string();
         let to = new.effective_to.map(|d| d.to_string());
         let existing: Vec<Classification> =
-            store::list(tx.sql(), scope, company, Kind::Classification).await?;
+            store::list(c, scope, company, Kind::Classification).await?;
         if existing.iter().any(|v| {
             v.code == code
                 && input::overlaps(
@@ -214,14 +234,7 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        store::insert(
-            tx,
-            scope,
-            company,
-            Kind::Classification,
-            json!({"code":code,"name":name,"effective_from":from,"effective_to":to}),
-        )
-        .await
+        Ok(json!({"code":code,"name":name,"effective_from":from,"effective_to":to}))
     }
     pub async fn create_item(
         &self,
@@ -247,14 +260,25 @@ impl Payroll {
         new: &NewItem,
     ) -> Result<Item> {
         self.guard(tx, scope, company, MANAGE).await?;
+
+        let row = self.item_values(tx.sql(), scope, company, new).await?;
+        store::insert(tx, scope, company, Kind::Item, row).await
+    }
+    pub(super) async fn item_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewItem,
+    ) -> Result<serde_json::Value> {
         let code = input::item_code(&new.code)?;
         let name = input::text(&new.name, "name", 120)?;
         input::dates(new.effective_from, new.effective_to)?;
         let from = new.effective_from.to_string();
         let to = new.effective_to.map(|d| d.to_string());
-        let (_, currencies) = self.configuration(tx.sql(), scope, company).await?;
+        let (_, currencies) = self.configuration(c, scope, company).await?;
         let parent: Classification = store::get(
-            tx.sql(),
+            c,
             scope,
             company,
             Kind::Classification,
@@ -275,8 +299,8 @@ impl Payroll {
         {
             return Err(PayrollError::InvalidItem);
         }
-        self.places(tx.sql(), scope, &new.currency).await?;
-        let existing: Vec<Item> = store::list(tx.sql(), scope, company, Kind::Item).await?;
+        self.places(c, scope, &new.currency).await?;
+        let existing: Vec<Item> = store::list(c, scope, company, Kind::Item).await?;
         if existing.iter().any(|v| {
             v.code == code
                 && input::overlaps(
@@ -288,7 +312,9 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        store::insert(tx,scope,company,Kind::Item,json!({"code":code,"name":name,"classification_id":new.classification_id,"currency":new.currency,"amount":new.amount.to_string(),"effective_from":from,"effective_to":to})).await
+        Ok(
+            json!({"code":code,"name":name,"classification_id":new.classification_id,"currency":new.currency,"amount":new.amount.to_string(),"effective_from":from,"effective_to":to}),
+        )
     }
     pub async fn create_period(
         &self,
@@ -314,6 +340,17 @@ impl Payroll {
         new: &NewPeriod,
     ) -> Result<Period> {
         self.guard(tx, scope, company, MANAGE).await?;
+
+        let row = self.period_values(tx.sql(), scope, company, new).await?;
+        store::insert(tx, scope, company, Kind::Period, row).await
+    }
+    pub(super) async fn period_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewPeriod,
+    ) -> Result<serde_json::Value> {
         let code = input::text(&new.code, "code", 60)?;
         if new.ends_on < new.starts_on {
             return Err(PayrollError::Invalid(vec![FieldError::new(
@@ -329,7 +366,7 @@ impl Payroll {
         }
         let from = new.starts_on.to_string();
         let to = new.ends_on.to_string();
-        let existing: Vec<Period> = store::list(tx.sql(), scope, company, Kind::Period).await?;
+        let existing: Vec<Period> = store::list(c, scope, company, Kind::Period).await?;
         if existing.iter().any(|v| v.code == code) {
             return Err(PayrollError::Invalid(vec![FieldError::new(
                 "code",
@@ -345,14 +382,7 @@ impl Payroll {
                 "must not overlap another period",
             )]));
         }
-        store::insert(
-            tx,
-            scope,
-            company,
-            Kind::Period,
-            json!({"code":code,"starts_on":from,"ends_on":to,"pay_on":new.pay_on.to_string()}),
-        )
-        .await
+        Ok(json!({"code":code,"starts_on":from,"ends_on":to,"pay_on":new.pay_on.to_string()}))
     }
     /// Company catalogs, through their owners. A non-current Workforce read refuses this read.
     pub async fn sources(&self, db: &Db, scope: &Scope, company: i64) -> Result<Sources> {
@@ -426,20 +456,31 @@ impl Payroll {
         new: &NewMapping,
     ) -> Result<Mapping> {
         self.guard(tx, scope, company, MANAGE).await?;
+
+        let row = self.mapping_values(tx.sql(), scope, company, new).await?;
+        store::insert(tx, scope, company, Kind::Mapping, row).await
+    }
+    pub(super) async fn mapping_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewMapping,
+    ) -> Result<serde_json::Value> {
         input::dates(new.effective_from, new.effective_to)?;
         let key = input::text(&new.source_key, "source_key", 100)?;
         let from = new.effective_from.to_string();
         let to = new.effective_to.map(|d| d.to_string());
         if !["leave", "claims"].contains(&new.source_kind.as_str())
             || !self
-                .sources_on(tx.sql(), scope, company)
+                .sources_on(c, scope, company)
                 .await?
                 .get(&new.source_kind)
                 .is_some_and(|v| v.iter().any(|v| v.key == key))
         {
             return Err(PayrollError::InvalidMapping);
         }
-        let item: Item = store::get(tx.sql(), scope, company, Kind::Item, new.item_id)
+        let item: Item = store::get(c, scope, company, Kind::Item, new.item_id)
             .await?
             .ok_or(PayrollError::InvalidMapping)?;
         if !input::covers(
@@ -450,8 +491,8 @@ impl Payroll {
         ) {
             return Err(PayrollError::InvalidMapping);
         }
-        let existing: Vec<Mapping> = store::list(tx.sql(), scope, company, Kind::Mapping).await?;
-        let items: Vec<Item> = store::list(tx.sql(), scope, company, Kind::Item).await?;
+        let existing: Vec<Mapping> = store::list(c, scope, company, Kind::Mapping).await?;
+        let items: Vec<Item> = store::list(c, scope, company, Kind::Item).await?;
         if existing.iter().any(|v| {
             v.source_kind == new.source_kind
                 && v.source_key == key
@@ -465,7 +506,9 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        store::insert(tx,scope,company,Kind::Mapping,json!({"source_kind":new.source_kind,"source_key":key,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await
+        Ok(
+            json!({"source_kind":new.source_kind,"source_key":key,"item_id":new.item_id,"effective_from":from,"effective_to":to}),
+        )
     }
     /// Every active rule not ended by as_of, including future-effective versions.
     pub async fn attendance_allowances(
@@ -525,16 +568,29 @@ impl Payroll {
     ) -> Result<AttendanceAllowanceMapping> {
         self.guard(tx, scope, company, ATTENDANCE_MAPPINGS_MANAGE)
             .await?;
+
+        let row = self
+            .attendance_values(tx.sql(), scope, company, new)
+            .await?;
+        store::insert(tx, scope, company, Kind::AttendanceMapping, row).await
+    }
+    pub(super) async fn attendance_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewAttendanceAllowanceMapping,
+    ) -> Result<serde_json::Value> {
         input::dates(new.effective_from, new.effective_to)?;
         let code = input::text(new.attendance_rule_code.trim(), "attendance_rule_code", 40)?;
         let from = new.effective_from.to_string();
         let to = new.effective_to.map(|d| d.to_string());
-        let item: Item = store::get(tx.sql(), scope, company, Kind::Item, new.item_id)
+        let item: Item = store::get(c, scope, company, Kind::Item, new.item_id)
             .await?
             .ok_or(PayrollError::InvalidAttendanceMapping)?;
         let rules = self
             .attendance
-            .list_allowance_rules_on(tx.sql(), scope, company)
+            .list_allowance_rules_on(c, scope, company)
             .await?;
         let versions: Vec<_> = rules
             .iter()
@@ -551,8 +607,8 @@ impl Payroll {
             return Err(PayrollError::InvalidAttendanceMapping);
         }
         let existing: Vec<AttendanceAllowanceMapping> =
-            store::list(tx.sql(), scope, company, Kind::AttendanceMapping).await?;
-        let items: Vec<Item> = store::list(tx.sql(), scope, company, Kind::Item).await?;
+            store::list(c, scope, company, Kind::AttendanceMapping).await?;
+        let items: Vec<Item> = store::list(c, scope, company, Kind::Item).await?;
         if existing.iter().any(|v| {
             v.attendance_rule_code == code
                 && same_currency(&items, v.item_id, &item.currency)
@@ -565,7 +621,9 @@ impl Payroll {
         }) {
             return Err(PayrollError::OverlappingVersion);
         }
-        store::insert(tx,scope,company,Kind::AttendanceMapping,json!({"attendance_rule_code":code,"item_id":new.item_id,"effective_from":from,"effective_to":to})).await
+        Ok(
+            json!({"attendance_rule_code":code,"item_id":new.item_id,"effective_from":from,"effective_to":to}),
+        )
     }
     /// Adds one employee's rate for a pay item (`people.payroll.manage`). The
     /// range must not overlap that employee's and item's other versions.
@@ -598,6 +656,29 @@ impl Payroll {
         new: &NewEmployeeRate,
     ) -> Result<EmployeeRate> {
         self.guard(tx, scope, company, MANAGE).await?;
+        self.workforce
+            .lock_working_employee(tx, scope, company, new.employee_id)
+            .await?;
+        let (row, superseded) = self
+            .employee_rate_values(tx.sql(), scope, company, new)
+            .await?;
+        if let Some(id) = superseded {
+            let last_day = new
+                .effective_from
+                .checked_sub(jiff::Span::new().days(1))
+                .map_err(|_| Error::Invalid)?
+                .to_string();
+            store::close(tx, scope, company, Kind::EmployeeRate, id, &last_day).await?;
+        }
+        store::insert(tx, scope, company, Kind::EmployeeRate, row).await
+    }
+    pub(super) async fn employee_rate_values(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        new: &NewEmployeeRate,
+    ) -> Result<(serde_json::Value, Option<i64>)> {
         let from = new.effective_from.to_string();
         let to = new.effective_to.map(|d| d.to_string());
         if new.rate < rust_decimal::Decimal::ZERO
@@ -610,16 +691,12 @@ impl Payroll {
                 "must be a nonnegative amount with at most six decimal places and a valid range",
             )]));
         }
-        let item: Option<Item> =
-            store::get(tx.sql(), scope, company, Kind::Item, new.item_id).await?;
+        let item: Option<Item> = store::get(c, scope, company, Kind::Item, new.item_id).await?;
         if item.is_none() {
             return Err(PayrollError::InvalidItem);
         }
-        self.workforce
-            .lock_working_employee(tx, scope, company, new.employee_id)
-            .await?;
         let existing: Vec<EmployeeRate> =
-            store::list(tx.sql(), scope, company, Kind::EmployeeRate).await?;
+            store::list(c, scope, company, Kind::EmployeeRate).await?;
         let overlapping: Vec<&EmployeeRate> = existing
             .iter()
             .filter(|r| {
@@ -643,19 +720,7 @@ impl Payroll {
                 return Err(PayrollError::OverlappingVersion);
             }
         }
-        if let Some(id) = superseded {
-            let last_day = new
-                .effective_from
-                .checked_sub(jiff::Span::new().days(1))
-                .map_err(|_| Error::Invalid)?
-                .to_string();
-            store::close(tx, scope, company, Kind::EmployeeRate, id, &last_day).await?;
-        }
-        store::insert(
-            tx,
-            scope,
-            company,
-            Kind::EmployeeRate,
+        Ok((
             json!({
                 "employee_id": new.employee_id,
                 "item_id": new.item_id,
@@ -663,8 +728,8 @@ impl Payroll {
                 "effective_from": from,
                 "effective_to": to,
             }),
-        )
-        .await
+            superseded,
+        ))
     }
     /// Every employee rate version in the company, oldest first
     /// (`people.payroll.view`).
