@@ -311,7 +311,7 @@ fn handoff<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
         page::keep(&mut waiting, input, &["currency"]);
         page::keep(&mut batches, input, &["currency"]);
         let own = claims
-            .own_payments(db, scope, company.id(), None)
+            .own_payments(db, scope, company.id())
             .await
             .map_err(refusal)?;
         let mut payments: Vec<_> = own

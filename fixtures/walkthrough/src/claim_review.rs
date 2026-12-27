@@ -3,9 +3,11 @@ use bilibi_agent_api::page::{Call, PageContracts};
 use bilibi_database::{Db, Error, Result};
 use bilibi_module_registry::Services;
 use bilibi_tenancy::Scope;
+use bilibi_ui::page::{LiveInput, LiveRequest, PageRequest, PageService};
 use bilibi_user::UserService;
 use bilibi_workflow::{ActionRequest, Engine};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub const CASE: &str = "people.claims.request";
 
@@ -297,12 +299,71 @@ pub async fn prove_direct_mode(
     // Exercise the same preview and commit that the page uses.
     use bilibi_authz::grants::{Direct, Grants};
     use bilibi_people_claims::{APPROVE, SUBMIT};
+    let users = services.get::<UserService>("core/user.accounts")?;
+    let login = users
+        .login(
+            db,
+            "staff@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
+        )
+        .await
+        .map_err(|_| Error::Invalid)?;
+    let record_scope = auth
+        .authenticate_session(
+            client,
+            staff.tenant(),
+            staff.user(),
+            None,
+            Some(company),
+            "claims-record-access".into(),
+        )
+        .await?;
+    let pages = services.get::<PageService<Scope, Error>>("people/claims.pages")?;
+    let mut record = pages
+        .0
+        .mount(PageRequest {
+            db,
+            operation: "record",
+            scope: Some(&record_scope),
+            path: &HashMap::from([("id".into(), direct.id.to_string())]),
+            query: &HashMap::new(),
+            body: &[],
+            framed: false,
+        })
+        .await?
+        .ok_or(Error::Internal)?;
+    let before = record
+        .update(LiveRequest {
+            db,
+            scope: &record_scope,
+            credential: &login.token,
+            input: LiveInput::Refresh,
+        })
+        .await?;
+    ensure(
+        "the mounted claim shows its description while record access is granted",
+        before.html.contains("Direct one-step expense"),
+    )?;
     let grants = services.get::<Grants>("base/authz.grants")?;
     for grant in [SUBMIT, APPROVE] {
         grants
             .set_direct(db, admin, staff.user(), grant, Some(Direct::Deny))
             .await?;
     }
+    ensure(
+        "the mounted claim refuses refresh after record access is revoked",
+        matches!(
+            record
+                .update(LiveRequest {
+                    db,
+                    scope: &record_scope,
+                    credential: &login.token,
+                    input: LiveInput::Refresh,
+                })
+                .await,
+            Err(Error::NotFound)
+        ),
+    )?;
     let registry = services.get::<bilibi_agent_api::Registry>("base/agent_api.registry")?;
     let payments = registry
         .read(
@@ -333,15 +394,6 @@ pub async fn prove_direct_mode(
                 .is_err()
             && claims.self_requests(db, staff, company).await.is_err(),
     )?;
-    let users = services.get::<UserService>("core/user.accounts")?;
-    let login = users
-        .login(
-            db,
-            "staff@example.test",
-            bilibi_walkthrough_fixture::PASSWORD,
-        )
-        .await
-        .map_err(|_| Error::Invalid)?;
     let payer = users.sessions.check(client, &login.token).await?;
     let receipt = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
         .submit(db, &Call {

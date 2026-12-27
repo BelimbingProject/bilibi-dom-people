@@ -418,11 +418,10 @@ impl Claims {
         db: &mut Db,
         scope: &Scope,
         company: i64,
-        id: Option<i64>,
     ) -> Result<Vec<QueueClaim>> {
         let client = db.get_mut_to_read().await.map_err(Error::from)?;
         let tx = client.transaction().await.map_err(Error::from)?;
-        let rows = self.own_payments_on(&tx, scope, company, id).await?;
+        let rows = self.own_payments_on(&tx, scope, company, None).await?;
         tx.commit().await.map_err(Error::from)?;
         Ok(rows)
     }

@@ -369,7 +369,7 @@ impl Operations {
             let loaded = if self.payment_only() {
                 self.core
                     .claims
-                    .own_payments(db, scope, company, self.record)
+                    .own_payments(db, scope, company)
                     .await
                     .map(|mut rows| {
                         rows.retain(|r| self.tab().is_empty() || self.tab() == r.request.status);
@@ -733,7 +733,10 @@ impl Operations {
         })
     }
     fn payment_only(&self) -> bool {
-        self.can_handoff && !self.can_review && !self.submission.available()
+        self.record.is_none()
+            && self.can_handoff
+            && !self.can_review
+            && !self.submission.available()
     }
 
     fn queue(&self) -> Result<Html> {
