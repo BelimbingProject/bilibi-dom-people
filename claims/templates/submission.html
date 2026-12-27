@@ -10,7 +10,6 @@
 {{ errors }}
 {% call forms::form(id="my-claims-form", event="submit_claim", actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
-{% for choice in choices %}{% call forms::combobox(combo=choice) %}{% endcall %}{% endfor %}
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
 {% if possible_duplicate %}{% call forms::input(field=duplicate_field) %}{% endcall %}{% endif %}

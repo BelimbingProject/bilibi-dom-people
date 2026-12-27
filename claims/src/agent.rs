@@ -153,7 +153,12 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            if scope.impersonator().is_some() && !matches!(self.0, Action::Handoff) {
+            if scope.impersonator().is_some()
+                && matches!(
+                    self.0,
+                    Action::Submit | Action::Reimburse | Action::PayBatch
+                )
+            {
                 return Err(bilibi_agent_api::Error::Forbidden);
             }
             let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
@@ -328,7 +333,17 @@ impl WriteHandler for Write {
                         }
                         _ => {}
                     }
-                    let mut record = json!(row);
+                    if matches!(self.0, Action::Withdraw)
+                        && row.request.approval_pending
+                        && scope.impersonator().is_some()
+                    {
+                        return Err(bilibi_agent_api::Error::Forbidden);
+                    }
+                    let mut record = if matches!(self.0, Action::Reimburse) {
+                        row.request.payment_summary()
+                    } else {
+                        json!(row)
+                    };
                     if let Some(map) = record.as_object_mut() {
                         for stamp in [
                             "submitted_by_actor_id",
@@ -352,7 +367,12 @@ impl WriteHandler for Write {
         value: &'a Value,
     ) -> OperationFuture<'a> {
         Box::pin(async move {
-            if scope.impersonator().is_some() && !matches!(self.0, Action::Handoff) {
+            if scope.impersonator().is_some()
+                && matches!(
+                    self.0,
+                    Action::Submit | Action::Reimburse | Action::PayBatch
+                )
+            {
                 return Err(bilibi_agent_api::Error::Forbidden);
             }
             let input: Input = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
@@ -397,6 +417,7 @@ impl WriteHandler for Write {
                         crate::workflow::Decision::Reimburse(&input.payment())
                     )
                     .await
+                    .map(crate::PaymentReceipt::individual)
                     .map_err(refusal)?),
                 Action::Handoff => json!(claims
                     .create_handoff_batch_in(

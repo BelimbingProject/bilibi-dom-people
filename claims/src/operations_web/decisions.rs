@@ -305,7 +305,10 @@ impl Operations {
         if r.status == "approved" && self.can_reimburse_row(row) {
             parts.push(action("reimburse", "Mark reimbursed", &r.id.to_string())?);
         }
-        if r.status == "submitted" && Some(r.employee_id) == self.submission.own_id() {
+        if r.status == "submitted"
+            && (!r.approval_pending || !self.impersonating)
+            && Some(r.employee_id) == self.submission.own_id()
+        {
             parts.push(action("withdraw_claim", "Withdraw", &r.id.to_string())?);
         }
         Ok(parts)

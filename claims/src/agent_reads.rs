@@ -84,7 +84,7 @@ pub(super) const HANDOFF: Operation = Operation {
     capability: REIMBURSE,
     input: || page::input(json!({"currency": page::query("Only this three-letter currency.")})),
     output: || {
-        page::returns("company_id, own_payments [{id, amount, currency, status, self_paid, reimbursed_by_name, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Use people.claims.handoff.reimburse to record payment. people.claims.request.list has the claims in them.")
+        page::returns("company_id, own_payments [{id, amount, currency, next}] for people.claims.request.reimburse, waiting [{currency, request_count, total_amount}] for people.claims.handoff.create, and batches [{id, currency, request_count, total_amount, created_at}]. Use people.claims.handoff.reimburse to record payment. people.claims.request.list has the claims in them.")
     },
     handler: Handler::Read(&HANDOFF_READ),
     channels: Channels::Every,
@@ -128,7 +128,9 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             authorization::allowed(&**client, scope, id, REIMBURSE).await
         };
         let mut rows = claim_rows(&requests, |claim| {
-            if claim.request.status == "submitted" {
+            if claim.request.status == "submitted"
+                && (!claim.request.approval_pending || scope.impersonator().is_none())
+            {
                 vec!["people.claims.request.withdraw"]
             } else if pays
                 && claim.request.status == "approved"
@@ -313,13 +315,14 @@ fn handoff<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
             .own_payments(db, scope, company.id(), None)
             .await
             .map_err(refusal)?;
-        let mut payments = claim_rows(&own, |claim| {
-            if claim.request.status == "approved" {
-                vec!["people.claims.request.reimburse"]
-            } else {
-                vec![]
-            }
-        });
+        let mut payments: Vec<_> = own
+            .iter()
+            .map(|claim| {
+                let mut row = claim.request.payment_summary();
+                row["next"] = json!(["people.claims.request.reimburse"]);
+                row
+            })
+            .collect();
         page::keep(&mut payments, input, &["currency"]);
         Ok(company.head(json!({"waiting": waiting, "batches": batches, "own_payments": payments})))
     })

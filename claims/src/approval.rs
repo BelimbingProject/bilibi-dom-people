@@ -372,6 +372,9 @@ impl Reviews {
 }
 
 impl ApprovalAdapter for Reviews {
+    fn recall_by_person(&self, case: &str) -> bool {
+        case == CASE_KEY
+    }
     fn optional_approval(&self, case: &str) -> bool {
         case == CASE_KEY
     }
@@ -458,7 +461,7 @@ impl ApprovalAdapter for Reviews {
                     open(subject, false)?;
                 }
                 ApprovalAccess::Recall => {
-                    if !own || fact_i64(subject, "submitted_by")? != scope.user() {
+                    if !own || scope.impersonator().is_some() {
                         return Err(Error::Forbidden);
                     }
                     open(subject, true)?;

@@ -27,7 +27,6 @@ struct View<'a> {
     has_types: bool,
     open_types: [Html; 1],
     fields: Vec<Field>,
-    choices: Vec<bilibi_ui::Combobox>,
     possible_duplicate: bool,
     duplicate_field: Field,
     submit: Html,
@@ -318,21 +317,6 @@ impl Submission {
                 );
             }
         }
-        let (choices, fields): (Vec<_>, Vec<_>) = fields
-            .into_iter()
-            .partition(|f| f.kind == InputKind::Select);
-        let choices = choices
-            .into_iter()
-            .map(|field| {
-                bilibi_ui::Combobox::new(field.id, field.name)
-                    .label(field.label)
-                    .options(field.options)
-                    .value(field.value)
-                    .attrs(field.attrs)
-                    .errors(field.errors)
-                    .wrapper_class("mb-0")
-            })
-            .collect();
         let confirmation = if let Some(id) = self.pending_withdraw {
             render(&ConfirmDialog {
                 id: "my-claims-withdraw-confirm",
@@ -360,7 +344,6 @@ impl Submission {
                 &self.list,
             )?],
             fields,
-            choices,
             possible_duplicate: self.possible_duplicate,
             duplicate_field: Field::in_form("claim", "confirm_duplicate")
                 .kind(InputKind::Checkbox)
@@ -411,6 +394,11 @@ impl Submission {
     }
     fn fields(&self) -> Vec<Field> {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
+        let types: Vec<_> = self
+            .open
+            .iter()
+            .map(|t| (t.claim_type.name.clone(), t.claim_type.id.to_string()))
+            .collect();
         let mut currencies = Vec::new();
         for t in &self.open {
             let c = (t.policy.currency.clone(), t.policy.currency.clone());
@@ -423,21 +411,13 @@ impl Submission {
                 .label("Claim type")
                 .kind(InputKind::Select)
                 .required()
-                .options(
-                    self.open
-                        .iter()
-                        .map(|t| {
-                            bilibi_ui::Choice::new(&t.claim_type.name, t.claim_type.id.to_string())
-                                .detail(&t.claim_type.code)
-                        })
-                        .collect(),
-                )
-                .value(self.form.get("claim_type_id").cloned().unwrap_or_else(|| {
-                    self.open
-                        .first()
-                        .map(|t| t.claim_type.id.to_string())
-                        .unwrap_or_default()
-                })),
+                .options(choices(&types))
+                .value(
+                    self.form
+                        .get("claim_type_id")
+                        .cloned()
+                        .unwrap_or_else(|| types.first().map(|t| t.1.clone()).unwrap_or_default()),
+                ),
             Field::in_form("claim", "incurred_on")
                 .label("Expense date")
                 .kind(InputKind::Date)

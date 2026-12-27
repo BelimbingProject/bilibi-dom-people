@@ -1106,6 +1106,48 @@ pub(crate) async fn run(
     .into_iter()
     .find(|r| r.status == "submitted")
     .ok_or(Error::Internal)?;
+    let replacement = authentication
+        .authenticate(client, 1, 1, "pc2-replacement".into())
+        .await?;
+    let recalled = saved(
+        "replacement account withdraws the same employee's claim",
+        claims
+            .withdraw_request(db, &replacement, COMPANY, pending.id)
+            .await,
+    )?;
+    ensure(
+        "replacement account is named on withdrawal and closes Workflow",
+        recalled.status == "withdrawn"
+            && recalled.withdrawn_by_actor_id == Some(replacement.user())
+            && !recalled.approval_pending
+            && services
+                .get::<bilibi_workflow::Engine>(bilibi_workflow::SERVICE)?
+                .approval_history(
+                    db,
+                    &replacement,
+                    pending.approval_request.ok_or(Error::Internal)?,
+                    0,
+                    1,
+                )
+                .await?
+                .request
+                .state
+                == "recalled",
+    )?;
+    let pending = saved(
+        "replacement account submits another claim",
+        claims
+            .submit_request(
+                db,
+                &replacement,
+                COMPANY,
+                &NewRequest {
+                    confirm_duplicate: true,
+                    ..low.clone()
+                },
+            )
+            .await,
+    )?;
     let current = workforce
         .employment(client, admin, COMPANY, employees.1)
         .await

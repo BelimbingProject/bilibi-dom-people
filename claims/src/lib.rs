@@ -48,7 +48,7 @@ mod setup_web;
 mod submission;
 mod workflow;
 
-pub use handoff::{HandoffBatch, HandoffExport, HandoffWaiting};
+pub use handoff::{HandoffBatch, HandoffExport, HandoffWaiting, PaymentReceipt};
 pub use requests::{
     Approval, NewRequest, QueueClaim, Reimbursement, Rejection, Request, RequestEvent,
 };

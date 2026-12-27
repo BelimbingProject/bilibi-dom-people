@@ -139,6 +139,7 @@ struct Operations {
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     requires_approval: bool,
+    impersonating: bool,
     can_handoff: bool,
     can_vote: bool,
     can_reimburse: bool,
@@ -204,6 +205,7 @@ impl Operations {
             companies: vec![],
             company: None,
             requires_approval: false,
+            impersonating: false,
             can_handoff: false,
             can_vote: false,
             can_reimburse: false,
@@ -252,6 +254,7 @@ impl Operations {
     }
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         self.actor_id = scope.user();
+        self.impersonating = scope.impersonator().is_some();
         self.linked_employee = None;
         self.payment_employee = None;
         let current = scope.current_company().map(|id| id.get());
@@ -360,7 +363,12 @@ impl Operations {
                     .filters
                     .insert("employee_id".into(), String::new());
             }
-            let loaded = if !team && !self.submission.available() && self.can_handoff {
+            if self.payment_only() {
+                self.list.filters.insert("status".into(), String::new());
+            }
+            let loaded = if self.payment_only() && self.record.is_some() {
+                Ok(vec![])
+            } else if self.payment_only() {
                 self.core
                     .claims
                     .own_payments(db, scope, company, self.record)
@@ -443,6 +451,20 @@ impl Operations {
             .or(self.selection.as_ref());
         if selected.is_some_and(|selection| {
             self.company.as_ref().map(|c| c.id) != Some(selection.company)
+                || match &selection.subject {
+                    Subject::Claim(previous) => !self.rows.iter().any(|current| {
+                        current.request.id == previous.request.id
+                            && current.request.status == previous.request.status
+                            && match selection.action {
+                                Action::Reimburse => self.can_reimburse_row(current),
+                                _ => self.can_decide(current),
+                            }
+                    }),
+                    Subject::Batch(batch) => !self.batches.iter().any(|b| b == batch),
+                    Subject::Currency(currency) => {
+                        !self.waiting.iter().any(|w| w.currency == *currency)
+                    }
+                }
                 || (selection.action.capability() == APPROVE && !self.can_review)
                 || (selection.action.capability() == REIMBURSE
                     && (!self.can_handoff
@@ -701,7 +723,35 @@ impl Operations {
             ),
         })
     }
+    fn payment_only(&self) -> bool {
+        self.can_handoff && !self.can_review && !self.submission.available()
+    }
+
     fn queue(&self) -> Result<Html> {
+        if self.payment_only() {
+            let layout = columns(
+                "claims-to-pay",
+                &[("claim", "Claim"), ("approved", "Amount")],
+            )?;
+            let mut rows = Vec::new();
+            for claim in &self.rows {
+                let r = &claim.request;
+                let mut row = FlexRow::new(format!("claim-row-{}", r.id))
+                    .slot("claim", Html::text(&format!("Claim #{}", r.id)))
+                    .slot(
+                        "approved",
+                        Html::text(&format!("{} {}", money(r.approved_amount), r.currency)),
+                    );
+                row.actions = self.claim_actions(claim)?;
+                rows.push(row);
+            }
+            let mut table = FlexTable::new("claim-queue-table", layout.flex_columns(), rows)
+                .phone_columns(&["claim", "approved"]);
+            table.actions = true;
+            table.event = "grid";
+            table.zoom = self.columns.zoom;
+            return render(&table);
+        }
         let compact = self.columns.mode() == bilibi_ui::RowMode::Compact;
         let rows = self
             .rows
@@ -845,7 +895,11 @@ impl Operations {
             flash: self.flash(),
             header_actions,
             available: self.company.is_some(),
-            filters: render(&FilterToolbar::new("claims-filters", controls))?,
+            filters: if self.payment_only() {
+                Html::EMPTY
+            } else {
+                render(&FilterToolbar::new("claims-filters", controls))?
+            },
             table: if self.record.is_some() {
                 self.record_view()?
             } else {

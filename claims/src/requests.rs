@@ -77,6 +77,10 @@ impl Request {
         self.submitted_by_actor_id == actor || linked_employee == Some(self.employee_id)
     }
 
+    pub(super) fn payment_summary(&self) -> Value {
+        json!({"id":self.id,"amount":self.approved_amount,"currency":self.currency})
+    }
+
     pub(crate) fn allows_self_payment(&self, requires_approval: bool) -> bool {
         !requires_approval && self.recorded_directly()
     }
@@ -442,12 +446,22 @@ impl Claims {
             ) => return Ok(vec![]),
             Err(e) => return Err(e.into()),
         };
-        let requires = self.requires_approval_on(sql, scope, company).await?;
-        let rows = sql.query(&format!("SELECT {COLUMNS} FROM people_claim_submissions r
+        if self.requires_approval_on(sql, scope, company).await? {
+            return Ok(vec![]);
+        }
+        let rows = sql
+            .query(
+                &format!(
+                    "SELECT {COLUMNS} FROM people_claim_submissions r
             WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.employee_id=$3
               AND ($4::bigint IS NULL OR r.id=$4)
-              AND ((r.status='approved' AND NOT $5::bool) OR (r.status='reimbursed' AND r.self_paid))
-            ORDER BY r.id DESC"), &[&scope.tenant(), &company, &employee, &id, &requires]).await.map_err(Error::from)?;
+              AND r.status='approved'
+            ORDER BY r.id DESC"
+                ),
+                &[&scope.tenant(), &company, &employee, &id],
+            )
+            .await
+            .map_err(Error::from)?;
         let mut requests = rows
             .iter()
             .map(read)
@@ -572,7 +586,7 @@ impl Claims {
                     .lock_self_employee(tx, scope, company_id, crate::SUBMIT)
                     .await?;
                 let old = find(tx.sql(), scope.tenant(), company_id, id, true).await?;
-                if old.employee_id != me.employee_id || old.submitted_by_actor_id != scope.user() {
+                if old.employee_id != me.employee_id {
                     return Err(ClaimsError::NotFound);
                 }
                 if old.status != "submitted" || !old.approval_pending {

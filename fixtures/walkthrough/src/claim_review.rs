@@ -322,7 +322,9 @@ pub async fn prove_direct_mode(
             .as_array()
             .is_some_and(|rows| {
                 rows.iter().any(|row| {
-                    row["id"] == direct.id && row["next"][0] == "people.claims.request.reimburse"
+                    row.as_object().is_some_and(|r| r.len() == 4)
+                        && row["id"] == direct.id
+                        && row["next"][0] == "people.claims.request.reimburse"
                 })
             })
             && claims
@@ -341,7 +343,7 @@ pub async fn prove_direct_mode(
         .await
         .map_err(|_| Error::Invalid)?;
     let payer = users.sessions.check(client, &login.token).await?;
-    services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
+    let receipt = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
         .submit(db, &Call {
             scope: &payer, credential: &login.token, service: "people/claims.pages",
             event: "confirm", contract: "people.claims.request.reimburse",
@@ -350,6 +352,22 @@ pub async fn prove_direct_mode(
             eprintln!("PC2 payment-only operation: {e:?}");
             Error::Internal
         })?;
+    let after = registry
+        .read(
+            db,
+            staff,
+            "people.claims.handoff.list",
+            &json!({"company_id":company}),
+        )
+        .await
+        .map_err(|_| Error::Internal)?;
+    ensure(
+        "payment-only receipt is minimal and the settled claim leaves the list",
+        receipt["result"]["id"] == direct.id
+            && receipt["result"]["paid_count"] == 1
+            && receipt["result"].as_object().is_some_and(|r| r.len() == 4)
+            && after["result"]["own_payments"] == json!([]),
+    )?;
     for grant in [SUBMIT, APPROVE] {
         grants
             .set_direct(
@@ -502,29 +520,74 @@ pub async fn prove_direct_mode(
         company,
     )
     .await?;
-    let batch_paid = claims
-        .reimburse_batch(
+    grants
+        .set_direct(db, admin, manager.user(), APPROVE, Some(Direct::Deny))
+        .await?;
+    let export = claims
+        .handoff_export(db, manager, company, direct_batch.id)
+        .await
+        .map_err(|_| Error::Internal)?;
+    ensure(
+        "payment export includes only payment fields",
+        export.content.lines().next()
+            == Some("batch_id,claim_id,employee_number,employee_name,currency,approved_amount"),
+    )?;
+    let login = users
+        .login(
             db,
-            manager,
-            company,
-            direct_batch.id,
-            &bilibi_people_claims::Reimbursement {
-                payment_reference: Some("DIRECT-MIXED-BATCH".into()),
-            },
+            "manager@example.test",
+            bilibi_walkthrough_fixture::PASSWORD,
         )
         .await
-        .map_err(|e| {
-            eprintln!("mixed batch reimburse when approval off: {e:?}");
-            Error::Internal
-        })?;
+        .map_err(|_| Error::Invalid)?;
+    let payer = users.sessions.check(client, &login.token).await?;
+    let batch_paid = services.get::<PageContracts>(bilibi_agent_api::page::SERVICE)?
+        .submit(db,&Call {scope:&payer,credential:&login.token,service:"people/claims.pages",event:"confirm",contract:"people.claims.handoff.reimburse"},
+          json!({"company_id":company,"batch_id":direct_batch.id,"payment_reference":"DIRECT-MIXED-BATCH"}))
+        .await.map_err(|e|{eprintln!("payment-only batch: {e:?}");Error::Internal})?;
+    let receipt = &batch_paid["result"];
+    ensure(
+        "batch result contains only the id, paid count, total and currency",
+        receipt["id"] == direct_batch.id
+            && receipt["paid_count"] == 2
+            && receipt["currency"] == "EUR"
+            && receipt["total_amount"]
+                .as_str()
+                .and_then(|v| v.parse::<rust_decimal::Decimal>().ok())
+                == Some(rust_decimal::Decimal::from(40))
+            && receipt.as_object().is_some_and(|o| o.len() == 4),
+    )?;
+    ensure(
+        "paid batch is no longer visible with payment alone",
+        claims
+            .handoff_batches(db, manager, company)
+            .await
+            .map_err(|_| Error::Internal)?
+            .iter()
+            .all(|b| b.id != direct_batch.id)
+            && matches!(
+                claims
+                    .handoff_export(db, manager, company, direct_batch.id)
+                    .await,
+                Err(bilibi_people_claims::ClaimsError::NotFound)
+            ),
+    )?;
+    grants
+        .set_direct(db, admin, manager.user(), APPROVE, None)
+        .await?;
+    let paid = claims
+        .requests(db, manager, company, true, "reimbursed", None, None)
+        .await
+        .map_err(|_| Error::Internal)?;
     ensure(
         "authorized payer reimburses mixed batch with own direct expense when approval is off",
-        batch_paid.len() == 2
-            && batch_paid.iter().all(|r| {
-                r.status == "reimbursed"
-                    && r.reimbursed_by_name.as_deref() == Some("Ada Manager")
-                    && r.self_paid == Some(r.id == mgr_direct.id)
-            }),
+        [mgr_direct.id, staff_direct.id].iter().all(|id| {
+            paid.iter().any(|r| {
+                r.request.id == *id
+                    && r.request.reimbursed_by_name.as_deref() == Some("Ada Manager")
+                    && r.request.self_paid == Some(*id == mgr_direct.id)
+            })
+        }),
     )?;
     for id in [direct.id, mgr_direct.id, staff_direct.id] {
         let outbox_count: i64 = client

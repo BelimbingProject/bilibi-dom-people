@@ -10,12 +10,33 @@ use serde::Serialize;
 use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PaymentReceipt {
+    pub id: i64,
+    pub paid_count: usize,
+    pub total_amount: Decimal,
+    pub currency: String,
+}
+
+impl PaymentReceipt {
+    pub(super) fn individual(claim: Request) -> Self {
+        Self {
+            id: claim.id,
+            paid_count: 1,
+            // An approved amount is mandatory on paid claims.
+            total_amount: claim.approved_amount.unwrap_or(claim.amount),
+            currency: claim.currency,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HandoffBatch {
     pub id: i64,
     pub currency: String,
     pub request_count: i32,
     pub total_amount: Decimal,
-    pub created_by_actor_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by_actor_id: Option<i64>,
     pub created_at: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -36,7 +57,7 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         currency: row.get("currency"),
         request_count: row.get("request_count"),
         total_amount: row.get("total_amount"),
-        created_by_actor_id: row.get("created_by_actor_id"),
+        created_by_actor_id: row.try_get("created_by_actor_id").ok(),
         created_at: row.get("created_at"),
     }
 }
@@ -170,6 +191,20 @@ impl Claims {
         company_id: i64,
     ) -> Result<Vec<HandoffBatch>> {
         authorize_totals(client, scope, company_id).await?;
+        if !authorization::allowed(client, scope, company_id, APPROVE).await {
+            // A payer sees only the unpaid part of a batch, including in a preview.
+            let rows = client.query(
+                "SELECT b.id,b.currency,count(*)::integer AS request_count,
+                        sum(r.approved_amount) AS total_amount,
+                        to_char(b.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+                 FROM people_claim_handoff_batches b
+                 JOIN people_claim_submissions r ON (r.tenant_id,r.company_id,r.handoff_batch_id)=(b.tenant_id,b.company_id,b.id)
+                 WHERE b.tenant_id=$1 AND b.company_id=$2 AND r.status='approved'
+                 GROUP BY b.id,b.currency,b.created_at ORDER BY b.id DESC LIMIT 500",
+                &[&scope.tenant(), &company_id]
+            ).await.map_err(Error::from)?;
+            return Ok(rows.iter().map(read_batch).collect());
+        }
         Ok(client
             .query(
                 &format!(
@@ -196,7 +231,11 @@ impl Claims {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         if client.query_opt("SELECT id FROM people_claim_handoff_batches WHERE tenant_id=$1 AND company_id=$2 AND id=$3", &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?.is_none() {return Err(ClaimsError::NotFound);}
-        let rows=client.query(&format!("SELECT {} FROM people_claim_submissions r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.handoff_batch_id=$3 ORDER BY r.id",requests::COLUMNS), &[&scope.tenant(),&company_id,&batch_id]).await.map_err(Error::from)?;
+        let review = authorization::allowed(&**client, scope, company_id, APPROVE).await;
+        let rows=client.query(&format!("SELECT {} FROM people_claim_submissions r WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.handoff_batch_id=$3 AND ($4 OR r.status='approved') ORDER BY r.id",requests::COLUMNS), &[&scope.tenant(),&company_id,&batch_id,&review]).await.map_err(Error::from)?;
+        if rows.is_empty() {
+            return Err(ClaimsError::NotFound);
+        }
         let requests = rows
             .iter()
             .map(requests::read)
@@ -206,7 +245,7 @@ impl Claims {
             .await?;
         Ok(HandoffExport {
             filename: format!("claim-handoff-{batch_id}.csv"),
-            content: csv(batch_id, &rows),
+            content: csv(batch_id, &rows, review),
         })
     }
     /// Preflight every claim before mutating any; one own claim refuses the batch.
@@ -217,7 +256,7 @@ impl Claims {
         company_id: i64,
         batch_id: i64,
         input: &Reimbursement,
-    ) -> Result<Vec<Request>> {
+    ) -> Result<PaymentReceipt> {
         let client = db.get_mut().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REIMBURSE).await?;
         let mut tx = self
@@ -240,7 +279,7 @@ impl Claims {
         company_id: i64,
         batch_id: i64,
         input: &Reimbursement,
-    ) -> Result<Vec<Request>> {
+    ) -> Result<PaymentReceipt> {
         if scope.impersonator().is_some() {
             return Err(ClaimsError::Unauthorized);
         }
@@ -274,25 +313,53 @@ impl Claims {
             new.self_paid = Some(self_paid);
             prepared.push((locked, new));
         }
-        let mut done = Vec::with_capacity(prepared.len());
+        let mut receipt = PaymentReceipt {
+            id: batch_id,
+            paid_count: prepared.len(),
+            total_amount: Decimal::ZERO,
+            currency: prepared
+                .first()
+                .ok_or(ClaimsError::NothingToReimburse)?
+                .0
+                .currency
+                .clone(),
+        };
         for (old, new) in prepared {
             let saved =
                 requests::transition(tx, scope.tenant(), company_id, old, new, scope.user())
                     .await?;
             self.publish_claim(tx, scope, company_id, &saved).await?;
-            done.push(saved);
+            receipt.total_amount += saved.approved_amount.ok_or(Error::Internal)?;
         }
-        Ok(done)
+        Ok(receipt)
     }
 }
 fn total_too_large() -> ClaimsError {
     ClaimsError::Invalid(vec![FieldError::new("total_amount", "is too large")])
 }
 const HEADERS:&str="batch_id,claim_id,employee_number,employee_name,category,claim_type_code,claim_type_name,incurred_on,currency,claimed_amount,approved_amount,receipt_number,description,status,approved_at,reimbursed_at,payment_reference\r\n";
-fn csv(batch: i64, rows: &[QueueClaim]) -> String {
-    let mut out = HEADERS.to_owned();
+fn csv(batch: i64, rows: &[QueueClaim], review: bool) -> String {
+    let mut out = if review {
+        HEADERS
+    } else {
+        "batch_id,claim_id,employee_number,employee_name,currency,approved_amount\r\n"
+    }
+    .to_owned();
     for row in rows {
         let r = &row.request;
+        if !review {
+            let values = [
+                batch.to_string(),
+                r.id.to_string(),
+                row.employee_number.clone().unwrap_or_default(),
+                row.employee_name.clone().unwrap_or_default(),
+                r.currency.clone(),
+                r.approved_amount.map(|v| v.to_string()).unwrap_or_default(),
+            ];
+            out.push_str(&values.iter().map(|s| cell(s)).collect::<Vec<_>>().join(","));
+            out.push_str("\r\n");
+            continue;
+        }
         let values = [
             batch.to_string(),
             r.id.to_string(),

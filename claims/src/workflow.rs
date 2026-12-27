@@ -254,9 +254,6 @@ impl Claims {
         company_id: i64,
         request_id: i64,
     ) -> Result<Request> {
-        if scope.impersonator().is_some() {
-            return Err(ClaimsError::Unauthorized);
-        }
         writable(tx.sql(), scope, company_id).await?;
         let me = self
             .workforce
@@ -270,12 +267,15 @@ impl Claims {
             return Err(ClaimsError::NotWithdrawable);
         }
         if old.approval_pending {
+            if scope.impersonator().is_some() {
+                return Err(ClaimsError::Unauthorized);
+            }
             let wf_id = old.approval_request.ok_or(ClaimsError::NotWithdrawable)?;
             let history = self
                 .workflow
                 .approval_history_on(tx.sql(), scope, wf_id, 0, 1)
                 .await?;
-            if history.request.state != "awaiting" || history.request.initiator != scope.user() {
+            if !history.can_recall {
                 return Err(ClaimsError::NotWithdrawable);
             }
             self.workflow
@@ -326,7 +326,7 @@ impl Claims {
         company_id: i64,
         request_id: i64,
         input: &Reimbursement,
-    ) -> Result<Request> {
+    ) -> Result<crate::PaymentReceipt> {
         self.decide(
             db,
             scope,
@@ -335,6 +335,7 @@ impl Claims {
             Decision::Reimburse(input),
         )
         .await
+        .map(crate::PaymentReceipt::individual)
     }
     async fn decide(
         &self,
@@ -369,7 +370,7 @@ impl Claims {
         id: i64,
         decision: Decision<'_>,
     ) -> Result<Request> {
-        if scope.impersonator().is_some() {
+        if matches!(decision, Decision::Reimburse(_)) && scope.impersonator().is_some() {
             return Err(ClaimsError::Unauthorized);
         }
         let (capability, from, _action) = match decision {
