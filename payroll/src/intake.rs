@@ -101,13 +101,33 @@ impl Payroll {
     ) -> Result<Applied<Contribution>> {
         self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
-        if store::one_for_run::<Calculation>(tx.sql(), scope, company, Kind::Calculation, run_id)
+        let (input, previous) = self
+            .review_intake(tx.sql(), scope, company, &run, original, mapping)
+            .await?;
+        if let Some(previous) = previous {
+            return Ok(Applied::Unchanged(previous));
+        }
+        let data = contribution_values(run_id, &input);
+        let contribution = store::insert(tx, scope, company, Kind::Contribution, data).await?;
+        Ok(Applied::Wrote(contribution))
+    }
+    pub(super) async fn review_intake(
+        &self,
+        c: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+        original: &NewContribution,
+        mapping: Option<Mapped<'_>>,
+    ) -> Result<(NewContribution, Option<Contribution>)> {
+        let run_id = run.id;
+        if store::one_for_run::<Calculation>(c, scope, company, Kind::Calculation, run_id)
             .await?
             .is_some()
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let input = reviewed_input(&run, original, mapping)?;
+        let input = reviewed_input(run, original, mapping)?;
         let date = input.on_date.to_string();
         input::text(&input.source_key, "source_key", 120)?;
         input::text(&input.evidence, "evidence", 500)?;
@@ -161,12 +181,11 @@ impl Payroll {
         let rate = replay::frozen_rate(&rates, item, input.employee_id, &date);
         replay::multiply(replay::decimal(rate)?, input.units)?;
         // Keys are unique across every run of the company, not only this run.
-        let previous:Option<i64>=tx.sql().query_opt("SELECT id FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND source_key=$3",&[&scope.tenant(),&company,&input.source_key]).await?.map(|r|r.get(0));
+        let previous:Option<i64>=c.query_opt("SELECT id FROM people_payroll_contributions WHERE tenant_id=$1 AND company_id=$2 AND source_key=$3",&[&scope.tenant(),&company,&input.source_key]).await?.map(|r|r.get(0));
         if let Some(id) = previous {
-            let previous: Contribution =
-                store::get(tx.sql(), scope, company, Kind::Contribution, id)
-                    .await?
-                    .ok_or(PayrollError::NotFound)?;
+            let previous: Contribution = store::get(c, scope, company, Kind::Contribution, id)
+                .await?
+                .ok_or(PayrollError::NotFound)?;
             if previous.run_id == run_id
                 && previous.employee_id == input.employee_id
                 && previous.item_id == input.item_id
@@ -176,14 +195,14 @@ impl Payroll {
                 && Decimal::from_str_exact(&previous.units).map_err(|_| Error::Internal)?
                     == input.units
             {
-                return Ok(Applied::Unchanged(previous)); // Read-only replay: the caller rolls back.
+                return Ok((input, Some(previous)));
             }
             return Err(PayrollError::ReplayConflict);
         }
         if !self
             .workforce
             .working_dates(
-                tx.sql(),
+                c,
                 scope,
                 company,
                 &[input.employee_id],
@@ -194,11 +213,10 @@ impl Payroll {
         {
             return Err(PayrollError::IntakeUnavailable);
         }
-        let data = json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":date,"units":input.units.to_string(),"direction":input.direction});
-        self.check_intake_settlement(tx.sql(), scope, company, &run, std::slice::from_ref(&data))
+        let data = contribution_values(run_id, &input);
+        self.check_intake_settlement(c, scope, company, run, std::slice::from_ref(&data))
             .await?;
-        let contribution = store::insert(tx, scope, company, Kind::Contribution, data).await?;
-        Ok(Applied::Wrote(contribution))
+        Ok((input, None))
     }
     pub(crate) async fn intake_in(
         &self,
@@ -256,7 +274,7 @@ pub(super) enum Mapped<'a> {
     Attendance(&'a str),
 }
 
-pub(super) fn reviewed_input(
+fn reviewed_input(
     run: &Run,
     original: &NewContribution,
     mapping: Option<Mapped<'_>>,
@@ -315,4 +333,8 @@ pub(super) fn reviewed_input(
     }
     crate::assessment::check_manual_share(run, &input)?;
     Ok(input)
+}
+
+fn contribution_values(run_id: i64, input: &NewContribution) -> serde_json::Value {
+    json!({"run_id":run_id,"employee_id":input.employee_id,"item_id":input.item_id,"source_key":input.source_key,"evidence":input.evidence,"on_date":input.on_date.to_string(),"units":input.units.to_string(),"direction":input.direction})
 }

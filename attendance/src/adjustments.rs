@@ -265,24 +265,15 @@ impl Attendance {
             }
         }
     }
-    pub(crate) async fn submit_adjustment_in(
+    pub(super) async fn adjustment_values(
         &self,
-        tx: &mut MutationTransaction<'_>,
+        client: &(impl tokio_postgres::GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
         new: &NewAdjustment,
-    ) -> Result<Applied<AdjustmentRequest>> {
-        if scope.impersonator().is_some() {
-            return Err(Refusal::Unauthorized);
-        }
-        let me = self
-            .workforce
-            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
-            .await?;
-        bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
-            .await?;
-        let company = access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
-        let rules = rules::read(tx.sql(), &self.settings, scope, &company).await?;
+    ) -> Result<(Timestamp, jiff::civil::Date, rules::Rules, String)> {
+        let company = access::current_company(&self.workforce, client, scope, company_id).await?;
+        let rules = rules::read(client, &self.settings, scope, &company).await?;
         let text = if new.local_at.len() == 16 {
             format!("{}:00", new.local_at)
         } else {
@@ -333,6 +324,27 @@ impl Attendance {
         if !errors.is_empty() {
             return Err(Refusal::Invalid(errors));
         }
+        Ok((at, date, rules, reason))
+    }
+    pub(crate) async fn submit_adjustment_in(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company_id: i64,
+        new: &NewAdjustment,
+    ) -> Result<Applied<AdjustmentRequest>> {
+        if scope.impersonator().is_some() {
+            return Err(Refusal::Unauthorized);
+        }
+        let me = self
+            .workforce
+            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
+            .await?;
+        bilibi_people_workforce::authorization::authorize(tx.sql(), scope, company_id, SELF_VIEW)
+            .await?;
+        let (at, date, rules, reason) = self
+            .adjustment_values(tx.sql(), scope, company_id, new)
+            .await?;
         if let Some(row) = tx
             .sql()
             .query_opt(

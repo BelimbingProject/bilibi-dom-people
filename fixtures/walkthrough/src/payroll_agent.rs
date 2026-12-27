@@ -651,6 +651,52 @@ async fn run(url: &str) -> Result<()> {
         .as_i64()
         .ok_or_else(|| fail("missing shift id"))?;
 
+    // Reject validly shaped inputs that cannot be saved in this company.
+    for invalid in [
+        shift[0].clone(),
+        op(
+            "people.attendance.roster.plan",
+            json!({"company_id":crate::COMPANY,"employee_id":i64::MAX,"kind":"rest","on_date":"2026-01-05"}),
+        ),
+        op(
+            "people.attendance.roster.plan_bulk",
+            json!({"company_id":crate::COMPANY,"entries":[{"employee_id":employee.id,"kind":"shift","shift_template_id":i64::MAX,"on_date":"2026-01-05"}]}),
+        ),
+        op(
+            "people.payroll.period.create",
+            json!({"company_id":crate::COMPANY,"code":"late","starts_on":"2026-03-01","ends_on":"2026-03-31","pay_on":"2026-03-01"}),
+        ),
+        op(
+            "people.payroll.classification.create",
+            json!({"company_id":crate::COMPANY,"code":"basic","name":"Overlap","effective_from":"2026-01-02"}),
+        ),
+    ] {
+        let plan = plans
+            .preview(&mut db, &authority, &[invalid])
+            .await
+            .map_err(fail)?;
+        check(
+            plan["valid"] == false,
+            format!("expected rejection during preview, got {plan}"),
+        )?;
+    }
+    let normalized = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op(
+                "people.payroll.settings.replace",
+                json!({"company_id":crate::COMPANY,"country":" proof ","currencies":["MYR","MYR"]}),
+            )],
+        )
+        .await
+        .map_err(fail)?;
+    let settings = &normalized["results"][0]["preview"]["result"];
+    check(
+        settings["country"] == "proof" && settings["currencies"] == json!(["MYR"]),
+        format!("expected normalized settings, got {normalized}"),
+    )?;
+
     // 8. shift.update rewrites the same template in place, with a break window.
     let update = [op(
         "people.attendance.shift.update",

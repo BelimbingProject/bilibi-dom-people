@@ -217,6 +217,16 @@ struct DecideBody {
     note: Option<String>,
 }
 
+impl SubmitBody {
+    fn adjustment(self) -> bilibi_agent_api::Result<NewAdjustment> {
+        Ok(NewAdjustment {
+            request_key: self.request_key,
+            event_type: punch(&self.event_type)?,
+            local_at: self.local_at,
+            reason: self.reason,
+        })
+    }
+}
 fn roster_value(
     kind: &str,
     shift_template_id: Option<i64>,
@@ -259,10 +269,16 @@ impl WriteHandler for WorkflowWrite {
         true
     }
     fn creates(&self) -> Option<CreatedRecord> {
-        (self.action == "plan").then_some(CreatedRecord {
-            kind: "roster_entry",
-            id_pointer: "/entry/id",
-        })
+        let (kind, id_pointer) = match self.action {
+            "plan" => ("roster_entry", "/entry/id"),
+            "clock" => ("clock_event", "/id"),
+            "submit" => ("adjustment_request", "/id"),
+            _ => return None,
+        };
+        Some(CreatedRecord { kind, id_pointer })
+    }
+    fn creates_import_target(&self) -> bool {
+        self.action == "plan"
     }
     fn preview<'a>(
         &'a self,
@@ -277,12 +293,31 @@ impl WriteHandler for WorkflowWrite {
                 "plan" => {
                     let input: PlanInput = parse(value)?;
                     let on_date = date("on_date", &input.on_date)?;
-                    let roster = roster_json(roster_value(&input.kind, input.shift_template_id)?);
+                    let shift = roster_value(&input.kind, input.shift_template_id)?;
+                    attendance()?
+                        .check_roster_targets(
+                            client.sql_client().await?,
+                            scope,
+                            company_id,
+                            &[(input.employee_id, on_date, shift)],
+                        )
+                        .await
+                        .map_err(refusal)?;
+                    let roster = roster_json(shift);
                     json!({"employee_id": input.employee_id, "on_date": on_date.to_string(), "roster": roster})
                 }
                 "plan_bulk" => {
                     let input: BulkPlanInput = parse(value)?;
                     let entries = bulk_entries(&input)?;
+                    attendance()?
+                        .check_roster_targets(
+                            client.sql_client().await?,
+                            scope,
+                            company_id,
+                            &entries,
+                        )
+                        .await
+                        .map_err(refusal)?;
                     json!({
                         "count": entries.len(),
                         "entries": entries
@@ -300,7 +335,16 @@ impl WriteHandler for WorkflowWrite {
                     let from = date("from", &input.from)?;
                     let to = date("to", &input.to)?;
                     span(from, to)?;
-                    json!({"from": from.to_string(), "to": to.to_string()})
+                    let count = crate::rosters::pending_count(
+                        client.sql_client().await?,
+                        scope,
+                        company_id,
+                        from,
+                        to,
+                    )
+                    .await
+                    .map_err(refusal)?;
+                    json!({"from": from.to_string(), "to": to.to_string(),"count":count})
                 }
                 "clock" => {
                     let input: ClockBody = parse(value)?;
@@ -343,8 +387,20 @@ impl WriteHandler for WorkflowWrite {
                         return Err(refusal(AttendanceError::Unauthorized));
                     }
                     let input: SubmitBody = parse(value)?;
-                    let event_type = punch(&input.event_type)?;
-                    json!({"event_type": event_type.as_str(), "request_key": input.request_key, "local_at": input.local_at, "reason": input.reason})
+                    let facade = attendance()?;
+                    let c = client.sql_client().await?;
+                    let me = facade
+                        .workforce
+                        .self_employee(c, scope, company_id)
+                        .await
+                        .map_err(AttendanceError::from)
+                        .map_err(refusal)?;
+                    let new = input.adjustment()?;
+                    let (_, _, rules, reason) = facade
+                        .adjustment_values(c, scope, company_id, &new)
+                        .await
+                        .map_err(refusal)?;
+                    json!({"employee_id":me.employee_id,"event_type": new.event_type.as_str(), "request_key": new.request_key, "local_at": new.local_at,"timezone":rules.timezone, "reason": reason})
                 }
                 "cancel" => {
                     if scope.impersonator().is_some() {
@@ -476,17 +532,7 @@ impl WriteHandler for WorkflowWrite {
                 "submit" => {
                     let input: SubmitBody = parse(value)?;
                     let applied = facade
-                        .submit_adjustment_in(
-                            tx,
-                            scope,
-                            input.company_id,
-                            &NewAdjustment {
-                                request_key: input.request_key,
-                                event_type: punch(&input.event_type)?,
-                                local_at: input.local_at,
-                                reason: input.reason,
-                            },
-                        )
+                        .submit_adjustment_in(tx, scope, input.company_id, &input.adjustment()?)
                         .await
                         .map_err(refusal)?;
                     let (saved, changed) = match applied {
