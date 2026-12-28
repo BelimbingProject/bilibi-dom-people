@@ -78,7 +78,7 @@ fn new_session(event_id: i64, name: &str, zone: &str, starts: &str, ends: &str) 
 }
 
 /// Puts Company 001 in `zone`.
-async fn set_company_zone(
+pub(crate) async fn set_company_zone(
     db: &mut bilibi_database::Db,
     services: &Services,
     admin: &Scope,
@@ -90,7 +90,7 @@ async fn set_company_zone(
     let mut tx = mutations
         .begin(
             client,
-            admin.mutation_context("people.training.walkthrough.company_zone"),
+            admin.mutation_context("people.walkthrough.company_zone"),
         )
         .await?;
     settings
