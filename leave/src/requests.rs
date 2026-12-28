@@ -527,6 +527,13 @@ impl Leave {
         if request.requested_by_user_id == scope.actor().user() {
             return Err(LeaveError::SelfApproval);
         }
+        if !self
+            .workforce
+            .team_contains(tx.sql(), scope, company_id, request.employee_id)
+            .await?
+        {
+            return Err(LeaveError::NotFound);
+        }
         match self
             .workforce
             .self_employee(tx.sql(), scope, company_id)

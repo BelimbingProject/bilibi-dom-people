@@ -41,6 +41,7 @@ mod employee_scan;
 mod employments;
 mod positions;
 mod read_result;
+mod team;
 mod working_dates;
 mod workspace_directory;
 pub use workspace_directory::{
@@ -52,8 +53,8 @@ pub mod page_read;
 
 pub use authorization::SelfEmployee;
 pub use contributions::{
-    CAPABILITIES, EMPLOYMENT_MANAGE, EMPLOYMENT_VIEW, PEOPLE_MANAGER_ROLE, SETTINGS_MANAGE,
-    WORKING_STATUSES_KEY,
+    CAPABILITIES, COMPANY_WIDE, EMPLOYMENT_MANAGE, EMPLOYMENT_VIEW, HR_ROLE, PEOPLE_MANAGER_ROLE,
+    SETTINGS_MANAGE, WORKING_STATUSES_KEY,
 };
 pub use directory_port::DIRECTORY_PORT;
 pub use employee_scan::{EmployeePage, EmployeeScan, EMPLOYEE_PAGE_SIZE_MAX};

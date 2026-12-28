@@ -82,7 +82,10 @@ inventory::submit! {
         domains: &[],
         verbs: &[],
         capabilities: &[C::tenant(VIEW), C::tenant(MANAGE)],
-        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, MANAGE] }, bilibi_authz::RoleDefinition::staff(&[VIEW, MANAGE])],
+        roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &[VIEW, MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[VIEW, MANAGE]),
+        ],
         system_principals: &[],
     })
 }

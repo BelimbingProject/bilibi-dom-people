@@ -369,6 +369,7 @@ impl Reviews {
         scope: &Scope,
         company: i64,
         account: i64,
+        employee: i64,
     ) -> Result<bool> {
         let other = match self
             .authentication
@@ -380,7 +381,13 @@ impl Reviews {
             Err(error) => return Err(error),
         };
         match authorization::authorize_company(sql, &other, company, APPROVE).await {
-            Ok(summary) => Ok(!summary.archived),
+            Ok(summary) => Ok(!summary.archived
+                && self
+                    .claims
+                    .workforce
+                    .team_contains(sql, &other, company, employee)
+                    .await
+                    .map_err(|e| refusal(e.into()))?),
             Err(
                 bilibi_people_workforce::WorkforceError::Unauthorized
                 | bilibi_people_workforce::WorkforceError::NotFound,
@@ -479,9 +486,26 @@ impl ApprovalAdapter for Reviews {
                     }
                     open(subject, true)?;
                 }
-                ApprovalAccess::Decide => open(subject, true)?,
+                ApprovalAccess::Decide => {
+                    if !self
+                        .claims
+                        .workforce
+                        .team_contains(sql, scope, company, fact_i64(subject, "employee_id")?)
+                        .await
+                        .map_err(|e| refusal(e.into()))?
+                    {
+                        return Err(Error::Forbidden);
+                    }
+                    open(subject, true)?;
+                }
                 ApprovalAccess::Read
-                    if !authorization::allowed(sql, scope, company, APPROVE).await =>
+                    if !authorization::allowed(sql, scope, company, APPROVE).await
+                        || !self
+                            .claims
+                            .workforce
+                            .team_contains(sql, scope, company, fact_i64(subject, "employee_id")?)
+                            .await
+                            .map_err(|e| refusal(e.into()))? =>
                 {
                     let me = self
                         .claims
@@ -529,7 +553,14 @@ impl ApprovalAdapter for Reviews {
             if target != fact_i64(subject, "company")? {
                 return Ok(false);
             }
-            self.reaches(sql, scope, target, account).await
+            self.reaches(
+                sql,
+                scope,
+                target,
+                account,
+                fact_i64(subject, "employee_id")?,
+            )
+            .await
         })
     }
     fn maintenance<'a>(

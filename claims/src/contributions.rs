@@ -133,17 +133,10 @@ inventory::submit! {
             ),
             RoleDefinition::extension(
                 bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
-                &[
-                    SUBMIT,
-                    MANAGE,
-                    APPROVE,
-                    REIMBURSE,
-                    crate::follow_up::MANAGE,
-                    "people.claims.followup.view",
-                    "workflow.approvals.view",
-                ],
+                &[SUBMIT, APPROVE, "workflow.approvals.view"],
             ),
-            RoleDefinition::staff(&[SUBMIT, MANAGE]),
+            RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[MANAGE]),
+            RoleDefinition::staff(&[SUBMIT]),
         ],
         system_principals: &[],
     })

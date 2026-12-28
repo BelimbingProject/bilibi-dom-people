@@ -668,6 +668,13 @@ impl Attendance {
                     .map_err(Error::from)?
                     .ok_or(Refusal::NotFound)?
                     .get(0);
+                if !self
+                    .workforce
+                    .team_contains(tx.sql(), scope, company_id, subject)
+                    .await?
+                {
+                    return Err(Refusal::NotFound);
+                }
                 let own_employee = self
                     .workforce
                     .owns_employee(tx, scope, company_id, subject, ADJUSTMENTS_APPROVE)

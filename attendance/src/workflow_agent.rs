@@ -335,12 +335,18 @@ impl WriteHandler for WorkflowWrite {
                     let from = date("from", &input.from)?;
                     let to = date("to", &input.to)?;
                     span(from, to)?;
+                    let team = attendance()?
+                        .workforce
+                        .team_ids(client.sql_client().await?, scope, company_id)
+                        .await
+                        .map_err(|e| refusal(e.into()))?;
                     let count = crate::rosters::pending_count(
                         client.sql_client().await?,
                         scope,
                         company_id,
                         from,
                         to,
+                        team,
                     )
                     .await
                     .map_err(refusal)?;

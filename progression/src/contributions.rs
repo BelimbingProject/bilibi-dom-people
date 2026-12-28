@@ -38,7 +38,11 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, "people/progression.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
     domains: &["people"], verbs: &[],
     capabilities: &[C::tenant(POLICY_VIEW), C::tenant(POLICY_MANAGE), C::tenant(SELF_VIEW)],
-    roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[POLICY_VIEW, POLICY_MANAGE, SELF_VIEW] }, bilibi_authz::RoleDefinition::staff(&[POLICY_VIEW, POLICY_MANAGE, SELF_VIEW])], system_principals: &[],
+    roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &[POLICY_VIEW, POLICY_MANAGE, SELF_VIEW]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[POLICY_VIEW, POLICY_MANAGE]),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
+        ], system_principals: &[],
 })}
 
 macro_rules! provenance {

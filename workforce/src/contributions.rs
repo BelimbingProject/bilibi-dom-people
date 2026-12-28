@@ -17,16 +17,24 @@ pub const SETTINGS_MANAGE: &str = "people.workforce.settings.manage";
 pub const EMPLOYMENT_VIEW: &str = "people.workforce.employment.view";
 /// Creates and changes employment records.
 pub const EMPLOYMENT_MANAGE: &str = "people.workforce.employment.manage";
-/// Every Workforce capability.
+/// Employment and configuration capabilities.
 pub const CAPABILITIES: [&str; 3] = [SETTINGS_MANAGE, EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE];
-/// Built-in role for managers and HR staff who approve leave, claims and
-/// missed punches and read team claims. Extended by `people/leave`,
-/// `people/claims` and `people/attendance`.
+/// Extends separately granted approval and roster duties beyond direct reports.
+pub const COMPANY_WIDE: &str = "people.workforce.company-wide.manage";
+/// Built-in jobs extended by the modules that own each duty.
+pub const HR_ROLE: &str = "hr";
 pub const PEOPLE_MANAGER_ROLE: &str = "people_manager";
+const HR: RoleDefinition = RoleDefinition {
+    code: HR_ROLE,
+    name: "HR",
+    description: "Maintains employment records, policies, training and development standards.",
+    grant_all: false,
+    capabilities: &CAPABILITIES,
+};
 const PEOPLE_MANAGER: RoleDefinition = RoleDefinition {
     code: PEOPLE_MANAGER_ROLE,
     name: "People manager",
-    description: "Approves leave and claims, and sees everyone's claims.",
+    description: "Plans rosters, reviews requests and supports team development.",
     grant_all: false,
     capabilities: &[],
 };
@@ -84,11 +92,12 @@ inventory::submit! {
     Contribution::new(VOCABULARY, "people/workforce.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
         verbs: &[],
-        capabilities: &[C::tenant(SETTINGS_MANAGE), C::tenant(EMPLOYMENT_VIEW), C::tenant(EMPLOYMENT_MANAGE)],
+        capabilities: &[C::tenant(SETTINGS_MANAGE), C::tenant(EMPLOYMENT_VIEW), C::tenant(EMPLOYMENT_MANAGE), C::tenant(COMPANY_WIDE).describe("Extend team approvals and roster planning to the whole company")],
         roles: &[
-            RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            RoleDefinition::extension("tenant_owner", &[SETTINGS_MANAGE, EMPLOYMENT_VIEW, EMPLOYMENT_MANAGE, COMPANY_WIDE]),
+            RoleDefinition::extension("tenant_admin", &[COMPANY_WIDE]),
             PEOPLE_MANAGER,
-            RoleDefinition::staff(&CAPABILITIES),
+            HR,
         ],
         system_principals: &[],
     })

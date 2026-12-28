@@ -33,9 +33,7 @@ pub const SELF_VIEW: &str = "people.skills.self.view";
 pub const REMINDERS_SEND: &str = "people.skills.reminders.send";
 /// Edits the seven policy settings and opens the Skills policy page.
 pub const POLICY_MANAGE: &str = "people.skills.policy.manage";
-/// Every Skills capability, in Bilimbi's order. None is granted to a system
-/// role: an administrator grants them, split across roles where duties
-/// need separate people.
+/// Every Skills capability, in Bilimbi's order.
 pub const CAPABILITIES: [&str; 17] = [
     CATALOG_VIEW,
     CATALOG_MANAGE,
@@ -136,7 +134,12 @@ inventory::submit! {
             C::tenant(ACTIONS_VIEW), C::tenant(ACTIONS_UPDATE), C::tenant(ACTIONS_MANAGE), C::tenant(ACTIONS_APPROVE),
             C::tenant(SELF_VIEW), C::tenant(REMINDERS_SEND), C::tenant(POLICY_MANAGE),
         ],
-        roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[CATALOG_VIEW, CATALOG_MANAGE, PROFILES_PUBLISH, ASSESSMENTS_VIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_REVIEW, ASSESSMENTS_APPROVE, ASSESSMENTS_MANAGE, REASSESSMENTS_SUBMIT, REASSESSMENTS_EXECUTE, ACTIONS_VIEW, ACTIONS_UPDATE, ACTIONS_MANAGE, ACTIONS_APPROVE, SELF_VIEW, REMINDERS_SEND, POLICY_MANAGE] }, bilibi_authz::RoleDefinition::staff(&[CATALOG_VIEW, CATALOG_MANAGE, PROFILES_PUBLISH, ASSESSMENTS_VIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_REVIEW, ASSESSMENTS_APPROVE, ASSESSMENTS_MANAGE, REASSESSMENTS_SUBMIT, REASSESSMENTS_EXECUTE, ACTIONS_VIEW, ACTIONS_UPDATE, ACTIONS_MANAGE, ACTIONS_APPROVE, SELF_VIEW, REMINDERS_SEND, POLICY_MANAGE])],
+        roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &[CATALOG_VIEW, CATALOG_MANAGE, PROFILES_PUBLISH, ASSESSMENTS_VIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_REVIEW, ASSESSMENTS_APPROVE, ASSESSMENTS_MANAGE, REASSESSMENTS_SUBMIT, REASSESSMENTS_EXECUTE, ACTIONS_VIEW, ACTIONS_UPDATE, ACTIONS_MANAGE, ACTIONS_APPROVE, SELF_VIEW, REMINDERS_SEND, POLICY_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[CATALOG_VIEW, CATALOG_MANAGE, PROFILES_PUBLISH, ASSESSMENTS_VIEW, ASSESSMENTS_REVIEW, ASSESSMENTS_APPROVE, ASSESSMENTS_MANAGE, REASSESSMENTS_EXECUTE, ACTIONS_VIEW, ACTIONS_MANAGE, ACTIONS_APPROVE, REMINDERS_SEND, POLICY_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[CATALOG_VIEW, ASSESSMENTS_VIEW, ASSESSMENTS_SUBMIT, ASSESSMENTS_REVIEW, REASSESSMENTS_SUBMIT, ACTIONS_VIEW, ACTIONS_UPDATE]),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
+        ],
         system_principals: &[],
     })
 }

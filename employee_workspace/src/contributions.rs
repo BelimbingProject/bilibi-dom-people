@@ -52,11 +52,10 @@ inventory::submit! {
     }, &VocabularyContribution {
         domains: &[], verbs: &[],
         capabilities: &[C::tenant(VIEW), C::tenant(MANAGE), C::tenant(REVIEW)],
-        roles: &[RoleDefinition {
-            code: "tenant_owner", name: "Tenant Owner",
-            description: "Contributed system role; reconciled explicitly",
-            grant_all: false, capabilities: &CAPABILITIES,
-        }, RoleDefinition::staff(&CAPABILITIES)], system_principals: &[],
+        roles: &[
+            RoleDefinition::extension("tenant_owner", &CAPABILITIES),
+            RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[VIEW, MANAGE]),
+        ], system_principals: &[],
     })
 }
 

@@ -42,7 +42,12 @@ inventory::submit! { Module {
 inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabulary", Provenance {module: MODULE, source: file!(), line: line!()}, &VocabularyContribution {
     domains: &["people"], verbs: &["submit", "review", "approve"],
     capabilities: &[C::tenant(VIEW), C::tenant(DESCRIPTIONS_MANAGE), C::tenant(KPIS_SUBMIT), C::tenant(KPIS_REVIEW), C::tenant(KPIS_APPROVE), C::tenant(REVIEWS_SUBMIT), C::tenant(REVIEWS_APPROVE), C::tenant(SELF_VIEW)],
-    roles: &[bilibi_authz::RoleDefinition { code: "tenant_owner", name: "Tenant Owner", description: "Contributed system role; reconciled explicitly", grant_all: false, capabilities: &[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW] }, bilibi_authz::RoleDefinition::staff(&[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW])], system_principals: &[],
+    roles: &[
+            bilibi_authz::RoleDefinition::extension("tenant_owner", &[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[VIEW, DESCRIPTIONS_MANAGE, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_APPROVE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[VIEW, KPIS_SUBMIT, REVIEWS_SUBMIT]),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
+        ], system_principals: &[],
 })}
 
 pub(crate) const PAGES: &str = "people/performance.pages";

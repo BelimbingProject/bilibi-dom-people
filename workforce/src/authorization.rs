@@ -532,8 +532,8 @@ impl Workforce {
     /// Display names of live staff who can act with `capability` in
     /// `company_id`, excluding `exclude_user` and `exclude_employee` (so a
     /// requester never sees themselves listed as their own approver). Ranks
-    /// the employee's working supervisors in `company_id` nearest-first, then
-    /// working colleagues with a desk in `company_id`, then other accounts with
+    /// the employee's direct supervisor first, then company-wide reviewers
+    /// with a desk in `company_id`, then other company-wide accounts with
     /// a desk in `company_id`, falling back to live tenant holders without a
     /// desk there only when the company has no desked approver.
     pub async fn approvers(
@@ -594,6 +594,11 @@ impl Workforce {
         if holders.is_empty() {
             return Ok(Vec::new());
         }
+        let wide: std::collections::BTreeSet<_> =
+            bilibi_authz::holders(client, scope.tenant(), crate::COMPANY_WIDE, 2000)
+                .await?
+                .into_iter()
+                .collect();
         let desked: Vec<_> =
             bilibi_user::UserService::list_company_accounts_on(client, scope, company.id)
                 .await?
@@ -635,14 +640,15 @@ impl Workforce {
             let mut seen_people = std::collections::BTreeSet::new();
             for (account, person) in &desked {
                 let pid = person.get();
-                if !seen_people.insert(pid) {
-                    continue;
-                }
                 let emp_ids = employments_by_person
                     .get(&pid)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let sup_rank = supervisors.iter().position(|sup| emp_ids.contains(sup));
+                if (sup_rank != Some(0) && !wide.contains(&account.id)) || !seen_people.insert(pid)
+                {
+                    continue;
+                }
                 let (tier, order) = match sup_rank {
                     Some(index) => (0_u8, index),
                     None if !emp_ids.is_empty() => (1, 0),
@@ -664,9 +670,11 @@ impl Workforce {
                     out.push(name);
                 }
             }
-            return Ok(out);
+            if !out.is_empty() {
+                return Ok(out);
+            }
         }
-        let candidates: Vec<i64> = holders.into_iter().take(10).collect();
+        let candidates: Vec<i64> = holders.intersection(&wide).copied().take(10).collect();
         let live = self
             .authentication
             .live_staff(client, scope, &candidates)

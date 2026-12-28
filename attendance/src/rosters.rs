@@ -48,7 +48,7 @@ pub struct RosterEmployee {
     pub number: String,
 }
 #[derive(Clone, Debug, Serialize)]
-/// A bounded planner grid; pending counts the whole company period.
+/// A bounded planner grid. Pending counts the planner's entire reach.
 pub struct Roster {
     pub dates: Vec<String>,
     pub employees: Vec<RosterEmployee>,
@@ -102,6 +102,15 @@ impl Attendance {
             .employees(&**c, scope, company_id)
             .await?
             .require_current()?;
+        let team = self.workforce.team_ids(&**c, scope, company_id).await?;
+        if let Some(ids) = &team {
+            matching.retain(|e| {
+                e.reference
+                    .stable_id
+                    .parse()
+                    .is_ok_and(|id| ids.binary_search(&id).is_ok())
+            });
+        }
         let needle = query.unwrap_or("").to_lowercase();
         matching.retain(|e| {
             e.display_name.to_lowercase().contains(&needle)
@@ -144,7 +153,7 @@ impl Attendance {
             .into_iter()
             .map(|r| decode(r.get(0)))
             .collect::<Result<_>>()?;
-        let pending = pending_count(&**c, scope, company_id, from, to).await?;
+        let pending = pending_count(&**c, scope, company_id, from, to, team).await?;
         Ok(Roster {
             dates: (0..days)
                 .map(|i| {
@@ -207,6 +216,10 @@ impl Attendance {
                 shifts.push(id);
             }
         }
+        let team = self.workforce.team_ids(c, scope, company).await?;
+        if team.is_some_and(|ids| employees.iter().any(|id| ids.binary_search(id).is_err())) {
+            return Err(Refusal::NotFound);
+        }
         let working = self
             .workforce
             .working_employee_ids_on(c, scope, company, &employees)
@@ -227,6 +240,13 @@ impl Attendance {
         value: RosterValue,
     ) -> Result<Applied<Option<RosterEntry>>> {
         lock(tx, scope, company_id, ROSTER_MANAGE).await?;
+        if !self
+            .workforce
+            .team_contains(tx.sql(), scope, company_id, employee_id)
+            .await?
+        {
+            return Err(Refusal::NotFound);
+        }
         self.plan_roster_entry_locked(tx, scope, company_id, employee_id, on_date, value)
             .await
     }
@@ -240,6 +260,8 @@ impl Attendance {
         entries: &[(i64, Date, RosterValue)],
     ) -> Result<Vec<Applied<Option<RosterEntry>>>> {
         lock(tx, scope, company_id, ROSTER_MANAGE).await?;
+        self.check_roster_targets(tx.sql(), scope, company_id, entries)
+            .await?;
         let mut planned = Vec::with_capacity(entries.len());
         for (employee_id, on_date, value) in entries {
             planned.push(
@@ -386,6 +408,7 @@ impl Attendance {
             + 1;
         period(from, days)?;
         lock(tx, scope, company_id, ROSTER_MANAGE).await?;
+        let team = self.workforce.team_ids(tx.sql(), scope, company_id).await?;
         let rows: Vec<Value> = tx
             .sql()
             .query(
@@ -395,6 +418,7 @@ impl Attendance {
                     &company_id,
                     &from.to_string(),
                     &to.to_string(),
+                    &team,
                 ],
             )
             .await
@@ -492,6 +516,7 @@ pub(super) async fn pending_count(
     company_id: i64,
     from: Date,
     to: Date,
+    team: Option<Vec<i64>>,
 ) -> Result<i64> {
     let pending = c
         .query_one(
@@ -501,6 +526,7 @@ pub(super) async fn pending_count(
                 &company_id,
                 &from.to_string(),
                 &to.to_string(),
+                &team,
             ],
         )
         .await
@@ -510,6 +536,7 @@ pub(super) async fn pending_count(
 }
 const COUNT_PENDING: &str = concat!(
     "SELECT count(*) FROM people_attendance_roster_entries WHERE tenant_id=$1 AND company_id=$2 AND ",
+    "($5::bigint[] IS NULL OR employee_id=ANY($5)) AND ",
     "on_date BETWEEN $3::text::date AND $4::text::date AND (kind <> coalesce(published_kind,'none') ",
     "OR shift_template_id IS DISTINCT FROM published_shift_template_id)",
 );
@@ -559,6 +586,7 @@ const UPSERT_DRAFT: &str = concat!(
 
 const LOCK_PENDING: &str = concat!(
     "SELECT to_jsonb(e) FROM people_attendance_roster_entries e WHERE tenant_id=$1 AND ",
+    "($5::bigint[] IS NULL OR employee_id=ANY($5)) AND ",
     "company_id=$2 AND on_date BETWEEN $3::text::date AND $4::text::date AND (kind <> ",
     "coalesce(published_kind,'none') OR shift_template_id IS DISTINCT FROM ",
     "published_shift_template_id) ORDER BY id FOR UPDATE",

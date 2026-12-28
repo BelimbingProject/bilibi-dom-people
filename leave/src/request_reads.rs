@@ -268,6 +268,15 @@ impl Leave {
             .map_err(Error::from)?
             .ok_or(LeaveError::NotFound)?;
         let mut request = vec![read(&row)?];
+        let subject = request[0].employee_id;
+        if owner != Some(subject)
+            && !self
+                .workforce
+                .team_contains(client, scope, company_id, subject)
+                .await?
+        {
+            return Err(LeaveError::NotFound);
+        }
         self.hydrate_names(client, scope, &mut request).await?;
         let request = request.pop().ok_or(Error::Internal)?;
         self.current_company(client, scope, company_id).await?;
@@ -296,10 +305,14 @@ impl Leave {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REQUESTS_APPROVE).await?;
         self.current_company(&**client, scope, company_id).await?;
+        let team = self
+            .workforce
+            .team_ids(&**client, scope, company_id)
+            .await?;
         let requests: Vec<Request> = client
             .query(
-                &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND status='pending' ORDER BY starts_on, id LIMIT 200"),
-                &[&scope.tenant(), &company_id],
+                &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND status='pending' AND ($3::bigint[] IS NULL OR employee_id=ANY($3)) ORDER BY starts_on, id LIMIT 200"),
+                &[&scope.tenant(), &company_id, &team],
             )
             .await
             .map_err(Error::from)?
