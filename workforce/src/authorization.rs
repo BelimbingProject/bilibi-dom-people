@@ -533,7 +533,10 @@ impl Workforce {
     /// requester never sees themselves listed as their own approver). Ranks
     /// the employee's direct supervisor first, then company-wide working
     /// employees, then other company-wide accounts, covering both company
-    /// desks and All desks.
+    /// desks and All desks. After collecting up to 10 All-desks company-wide
+    /// approvers, extra per-account checks for an All-desks direct supervisor
+    /// stop after 100 live accounts; an All-desks direct supervisor beyond
+    /// that cap is omitted.
     pub async fn approvers(
         &self,
         client: &(impl GenericClient + Sync),
@@ -545,6 +548,7 @@ impl Workforce {
     ) -> Result<Vec<String>> {
         const LIVE_BATCH: usize = 100;
         const ALL_DESKS_LIMIT: usize = 10;
+        const SUPERVISOR_SCAN_LIMIT: usize = 100;
 
         let company = summary(client, scope, company_id)
             .await?
@@ -643,18 +647,25 @@ impl Workforce {
             .filter(|id| !desked_ids.contains(id))
             .collect();
         let mut all_desks_wide = 0_usize;
-        for batch in wide_remaining.chunks(LIVE_BATCH) {
+        let mut supervisor_checks = 0_usize;
+        'wide_scan: for batch in wide_remaining.chunks(LIVE_BATCH) {
             if all_desks_wide >= ALL_DESKS_LIMIT
-                && (direct_supervisor_person.is_none() || found_direct_supervisor)
+                && (direct_supervisor_person.is_none()
+                    || found_direct_supervisor
+                    || supervisor_checks >= SUPERVISOR_SCAN_LIMIT)
             {
                 break;
             }
             let live = self.authentication.live_staff(client, scope, batch).await?;
             for uid in live {
-                let need_supervisor =
-                    direct_supervisor_person.is_some() && !found_direct_supervisor;
-                if all_desks_wide >= ALL_DESKS_LIMIT && !need_supervisor {
-                    break;
+                if all_desks_wide >= ALL_DESKS_LIMIT {
+                    if direct_supervisor_person.is_none()
+                        || found_direct_supervisor
+                        || supervisor_checks >= SUPERVISOR_SCAN_LIMIT
+                    {
+                        break 'wide_scan;
+                    }
+                    supervisor_checks += 1;
                 }
                 match bilibi_user::UserService::assignable_in_company_on(
                     client, scope, company.id, uid,
@@ -697,15 +708,24 @@ impl Workforce {
             }
         }
 
-        if let Some(sup_pid) = direct_supervisor_person.filter(|_| !found_direct_supervisor) {
+        if let Some(sup_pid) = direct_supervisor_person
+            .filter(|_| !found_direct_supervisor && supervisor_checks < SUPERVISOR_SCAN_LIMIT)
+        {
             let supervisor_remaining: Vec<i64> = holders
                 .difference(&wide)
                 .copied()
                 .filter(|id| !desked_ids.contains(id))
                 .collect();
             'find_supervisor: for batch in supervisor_remaining.chunks(LIVE_BATCH) {
+                if supervisor_checks >= SUPERVISOR_SCAN_LIMIT {
+                    break;
+                }
                 let live = self.authentication.live_staff(client, scope, batch).await?;
                 for uid in live {
+                    if supervisor_checks >= SUPERVISOR_SCAN_LIMIT {
+                        break 'find_supervisor;
+                    }
+                    supervisor_checks += 1;
                     match bilibi_user::UserService::assignable_in_company_on(
                         client, scope, company.id, uid,
                     )

@@ -34,7 +34,7 @@ records; the schema is private.
 | `create_employment` | `people.workforce.employment.manage` | Employs a person's affiliation with the company (`NewEmployment`), returning the `Employment` |
 | `update_employment` | `people.workforce.employment.manage` | Changes an employment (`EmploymentChange`, fenced on the version the caller read), returning the `Employment` |
 | `self_employee` | none | The working employee the signed-in account is linked to in the company (`SelfEmployee`), resolved now; else `NotLinked` |
-| `approvers` | none | Display names of live staff who hold a capability in the company (excluding the requester), supervisors first, so employees without approval rights see who can approve |
+| `approvers` | none | Display names of live staff who hold a capability in the company (excluding the requester), direct supervisor first then company-wide approvers across company desks and up to 10 All-desks accounts; extra per-account checks for an All-desks direct supervisor stop after 100 live accounts, so one beyond that cap is omitted |
 | `employee_person` | none | The Core Person behind an employment row at any status, for sibling Workflow approval adapters recording subject beneficiaries |
 | `authorize_self` | the self-service capability given | `authorize`, then `self_employee` |
 | `lock_self_employee` | the self-service capability given | The same inside the caller's mutation transaction, with the employment row locked and the link proved again under the lock |
