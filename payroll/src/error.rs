@@ -57,7 +57,7 @@ pub enum PayrollError {
     AllowanceNotMapped,
     #[error("Payroll action refused: :direction_conflict")]
     DirectionConflict,
-    #[error("Payroll action refused: :run_not_locked")]
+    #[error("Lock the run before finishing payroll.")]
     RunNotLocked,
     #[error("Add a contribution before finishing payroll.")]
     NoContributions,

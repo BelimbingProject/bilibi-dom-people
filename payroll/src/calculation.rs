@@ -55,6 +55,9 @@ impl Payroll {
         self.authorize(sql, scope, company, VIEW).await?;
         // Display projections omit private elections. Only replay the stored run.
         let run = self.run_on(sql, scope, company, run_id).await?;
+        if run.locked_at.is_none() {
+            return Err(PayrollError::RunNotLocked);
+        }
         let policy = self.policy_on(sql, scope, company).await?;
         let (snapshot, digest, round) =
             match store::one_for_run::<Calculation>(sql, scope, company, Kind::Calculation, run.id)

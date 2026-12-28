@@ -341,23 +341,20 @@ async fn run(url: &str) -> Result<()> {
         unknown["valid"] == false,
         format!("expected an unknown run_id to fail the plan, got {unknown}"),
     )?;
-    // ... and a real run shows its lock state, which calculate needs.
-    let locked = plans
-        .preview(
-            &mut db,
-            &authority,
-            &[op(
-                "people.payroll.run.calculate",
-                json!({"company_id": crate::COMPANY, "run_id": run_id}),
-            )],
-        )
+    // An unlocked run cannot be finished, even with valid input.
+    let mut finish = [op(
+        "people.payroll.run.calculate",
+        json!({"company_id":crate::COMPANY,"run_id":run_id}),
+    )];
+    let unlocked = plans
+        .preview(&mut db, &authority, &finish)
         .await
         .map_err(fail)?;
     check(
-        locked["valid"] == true
-            && locked["results"][0]["preview"]["result"]["run"]["locked"] == false
-            && locked["results"][0]["preview"]["result"]["run"]["currency"] == "MYR",
-        format!("expected the run's lock state in the preview, got {locked}"),
+        unlocked["valid"] == false
+            && unlocked["results"][0]["error"]["fields"]["payroll"][0]
+                == "Lock the run before finishing payroll.",
+        format!("expected a lock instruction, got {unlocked}"),
     )?;
 
     // 6. Payroll create previews carry the saved row and created metadata.
@@ -462,10 +459,6 @@ async fn run(url: &str) -> Result<()> {
         .commit(&mut db, &manager, &authority, &time)
         .await
         .map_err(fail)?;
-    let mut finish = [op(
-        "people.payroll.run.calculate",
-        json!({"company_id":crate::COMPANY,"run_id":run_id}),
-    )];
     let preview = plans
         .preview(&mut db, &authority, &finish)
         .await
@@ -480,9 +473,14 @@ async fn run(url: &str) -> Result<()> {
     finish[0].input["expected"] = json!("unreviewed");
     check(
         plans
-            .commit(&mut db, &manager, &authority, &finish)
+            .preview(&mut db, &authority, &finish)
             .await
-            .is_err(),
+            .map_err(fail)?["valid"]
+            == false
+            && plans
+                .commit(&mut db, &manager, &authority, &finish)
+                .await
+                .is_err(),
         "unreviewed calculation refused",
     )?;
     finish[0].input["expected"] = rule["expected"].clone();

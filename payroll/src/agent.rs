@@ -614,7 +614,7 @@ impl WriteHandler for PayrollWrite {
                         planned["changed"] = json!(previous.is_none());
                     }
 
-                    if self.action == "calculate" && run.locked_at.is_some() {
+                    if self.action == "calculate" {
                         let review = payroll
                             .review_finish(
                                 client.transaction().ok_or(Error::Internal)?,
@@ -624,6 +624,12 @@ impl WriteHandler for PayrollWrite {
                             )
                             .await
                             .map_err(refusal)?;
+                        if value["expected"]
+                            .as_str()
+                            .is_some_and(|e| e != review.expected)
+                        {
+                            return Err(refusal(PayrollError::RuleChanged));
+                        }
                         planned["expected"] = json!(review.expected);
                         planned["requires_approval"] = json!(review.requires_approval);
                         planned["net"] = json!(review.net);
