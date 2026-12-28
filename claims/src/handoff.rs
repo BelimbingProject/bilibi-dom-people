@@ -1,9 +1,7 @@
 //! Per-currency hand-off and RFC 4180 export (Bilimbi Claims and Claims.Csv).
 use crate::{
-    authorization,
-    requests::{self, WRITE_TIME},
-    workflow, writable, Claims, ClaimsError, FieldError, QueueClaim, Reimbursement, Request,
-    Result, APPROVE, REIMBURSE,
+    authorization, requests, workflow, writable, Claims, ClaimsError, FieldError, QueueClaim,
+    Reimbursement, Request, Result, APPROVE, REIMBURSE,
 };
 use bilibi_database::{Change, Db, Error};
 use bilibi_tenancy::Scope;
@@ -191,11 +189,11 @@ impl Claims {
         let count = i32::try_from(claims.len()).map_err(|_| total_too_large())?;
         let (tenant, actor) = (scope.tenant(), scope.user());
         let batch=tx.mutate(move |sql|Box::pin(async move {
-            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,{WRITE_TIME}) RETURNING {BATCH_COLUMNS}"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
+            let row=sql.query_one(&format!("INSERT INTO people_claim_handoff_batches (tenant_id,company_id,currency,request_count,total_amount,created_by_actor_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING {BATCH_COLUMNS}"), &[&tenant,&company_id,&currency,&count,&total,&actor]).await?;
             let batch=read_batch(&row);
             let mut changes=vec![Change{kind:"people_claim_handoff_batch".into(),id:batch.id,old:json!({}),new:json!(batch)}];
             for old in claims {
-                let row=sql.query_one(&format!("UPDATE people_claim_submissions AS r SET handoff_batch_id=$4,updated_at=$5::text::timestamp WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {}",requests::COLUMNS), &[&tenant,&company_id,&old.id,&batch.id,&batch.created_at]).await?;
+                let row=sql.query_one(&format!("UPDATE people_claim_submissions AS r SET handoff_batch_id=$4,updated_at=date_trunc('second',now() AT TIME ZONE 'UTC') WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {}",requests::COLUMNS), &[&tenant,&company_id,&old.id,&batch.id]).await?;
                 let updated=requests::read(&row)?;
                 changes.push(Change{kind:"people_claim_submission".into(),id:old.id,old:json!(old),new:json!(updated)});
             }
@@ -358,26 +356,10 @@ impl Claims {
                 .currency
                 .clone(),
         };
-        let paid_at: String = tx
-            .sql()
-            .query_one(
-                &format!("SELECT to_char({WRITE_TIME}, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"),
-                &[],
-            )
-            .await
-            .map_err(Error::from)?
-            .get(0);
         for (old, new) in prepared {
-            let saved = requests::transition(
-                tx,
-                scope.tenant(),
-                company_id,
-                old,
-                new,
-                scope.user(),
-                Some(paid_at.clone()),
-            )
-            .await?;
+            let saved =
+                requests::transition(tx, scope.tenant(), company_id, old, new, scope.user())
+                    .await?;
             self.publish_claim(tx, scope, company_id, &saved).await?;
         }
         Ok(receipt)

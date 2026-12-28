@@ -143,15 +143,13 @@ An account cannot review a claim it submitted or one belonging to its current em
 
 The unified `requests` read accepts an empty status (all) or any request status, an optional employee and an optional request id. Mine resolves the signed-in employee and returns the complete matching history. Team reads require `people.claims.approve`, stay within the reviewer’s reach (direct reports unless company-wide reach is granted), and return at most 500 matching records: submitted claims oldest first, other filters newest first. `request_employees` supplies employees with matching claims within that reach independently of that window (including every employment status when company-wide reach is granted). Rows include employee numbers and names through Workforce and category/type labels through this module's catalog. Employee claim lists sort by newest expense date and then newest id. Returned timestamps are ISO 8601 UTC strings; render them through Base DateTime in a page.
 
-Direct recording, approval, hand-off and payment take their timestamps after acquiring the company lock. Approval and payment history entries use the same timestamp as the claim.
-
 ## Hand-off and CSV download
 
 `handoff_waiting` groups approved, unbatched claims by currency. Company-wide reviewers and payers can read these totals and the batch list. `create_handoff_batch` claims every waiting approved request in the chosen currency under the company lock. The stored batch records its creator, time, count and exact approved total. It refuses empty queues with `NothingToHandOff`. A total of more than twelve integer digits is a `total_amount` field error.
 
 `handoff_batches` returns the original count and total to company-wide reviewers. For payers without company-wide review access, it returns the outstanding count and total in those fields. The Claims payment table, `people.claims.handoff.list` and the batch payment preview show the remaining balance. The agent list and preview expose it as `unpaid_count` and `unpaid_total`. Reviewers see the newest 500 batches, including settled batches. Payers without review access see open batches only.
 
-The page confirms the unpaid count and total before marking a batch reimbursed. Agent callers must pass both values from `people.claims.handoff.list` to `people.claims.handoff.reimburse`. For a batch with unpaid claims, the write checks the confirmed count and total under the company lock before recording any payment. `reimburse_batch` needs `people.claims.reimburse` and pays every still-approved claim in one transaction with a shared payment timestamp. If any claim requires a different payer, the entire batch is refused before recording any payments. A fully paid batch returns `NothingToReimburse` from the write.
+The page confirms the unpaid count and total before marking a batch reimbursed. Agent callers must pass both values from `people.claims.handoff.list` to `people.claims.handoff.reimburse`. For a batch with unpaid claims, the write checks the confirmed count and total under the company lock before recording any payment. `reimburse_batch` needs `people.claims.reimburse` and pays every still-approved claim in one transaction. If any claim requires a different payer, the entire batch is refused before recording any payments. A fully paid batch returns `NothingToReimburse` from the write.
 
 A payer with only `people.claims.reimburse` can find their own expenses that qualify for [self-payment](#requests-and-decisions) in the Claims list and in `own_payments` on `people.claims.handoff.list`. Settled expenses leave the payment queue. The payment operations return a receipt with the claim or batch ID, paid count, total and currency.
 
@@ -185,7 +183,7 @@ IDs are JSON integers. `reference` is the stable `CLM-{claim_id}` reference. The
 
 The PC2 block in `fixtures/walkthrough/src/claim_workflow.rs` runs on the same disposable database. It creates its own catalog and policies through the facade, submits and decides claims, groups currencies, checks CSV quoting and formula neutralisation, and verifies exact event payloads and ordered history. The companion `claim_review.rs` exercises direct recording, self-payment, rule publication and withdrawal, and decisions on pending claims created before Workflow. The walkthrough also covers period limits, duplicate receipts, confirmed duplicates, own-claim refusals, batch rollback, grant revocation, account unlinking and relinking to an inactive employee. PostgreSQL refuses changes to the stored history and hand-off records.
 
-The proof uses an approval whose company day differs from its UTC day, then changes the zone before individual and batch payment. It also exercises lock contention on direct recording, Workflow approval and batch payment.
+The proof uses an approval whose company day differs from its UTC day, then changes the zone before individual and batch payment.
 
 ## Claims list and record
 
