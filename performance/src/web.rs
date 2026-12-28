@@ -1629,9 +1629,9 @@ impl State {
                 }
             }
             "kpis" => {
-                body.push(&heading("KPI definition versions")?);
-                body.push(&self.planning_table(3)?);
                 if self.can(KPIS_SUBMIT) {
+                    body.push(&heading("KPI definition versions")?);
+                    body.push(&self.planning_table(3)?);
                     body.push(&self.editor(
                         "definition-form",
                         "New measurement version",
@@ -1652,11 +1652,6 @@ impl State {
                         None,
                         true,
                     )?);
-                } else {
-                    body.push(&render(&EmptyState::missing(
-                        "Target proposals are read-only",
-                        "Ask your administrator for KPI submission access.",
-                    ))?);
                 }
             }
             "evidence" => {
