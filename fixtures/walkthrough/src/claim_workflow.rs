@@ -95,7 +95,12 @@ pub(crate) async fn run(
     )
     .await
     .map_err(|_| Error::Internal)?;
-    for capability in [SUBMIT, APPROVE, REIMBURSE] {
+    for capability in [
+        SUBMIT,
+        APPROVE,
+        REIMBURSE,
+        bilibi_people_workforce::COMPANY_WIDE,
+    ] {
         grants
             .set_direct(
                 db,

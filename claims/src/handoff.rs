@@ -81,7 +81,7 @@ fn read_batch(row: &tokio_postgres::Row) -> HandoffBatch {
         created_at: row.get("created_at"),
     }
 }
-// Reviewers and payers can see company totals. This does not grant team
+// Company-wide reviewers and payers can see totals. This does not grant team
 // claim access, and exporting the underlying rows still requires REIMBURSE.
 async fn authorize_totals(
     client: &(impl tokio_postgres::GenericClient + Sync),
@@ -90,6 +90,13 @@ async fn authorize_totals(
 ) -> Result<()> {
     if !authorization::allowed(client, scope, company, REIMBURSE).await {
         authorization::authorize(client, scope, company, APPROVE).await?;
+        authorization::authorize(
+            client,
+            scope,
+            company,
+            bilibi_people_workforce::COMPANY_WIDE,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -365,7 +372,14 @@ async fn handoff_rows(
     batch_id: Option<i64>,
 ) -> Result<Vec<tokio_postgres::Row>> {
     authorize_totals(client, scope, company_id).await?;
-    let reviewer = authorization::allowed(client, scope, company_id, APPROVE).await;
+    let reviewer = authorization::allowed(client, scope, company_id, APPROVE).await
+        && authorization::allowed(
+            client,
+            scope,
+            company_id,
+            bilibi_people_workforce::COMPANY_WIDE,
+        )
+        .await;
     Ok(client
         .query(
             "SELECT b.id, b.currency, CASE WHEN $3 THEN b.request_count ELSE due.request_count END AS request_count,

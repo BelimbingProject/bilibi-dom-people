@@ -71,7 +71,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-All live under the Authz domain `people`. Tenant Owner holds every human-facing Attendance capability. Tenant Admin holds `people.attendance.self.view`, `people.attendance.adjustments.approve`, `people.attendance.approval.manage` and `workflow.approvals.view`. People manager (`people_manager`) holds `people.attendance.self.view`, `people.attendance.adjustments.approve` and `workflow.approvals.view`. Staff can manage rules, rosters, adjustments and allowances and use self-service. The time read is also granted to the [Payroll role](../payroll/README.md#permissions-and-writes). Standard upgrades apply the built-in roles through `bilibi-web seed-production`. `approve` and `record` are verbs Base does not declare, so this module declares them.
+Staff holds `people.attendance.self.view`. HR manages rules and allowances. People manager schedules direct reports and reviews their missed punches with Workflow access. Tenant Admin manages approval rules and reviews missed punches company-wide. Tenant Owner holds every human-facing Attendance permission. Payroll also holds the time read. See the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles) for coverage beyond direct reports.
 
 | Capability | Opens |
 | --- | --- |
@@ -165,11 +165,11 @@ The third proves time clocks: setup by its own grant, a signed punch, its repeat
 
 ## Roster planning and publication
 
-Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage` and a working employee. Any shift submission requires an active template. Resubmitting an unchanged active entry or clearing an empty day makes no change. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
+Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a shift, rest day or removal (`Shift(id)`, `Rest`, `None`). Planning requires `people.attendance.roster.manage` and a working employee within the planner’s reach. Any shift submission requires an active template. Resubmitting an unchanged active entry or clearing an empty day makes no change. Clearing an unpublished entry deletes it immediately. Clearing a published entry keeps its published value until publication.
 
-`publish_roster(scope, company, from, to)` publishes every pending entry in the inclusive period, which must span 1 to 31 days. It returns the count, increments an existing publication's revision, applies removals and records `people.attendance.roster_published`, including when the count is zero. Publication does not require an employee or shift to remain active: it publishes the planner's stored values, as Bilimbi does.
+`publish_roster(scope, company, from, to)` publishes every pending entry within the planner’s reach in the inclusive period, which must span 1 to 31 days. It returns the count, increments an existing publication's revision, applies removals and records `people.attendance.roster_published`, including when the count is zero. Company-wide planners may publish stored entries after an employee or shift becomes inactive. Team planners can only publish current working reports’ entries.
 
-`roster(scope, company, from, days, query)` requires the same capability. It returns dates, at most 200 working employees, all templates, their entries and the company's pending entry count for the whole period. Search matches employee names and numbers without case sensitivity. Employees sort by name then number. `truncated` reports that more employees matched, while `RosterEntry::pending()` compares working and published values. Entries are a vector keyed by their `employee_id` and `on_date` fields.
+`roster(scope, company, from, days, query)` requires the same capability. It returns dates, at most 200 working employees, all templates, their entries and the planner’s pending entry count for the whole period. Search matches employee names and numbers without case sensitivity. Employees sort by name then number. `truncated` reports that more employees matched, while `RosterEntry::pending()` compares working and published values. Entries are a vector keyed by their `employee_id` and `on_date` fields.
 
 `self_roster(scope, company, from, days)` requires `people.attendance.self.view` and resolves the linked working employee on every call. It shows only published values, with the shift code, name and local times. The My attendance page requests `SELF_ROSTER_DAYS` (14); the service accepts the reference's 1 to 31 days. Draft changes and pending removals leave that employee view unchanged until published.
 
@@ -185,7 +185,7 @@ A matching company/request key returns the existing record when employee, event 
 
 Approval proves the employee is still working and ingests the proposed instant through the existing clock projection inside the deciding transaction. Its source is `adjustment`, its event key `request:<id>`, and its actor the approver. Direct missed punches and approved adjustments are exempt from the location requirement. Decisions record `people.attendance.adjustment_approved` or `people.attendance.adjustment_rejected` with the request, employee, event type, proposed instant and applied event ID.
 
-`self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
+`self_adjustments(scope, company)` returns the linked employee's 20 newest requests. `pending_adjustments(scope, company)` requires the approval capability and returns the 200 oldest proposed times within the approver’s reach, with names read through Workforce. Requests keep their history when an employee stops working; an unavailable current name is `None`.
 
 `self_clock(scope, company, type, key, latitude, longitude)` accepts only `In` or `Out`. It requires a linked working employee, `people.attendance.self.view` and enabled self-clocking. It accepts interactive browser, API and AI Connect calls and refuses impersonation and background jobs. It uses source `web` and the server's current instant; its coordinates follow normal clock ingestion and the company's location rule. Replaying a key re-proves the signed-in employee and returns the recorded event with its original instant when the employee, type and actor match; different facts refuse rather than changing the earlier event. Under the employee lock, when the employee's latest punch is already the same direction (`In` or `Out`) and at most 10 seconds old, `self_clock` returns that existing event without recording a second fact even under a new key; an opposite-direction punch still records a new fact.
 
@@ -209,9 +209,9 @@ It proves draft visibility and publication/removal, search and period bounds, re
 
 ## Rosters and attendance approvals
 
-`/people/attendance/rosters` lets a roster planner choose a company, search employees and plan seven days from a chosen date. Drafts stay private until **Publish week** is confirmed. Publishing includes every unpublished change for that company and week, including employees hidden by search.
+`/people/attendance/rosters` lets a roster planner choose a company, search employees and plan seven days from a chosen date. Drafts stay private until **Publish week** is confirmed. Publishing includes every unpublished change within the planner’s reach for that week, including employees hidden by search.
 
-`/people/attendance/approvals` shows the 200 oldest pending adjustment requests for a chosen company (omitting the company selector when only one company is available) and links each row to `/workflow/approvals/{request}` for independent review. When the list is empty and approval is off, the page says “Approval is off for new missed punches.” An empty list offers **Approval rules** to an account that can manage the missed-punch rule and open Workflow approvals.
+`/people/attendance/approvals` shows the 200 oldest pending adjustment requests within the approver’s reach for a chosen company (omitting the company selector when only one company is available) and links each row to `/workflow/approvals/{request}` for independent review. When the list is empty and approval is off, the page says “Approval is off for new missed punches.” An empty list offers **Approval rules** to an account that can manage the missed-punch rule and open Workflow approvals.
 
 Both pages use shared FlexTables and recheck company access before each write. The Attendance facade checks permission again under the company lock.
 

@@ -193,7 +193,8 @@ impl Attendance {
             )
             .await?;
             access::current_company(&self.workforce, &**c, scope, company_id).await?;
-            c.query(PENDING_REQUESTS, &[&scope.tenant(), &company_id])
+            let team = self.workforce.team_ids(&**c, scope, company_id).await?;
+            c.query(PENDING_REQUESTS, &[&scope.tenant(), &company_id, &team])
                 .await
                 .map_err(Error::from)?
                 .into_iter()
@@ -236,5 +237,5 @@ const SELF_REQUESTS: &str = concat!(
 
 const PENDING_REQUESTS: &str = concat!(
     "SELECT to_jsonb(r) FROM people_attendance_corrections r WHERE tenant_id=$1 AND company_id=$2 ",
-    "AND status='pending' ORDER BY proposed_at,id LIMIT 200",
+    "AND ($3::bigint[] IS NULL OR employee_id=ANY($3)) AND status='pending' ORDER BY proposed_at,id LIMIT 200",
 );

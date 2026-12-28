@@ -514,29 +514,37 @@ impl Leave {
         };
         authorization::authorize(tx.sql(), scope, company_id, cap).await?;
         let request = lock(tx.sql(), scope, company_id, request_id).await?;
-        if request.status != "pending" || !request.approval_pending {
-            return Err(LeaveError::NotPending);
-        }
         if outcome == ApprovalOutcome::Recalled {
+            if request.status != "pending" || !request.approval_pending {
+                return Err(LeaveError::NotPending);
+            }
             transition(tx, scope, company_id, request, "cancelled", None, note).await?;
             return Ok(());
-        }
-        if outcome == ApprovalOutcome::Rejected && note.is_none() {
-            return Err(LeaveError::NoteRequired);
         }
         if request.requested_by_user_id == scope.actor().user() {
             return Err(LeaveError::SelfApproval);
         }
         match self
             .workforce
-            .self_employee(tx.sql(), scope, company_id)
+            .linked_employee(tx.sql(), scope, company_id)
             .await
         {
-            Ok(me) if me.employee_id == request.employee_id => {
-                return Err(LeaveError::SelfApproval)
-            }
-            Err(crate::WorkforceError::NotLinked) | Ok(_) => (),
+            Ok(Some(id)) if id == request.employee_id => return Err(LeaveError::SelfApproval),
+            Ok(_) | Err(crate::WorkforceError::NotLinked) => (),
             Err(e) => return Err(e.into()),
+        }
+        if !self
+            .workforce
+            .team_contains(tx.sql(), scope, company_id, request.employee_id)
+            .await?
+        {
+            return Err(LeaveError::NotFound);
+        }
+        if request.status != "pending" || !request.approval_pending {
+            return Err(LeaveError::NotPending);
+        }
+        if outcome == ApprovalOutcome::Rejected && note.is_none() {
+            return Err(LeaveError::NoteRequired);
         }
         if outcome == ApprovalOutcome::Approved {
             self.current_employee(tx.sql(), scope, company_id, request.employee_id)

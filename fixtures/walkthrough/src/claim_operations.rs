@@ -78,6 +78,17 @@ pub(super) async fn run(db: &mut bilibi_database::Db, services: &Services) -> Re
             db,
             &admin,
             VIEWER,
+            bilibi_people_workforce::COMPANY_WIDE,
+            Some(bilibi_authz::grants::Direct::Allow(
+                bilibi_authz::Reach::All,
+            )),
+        )
+        .await?;
+    grants
+        .set_direct(
+            db,
+            &admin,
+            VIEWER,
             APPROVE,
             Some(bilibi_authz::grants::Direct::Allow(
                 bilibi_authz::Reach::All,

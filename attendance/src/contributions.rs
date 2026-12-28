@@ -169,15 +169,10 @@ inventory::submit! {
             ),
             bilibi_authz::RoleDefinition::extension(
                 bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
-                &[SELF_VIEW, ADJUSTMENTS_APPROVE, WORKFLOW_APPROVALS_VIEW],
+                &[SELF_VIEW, ROSTER_MANAGE, ADJUSTMENTS_APPROVE, WORKFLOW_APPROVALS_VIEW],
             ),
-            bilibi_authz::RoleDefinition::staff(&[
-                SELF_VIEW,
-                RULES_MANAGE,
-                ROSTER_MANAGE,
-                ADJUSTMENTS_APPROVE,
-                ALLOWANCES_MANAGE,
-            ]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[RULES_MANAGE, ALLOWANCES_MANAGE]),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
         ],
         system_principals: &[SystemPrincipalDefinition { name: crate::clock_door::IDENTIFIER, capabilities: &[CLOCK_RECORD] }],
     })

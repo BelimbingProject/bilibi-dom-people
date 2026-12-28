@@ -174,8 +174,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_leave::POLICIES_MANAGE,
     ] {
         check(
-            "Staff keeps attendance and leave administration",
-            bilibi_authz::holds(&**client, &staff, capability).await?,
+            "Staff cannot use attendance and leave administration",
+            !bilibi_authz::holds(&**client, &staff, capability).await?,
         )?;
     }
     for cap in [

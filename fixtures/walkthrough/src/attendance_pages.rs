@@ -39,6 +39,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     for key in [
         APPROVAL_MANAGE,
         ROSTER_MANAGE,
+        bilibi_people_workforce::COMPANY_WIDE,
         ADJUSTMENTS_APPROVE,
         RULES_MANAGE,
         SELF_VIEW,

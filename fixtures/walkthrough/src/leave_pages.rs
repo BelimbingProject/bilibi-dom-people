@@ -37,7 +37,12 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let admin = auth
         .authenticate(&**client, 1, 4, "walkthrough".into())
         .await?;
-    for key in [SELF_VIEW, REQUESTS_APPROVE, POLICIES_MANAGE] {
+    for key in [
+        SELF_VIEW,
+        REQUESTS_APPROVE,
+        POLICIES_MANAGE,
+        bilibi_people_workforce::COMPANY_WIDE,
+    ] {
         grants
             .set_direct(
                 db,

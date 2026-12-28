@@ -57,7 +57,7 @@ actor and the company when it runs (Workforce's `authorization::authorize`),
 so a revoked grant refuses the very next write, takes the company's writable
 lock inside its mutation transaction (an archived company is
 `CompanyArchived`) and records the row as a created `Change`. Values are
-trimmed before they are checked. Tenant Owner and Staff hold `people.references.view` and `people.references.manage`; Bilimbi gave manage to no role.
+trimmed before they are checked. Tenant Owner and HR hold `people.references.view` and `people.references.manage`.
 
 ## Schema
 

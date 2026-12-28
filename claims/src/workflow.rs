@@ -31,7 +31,7 @@ impl Claims {
             .await?;
         requests::of_employee(&**client, scope.tenant(), company_id, me.employee_id).await
     }
-    /// Other employees' claims require APPROVE; any employment status is visible.
+    /// Other employees' claims require APPROVE and current team reach.
     pub async fn employee_requests(
         &self,
         db: &Db,
@@ -41,6 +41,13 @@ impl Claims {
     ) -> Result<Vec<Request>> {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+        if !self
+            .workforce
+            .team_contains(&**client, scope, company_id, employee_id)
+            .await?
+        {
+            return Err(ClaimsError::NotFound);
+        }
         let employees = self
             .workforce
             .employees_at_any_status(&**client, scope, company_id, Some(&[employee_id]))
@@ -60,6 +67,13 @@ impl Claims {
     ) -> Result<Vec<RequestEvent>> {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+        if !self
+            .workforce
+            .team_contains(&**client, scope, company_id, employee_id)
+            .await?
+        {
+            return Err(ClaimsError::NotFound);
+        }
         self.history_of(&**client, scope, company_id, employee_id, request_id)
             .await
     }
@@ -385,18 +399,21 @@ impl Claims {
         writable(tx.sql(), scope, company_id).await?;
         authorization::authorize(tx.sql(), scope, company_id, capability).await?;
         let unlocked = requests::find(tx.sql(), scope.tenant(), company_id, id, false).await?;
-        if unlocked.status != from {
-            return Err(ClaimsError::NotDecidable);
-        }
         let legacy_review = matches!(decision, Decision::Approve(_) | Decision::Reject(_));
-        if legacy_review && (unlocked.approval_pending || unlocked.approval_request.is_some()) {
-            return Err(ClaimsError::NotDecidable);
-        }
         let payment = if legacy_review {
             self.refuse_own(tx, scope, company_id, &unlocked, capability)
                 .await?;
+            if unlocked.status != from
+                || unlocked.approval_pending
+                || unlocked.approval_request.is_some()
+            {
+                return Err(ClaimsError::NotDecidable);
+            }
             None
         } else {
+            if unlocked.status != from {
+                return Err(ClaimsError::NotDecidable);
+            }
             let requires_approval = self
                 .requires_approval_on(tx.sql(), scope, company_id)
                 .await?;
@@ -469,6 +486,13 @@ impl Claims {
             .await?;
         if request.submitted_by_actor_id == scope.user() || linked {
             return Err(ClaimsError::OwnClaim);
+        }
+        if !self
+            .workforce
+            .team_contains(tx.sql(), scope, company, request.employee_id)
+            .await?
+        {
+            return Err(ClaimsError::NotFound);
         }
         Ok(())
     }
@@ -554,9 +578,24 @@ impl Claims {
             }
             Some(me.id)
         };
+        let mut subjects = None;
+        if team {
+            subjects = self.workforce.team_ids(client, scope, company_id).await?;
+            // A record link has no audience. A reviewer may also open their
+            // own record through the same link with current self-service access.
+            if let (Some(ids), Some(_)) = (&mut subjects, request_id) {
+                if let Ok(me) = self
+                    .workforce
+                    .authorize_self(client, scope, company_id, SUBMIT)
+                    .await
+                {
+                    ids.push(me.employee_id);
+                }
+            }
+        }
         let order = if status == "submitted" { "ASC" } else { "DESC" };
         let limit = if team { " LIMIT 500" } else { "" };
-        let rows = client.query(&format!("SELECT {} FROM people_claim_submissions r WHERE r.tenant_id=$1 AND r.company_id=$2 AND ($3='' OR r.status=$3) AND ($4::bigint IS NULL OR r.employee_id=$4) AND ($5::bigint IS NULL OR r.id=$5) ORDER BY r.id {order}{limit}", requests::COLUMNS), &[&scope.tenant(), &company_id, &status, &employee, &request_id]).await.map_err(Error::from)?;
+        let rows = client.query(&format!("SELECT {} FROM people_claim_submissions r WHERE r.tenant_id=$1 AND r.company_id=$2 AND ($3='' OR r.status=$3) AND ($4::bigint IS NULL OR r.employee_id=$4) AND ($5::bigint IS NULL OR r.id=$5) AND ($6::bigint[] IS NULL OR r.employee_id=ANY($6)) ORDER BY r.id {order}{limit}", requests::COLUMNS), &[&scope.tenant(), &company_id, &status, &employee, &request_id, &subjects]).await.map_err(Error::from)?;
         let requests = rows
             .iter()
             .map(requests::read)
@@ -579,10 +618,14 @@ impl Claims {
         }
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, APPROVE).await?;
+        let team = self
+            .workforce
+            .team_ids(&**client, scope, company_id)
+            .await?;
         let employee_ids: Vec<i64> = client
             .query(
-                "SELECT DISTINCT employee_id FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND ($3='' OR status=$3) ORDER BY employee_id",
-                &[&scope.tenant(), &company_id, &status],
+                "SELECT DISTINCT employee_id FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND ($3='' OR status=$3) AND ($4::bigint[] IS NULL OR employee_id=ANY($4)) ORDER BY employee_id",
+                &[&scope.tenant(), &company_id, &status, &team],
             )
             .await
             .map_err(Error::from)?

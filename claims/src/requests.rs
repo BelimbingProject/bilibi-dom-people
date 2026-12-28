@@ -601,11 +601,11 @@ impl Claims {
             ApprovalOutcome::Approved | ApprovalOutcome::Rejected => {
                 authorization::authorize(tx.sql(), scope, company_id, APPROVE).await?;
                 let unlocked = find(tx.sql(), scope.tenant(), company_id, id, false).await?;
+                self.refuse_own(tx, scope, company_id, &unlocked, APPROVE)
+                    .await?;
                 if unlocked.status != "submitted" {
                     return Err(ClaimsError::NotDecidable);
                 }
-                self.refuse_own(tx, scope, company_id, &unlocked, APPROVE)
-                    .await?;
                 let old = find(tx.sql(), scope.tenant(), company_id, id, true).await?;
                 if old.status != "submitted" {
                     return Err(ClaimsError::NotDecidable);

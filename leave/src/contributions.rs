@@ -129,14 +129,10 @@ inventory::submit! {
             ),
             bilibi_authz::RoleDefinition::extension(
                 bilibi_people_workforce::PEOPLE_MANAGER_ROLE,
-                &[
-                    SELF_VIEW,
-                    REQUESTS_APPROVE,
-                    POLICIES_MANAGE,
-                    WORKFLOW_APPROVALS_VIEW,
-                ],
+                &[SELF_VIEW, REQUESTS_APPROVE, WORKFLOW_APPROVALS_VIEW],
             ),
-            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW, POLICIES_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[POLICIES_MANAGE]),
+            bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
         ],
         system_principals: &[],
     })

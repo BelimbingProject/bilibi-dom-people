@@ -64,7 +64,7 @@ object on the absent side, so audit names it `created` or `deleted`. A
 write that would change nothing (deactivating an inactive category, moving
 the first requirement up) rolls back and answers the current record.
 
-Tenant Owner and Staff hold all seventeen keys (Bilimbi gave them to no system role); split them across custom roles, copied from Staff, where duties need separate people. The
+Staff sees its own standing. People manager reads the catalog, submits and reviews assessments within reach, requests reassessment and updates actions. HR administers standards, reviews and finalizes assessments, manages actions and sends reminders. Give a designated assessor `people.skills.reassessments.execute` and `people.skills.assessments.submit` together for company-wide reassessments. Tenant Owner holds all seventeen keys. The
 Authz domain is `people`; `submit`, `review`, `approve` and `send` are the
 verbs this module declares because Base does not.
 

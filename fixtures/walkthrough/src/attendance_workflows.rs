@@ -88,7 +88,12 @@ pub async fn run(url: &str) -> Result<()> {
             )
             .await?;
     }
-    for key in [SELF_VIEW, ADJUSTMENTS_APPROVE, "workflow.approvals.view"] {
+    for key in [
+        SELF_VIEW,
+        ADJUSTMENTS_APPROVE,
+        bilibi_people_workforce::COMPANY_WIDE,
+        "workflow.approvals.view",
+    ] {
         grants
             .set_direct(
                 db,

@@ -64,6 +64,7 @@ pub(super) struct Rosters {
     companies: Vec<CompanySummary>,
     company: Option<CompanySummary>,
     roster: Option<Roster>,
+    can_set_shifts: bool,
     dates: Vec<String>,
     table: Table,
     pending: Option<Publication>,
@@ -77,6 +78,7 @@ impl Rosters {
             companies: vec![],
             company: None,
             roster: None,
+            can_set_shifts: false,
             dates: vec![],
             table: Table::new(
                 "attendance-roster-grid",
@@ -123,6 +125,8 @@ impl Rosters {
             .cloned();
         self.roster = None;
         if let Some(company) = &self.company {
+            self.can_set_shifts =
+                authorization::allowed(&**client, scope, company.id, crate::RULES_MANAGE).await;
             let result = async {
                 let rules = self.core.attendance.rules(db, scope, company.id).await?;
                 let timezone =
@@ -462,9 +466,17 @@ impl Rosters {
             actions,
         })?;
         view.pending = if roster.pending == 0 {
-            "No unpublished changes this week for this company.".into()
+            "No unpublished changes this week.".into()
         } else {
-            format!("{} unpublished {} this week across the company. Publish week releases all of them, including employees outside this list.", roster.pending, if roster.pending == 1 { "change" } else { "changes" })
+            format!(
+                "Publish week includes {} unpublished {}, even for employees hidden by the filter.",
+                roster.pending,
+                if roster.pending == 1 {
+                    "change"
+                } else {
+                    "changes"
+                }
+            )
         };
         if roster.pending > 0 {
             view.publish = render(&Button {
@@ -476,14 +488,16 @@ impl Rosters {
             })?;
         }
         view.no_shifts = roster.templates.iter().all(|t| t.status != "active");
-        view.shifts_link = render(&Button {
-            href: &format!(
-                "/people/attendance/rules/shifts?company_id={}",
-                self.company_id().unwrap_or_default()
-            ),
-            body: Html::text("Add shift templates"),
-            ..Button::default()
-        })?;
+        if self.can_set_shifts {
+            view.shifts_link = render(&Button {
+                href: &format!(
+                    "/people/attendance/rules/shifts?company_id={}",
+                    self.company_id().unwrap_or_default()
+                ),
+                body: Html::text("Add shift templates"),
+                ..Button::default()
+            })?;
+        }
         view.truncated = roster.truncated;
         let mut rows = vec![];
         for employee in &roster.employees {
@@ -568,7 +582,7 @@ impl Rosters {
             rows,
             EmptyState::missing(
                 if self.list.search.is_empty() {
-                    "No working employees in this company."
+                    "No employees available to schedule."
                 } else {
                     "No employees match this search."
                 },

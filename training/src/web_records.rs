@@ -854,7 +854,7 @@ impl Records {
             (Task::Team, "Team passports"),
             (Task::Records, "Attendance & evidence"),
         ] {
-            if self.can(task.capability()) {
+            if self.can(task.capability()) && (task != Task::Records || self.can(RECORDS_VIEW)) {
                 links.push((
                     params::address(
                         task.path(),
@@ -1227,7 +1227,7 @@ impl Records {
         let pager = Pagination::new("passport-pagination", counts, &[25, 50, 100, 300]);
         let empty = EmptyState::missing(
             "No training records yet",
-            "Your administrator can confirm session attendance and attach evidence.",
+            "Records appear here once attendance is confirmed.",
         );
         let t = "Training passport";
         let table = self.table("passport", "passport-records", t, rows, empty, Some(pager))?;
@@ -1261,11 +1261,13 @@ impl Records {
         let body = if self.task == Task::Records {
             if self.can(RECORDS_VIEW) {
                 self.attendance()?
-            } else {
+            } else if self.can(PASSPORT_MY_VIEW) || self.can(PASSPORT_TEAM_VIEW) {
                 render(&EmptyState::missing(
-                    "Choose a training records task",
-                    "Choose My or Team passport above (company-wide views need record access).",
+                    "Choose a passport above",
+                    "A training passport shows attendance and evidence.",
                 ))?
+            } else {
+                render(&EmptyState::forbidden("view training records"))?
             }
         } else {
             self.passport()?
