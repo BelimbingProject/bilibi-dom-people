@@ -61,7 +61,7 @@ pub(super) const ROSTER: Operation = Operation {
         "days": {"type": "integer", "minimum": 1, "maximum": crate::MAX_ROSTER_DAYS, "description": "7 when left out."},
         "query": page::query("Part of an employee's name or number."),
     })),
-    output: || page::returns("company_id, from, to, pending (unpublished changes of the whole company in these days, for people.attendance.roster.publish), truncated (true when more than 200 employees match: narrow with query), shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and employees [{employee_id, name, number, days: [{on_date, kind, shift_template_id, shift, published_kind, published_shift, pending}]}]. A day missing from days has no plan."),
+    output: || page::returns("company_id, from, to, pending (unpublished changes for employees you can schedule in these days, for people.attendance.roster.publish), truncated (true when more than 200 employees match: narrow with query), shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and employees [{employee_id, name, number, days: [{on_date, kind, shift_template_id, shift, published_kind, published_shift, pending}]}]. A day missing from days has no plan."),
     handler: Handler::Read(&ROSTER_READ),
     channels: Channels::Every,
     step_up: &[],

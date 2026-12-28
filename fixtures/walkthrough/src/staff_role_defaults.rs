@@ -33,12 +33,12 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const PASSWORD: &str = "bilibi-dev";
 
-fn fail(step: impl std::fmt::Display) -> Error {
+pub(super) fn fail(step: impl std::fmt::Display) -> Error {
     eprintln!("staff-role-defaults FAILED: {step}");
     Error::Invalid
 }
 
-fn check(ok: bool, label: impl std::fmt::Display) -> Result<()> {
+pub(super) fn check(ok: bool, label: impl std::fmt::Display) -> Result<()> {
     if ok {
         println!("staff-role-defaults proved: {label}");
         Ok(())
@@ -47,7 +47,7 @@ fn check(ok: bool, label: impl std::fmt::Display) -> Result<()> {
     }
 }
 
-async fn role_id(db: &Db, tenant: i64, code: &str) -> Result<i64> {
+pub(super) async fn role_id(db: &Db, tenant: i64, code: &str) -> Result<i64> {
     let client = db.get().await?;
     Ok(client
         .query_one(
@@ -58,7 +58,7 @@ async fn role_id(db: &Db, tenant: i64, code: &str) -> Result<i64> {
         .get(0))
 }
 
-async fn invited_user(
+pub(super) async fn invited_user(
     db: &mut Db,
     services: &Services,
     admin: &Scope,
@@ -183,7 +183,7 @@ async fn employ_user(
     Ok((user_id, emp.id))
 }
 
-async fn login_scope(db: &mut Db, services: &Services, email: &str) -> Result<Scope> {
+pub(super) async fn login_scope(db: &mut Db, services: &Services, email: &str) -> Result<Scope> {
     let users = services.get::<UserService>("core/user.accounts")?;
     let login = users
         .login(db, email, PASSWORD)
@@ -559,6 +559,8 @@ async fn run_proof(url: &str) -> Result<()> {
         bilibi_people_claims::REIMBURSE,
         "people.claims.followup.view",
         "people.claims.followup.manage",
+        bilibi_people_leave::POLICIES_MANAGE,
+        bilibi_people_claims::MANAGE,
     ];
     {
         let conn = db.get().await?;
@@ -601,23 +603,16 @@ async fn run_proof(url: &str) -> Result<()> {
                 format!("after reconcile Staff no longer holds {cap}"),
             )?;
             check(
-                bilibi_authz::holds(&**conn, &ada, cap).await?,
-                format!("People manager holds {cap}"),
+                bilibi_authz::holds(&**conn, &ada, cap).await?
+                    == matches!(
+                        cap,
+                        bilibi_people_leave::REQUESTS_APPROVE | bilibi_people_claims::APPROVE
+                    ),
+                format!("People manager has only review duties among the former grants ({cap})"),
             )?;
             check(
                 bilibi_authz::holds(&**conn, &dana, cap).await?,
                 format!("Tenant Admin holds {cap} so no company loses its approver"),
-            )?;
-        }
-        for cap in [
-            bilibi_people_leave::SELF_VIEW,
-            bilibi_people_leave::POLICIES_MANAGE,
-            bilibi_people_claims::SUBMIT,
-            bilibi_people_claims::MANAGE,
-        ] {
-            check(
-                bilibi_authz::holds(&**conn, &sam, cap).await?,
-                format!("Staff keeps {cap}"),
             )?;
         }
         check(
@@ -646,11 +641,12 @@ async fn run_proof(url: &str) -> Result<()> {
             "People manager and Tenant Admin hold workflow.approvals.view to open Workflow leave requests and rules",
         )?;
         check(
-            !bilibi_authz::holds_owner_authority(&**conn, &dana, ada_user).await?,
-            "Tenant Admin is not outranked by People manager",
+            bilibi_authz::holds_owner_authority(&**conn, &dana, ada_user).await?,
+            "Tenant Admin alone cannot take over a manager's development duties",
         )?;
     }
 
+    crate::job_roles::prove(db, &services, &admin, &sam, &ada, sam_emp, ada_emp).await?;
     // 2. Staff keeps own leave & claims and sees who can approve.
     let mut sam_leave_req = NewLeaveRequest::new(leave_type.id, monday, "sam-pending-leave");
     sam_leave_req.reason = Some("Family errand".into());
@@ -725,7 +721,7 @@ async fn run_proof(url: &str) -> Result<()> {
     check(
         leave_approvers.first() == Some(&"Ada Manager")
             && leave_approvers.contains(&"Dana Admin")
-            && leave_approvers.contains(&"Pat HR")
+            && !leave_approvers.contains(&"Pat HR")
             && !leave_approvers.contains(&"Sam Staff"),
         format!(
             "people.leave.my.get ranks supervisor first and excludes self: {leave_approvers:?}"
@@ -1077,13 +1073,22 @@ async fn run_proof(url: &str) -> Result<()> {
             && !direct_claim_html.contains("can approve claims."),
         "withdrawn rule lets Staff record claims directly without approver noise",
     )?;
+    check(
+        matches!(
+            claims
+                .handoff_export(db, &ada, company, existing_batch.id)
+                .await,
+            Err(ClaimsError::Unauthorized)
+        ),
+        "People manager cannot export the payment batch",
+    )?;
     let csv = claims
-        .handoff_export(db, &ada, company, existing_batch.id)
+        .handoff_export(db, &dana, company, existing_batch.id)
         .await
         .map_err(fail)?;
     check(
         csv.content.contains("Ada Manager"),
-        "People manager exports hand-off batch CSV",
+        "An authorized payer exports the hand-off batch",
     )?;
 
     if clean_mail {
@@ -1120,6 +1125,7 @@ async fn seed_browser(url: &str) -> Result<()> {
         .current_company()
         .ok_or_else(|| fail("ai@agent.my has no current company"))?
         .get();
+    crate::job_roles::operators(db, &services, &admin, company).await?;
     let existing_ada: Option<(i64, i64)> = {
         let conn = db.get().await?;
         let user = conn

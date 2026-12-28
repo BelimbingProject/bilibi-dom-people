@@ -1,0 +1,188 @@
+//! Built-in job assignments in the staff-role-defaults journey.
+use crate::staff_role_defaults::{check, fail, invited_user, login_scope, role_id};
+use bilibi_agent_api::Registry;
+use bilibi_authz::grants::Grants;
+use bilibi_database::{Db, Result};
+use bilibi_module_registry::Services;
+use bilibi_people_attendance::{Attendance, AttendanceError, RosterValue};
+use bilibi_people_claims::{Claims, ClaimsError};
+use bilibi_people_leave::{Leave, LeaveError, NewLeaveType};
+use bilibi_people_payroll::{Payroll, PayrollError};
+use bilibi_people_workforce::{Workforce, WorkforceError, HR_ROLE};
+use bilibi_tenancy::Scope;
+use serde_json::json;
+
+pub(super) async fn operators(
+    db: &mut Db,
+    services: &Services,
+    admin: &Scope,
+    company: i64,
+) -> Result<(Scope, Scope)> {
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    for (name, email, code) in [
+        ("Robin Records", "records@example.test", HR_ROLE),
+        ("Perry Pay", "pay@example.test", "payroll"),
+    ] {
+        let user = invited_user(db, services, admin, company, name, email).await?;
+        let role = role_id(db, admin.tenant(), code).await?;
+        grants.assign_role(db, admin, user, role, true).await?;
+    }
+    Ok((
+        login_scope(db, services, "records@example.test").await?,
+        login_scope(db, services, "pay@example.test").await?,
+    ))
+}
+
+pub(super) async fn prove(
+    db: &mut Db,
+    services: &Services,
+    admin: &Scope,
+    staff: &Scope,
+    manager: &Scope,
+    report: i64,
+    manager_id: i64,
+) -> Result<()> {
+    let company = 1;
+    let (hr, pay) = operators(db, services, admin, company).await?;
+    let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
+    let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
+    let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
+    let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
+    let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
+    let registry = services.get::<Registry>("base/agent_api.registry")?;
+    let conn = bilibi_walkthrough_fixture::checking().await?;
+    let mut actual = conn.query(
+        "SELECT capability FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability LIKE 'people.%'",
+        &[&admin.tenant(), &role_id(db,admin.tenant(),bilibi_authz::STAFF_ROLE).await?],
+    ).await?.iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>();
+    actual.sort();
+    check(
+        actual
+            == [
+                "people.attendance.self.view",
+                "people.claims.submit",
+                "people.leave.self.view",
+                "people.performance.self.view",
+                "people.progression.self.view",
+                "people.skills.self.view",
+                "people.training.evaluation.submit",
+                "people.training.learning.view",
+                "people.training.passport.generate",
+                "people.training.passport.my.view",
+                "people.training.records.workspace.view",
+                "people.training.requests.submit",
+            ],
+        format!("Reconciled Staff has exactly the twelve self-service rights: {actual:?}"),
+    )?;
+    attendance
+        .self_days(db, staff, company)
+        .await
+        .map_err(fail)?;
+    check(
+        matches!(
+            attendance.self_days(db, &hr, company).await,
+            Err(AttendanceError::NotLinked)
+        ),
+        "An unlinked account cannot use another employee's attendance",
+    )?;
+    for actor in [staff, manager, &hr] {
+        check(
+            matches!(
+                payroll.runs(db, actor, company).await,
+                Err(PayrollError::Unauthorized)
+            ) && registry
+                .read(db, actor, "people.payroll.run.list", &json!({}))
+                .await
+                .is_err(),
+            "Only the assigned payroll operator can read pay runs by facade or agent",
+        )?;
+    }
+    payroll.runs(db, &pay, company).await.map_err(fail)?;
+    registry
+        .read(db, &pay, "people.payroll.run.list", &json!({}))
+        .await
+        .map_err(fail)?;
+    for actor in [staff, manager, &pay] {
+        check(matches!(workforce.employment(&**conn, actor, company, report).await, Err(WorkforceError::Unauthorized))
+            && matches!(leave.create_type(db, actor, company, &NewLeaveType::new("cover","Cover","day")).await, Err(LeaveError::Unauthorized)),
+            "Staff, managers and payroll operators cannot inspect private employment or change leave policy")?;
+    }
+    workforce
+        .employment(&**conn, &hr, company, report)
+        .await
+        .map_err(fail)?
+        .require_current()
+        .map_err(fail)?;
+    leave
+        .create_type(
+            db,
+            &hr,
+            company,
+            &NewLeaveType::new("cover", "Cover", "day"),
+        )
+        .await
+        .map_err(fail)?;
+    check(matches!(claims.employee_requests(db,&hr,company,report).await,Err(ClaimsError::Unauthorized))
+        && !bilibi_authz::holds(&**conn,&hr,"people.training.requests.approve").await?
+        && !bilibi_authz::holds(&**conn,&hr,"people.training.retention.manage").await?
+        && !bilibi_authz::holds(&**conn,&hr,"people.employees.review").await?,
+        "HR maintains records and policy without claim review, budget approval, evidence purge or approving employee changes")?;
+    let day = jiff::civil::date(2027, 1, 4);
+    for actor in [staff, &hr, &pay] {
+        check(
+            matches!(
+                attendance.roster(db, actor, company, day, 1, None).await,
+                Err(AttendanceError::Unauthorized)
+            ),
+            "Other jobs cannot inspect the team roster",
+        )?;
+    }
+    attendance
+        .plan_roster_entry(db, admin, company, manager_id, day, RosterValue::Rest)
+        .await
+        .map_err(fail)?;
+    attendance
+        .plan_roster_entry(db, manager, company, report, day, RosterValue::Rest)
+        .await
+        .map_err(fail)?;
+    let roster = attendance
+        .roster(db, manager, company, day, 1, None)
+        .await
+        .map_err(fail)?;
+    check(
+        roster.employees.len() == 1
+            && roster.employees[0].id == report
+            && roster.pending == 1
+            && matches!(
+                attendance
+                    .plan_roster_entry(db, manager, company, manager_id, day, RosterValue::None)
+                    .await,
+                Err(AttendanceError::NotFound)
+            )
+            && attendance
+                .publish_roster(db, manager, company, day, day)
+                .await
+                .map_err(fail)?
+                == 1
+            && attendance
+                .roster(db, admin, company, day, 1, None)
+                .await
+                .map_err(fail)?
+                .pending
+                == 1,
+        "A manager schedules and publishes only the direct report, leaving the other draft intact",
+    )?;
+    check(
+        matches!(
+            claims
+                .employee_requests(db, manager, company, manager_id)
+                .await,
+            Err(ClaimsError::NotFound)
+        ) && matches!(
+            claims.handoff_waiting(db, manager, company).await,
+            Err(ClaimsError::Unauthorized)
+        ),
+        "Manager review excludes unrelated files and company payment totals",
+    )?;
+    Ok(())
+}
