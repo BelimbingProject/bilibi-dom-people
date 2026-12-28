@@ -78,6 +78,7 @@ inventory::submit! {
         ("people-claims-006-workflow", include_str!("../migrations/006-workflow.sql")),
         ("people-claims-007-payment-attribution", include_str!("../migrations/007-payment-attribution.sql")),
         ("people-claims-008-independent-decision", include_str!("../migrations/008-independent-decision.sql")),
+        ("people-claims-009-approval-date", include_str!("../migrations/009-approval-date.sql")),
 ],
         services: &[Service {
             id: SERVICE,

@@ -509,7 +509,7 @@ impl Claims {
         } else {
             REQUEST_REIMBURSED
         };
-        let mut payload = json!({"company_id":company,"claim_id":request.id,"reference":format!("CLM-{}",request.id),"currency":request.currency,"approved_amount":money::text(request.approved_amount),"approval_date":request.decided_at.as_deref().map(|s|&s[..10]),"category_code":category});
+        let mut payload = json!({"company_id":company,"claim_id":request.id,"reference":format!("CLM-{}",request.id),"currency":request.currency,"approved_amount":money::text(request.approved_amount),"approval_date":request.approval_date,"category_code":category});
         if request.status == "reimbursed" {
             payload["reimbursed_at"] = json!(request.reimbursed_at);
             payload["payment_reference"] = json!(request.payment_reference);

@@ -61,6 +61,7 @@ pub struct Request {
     pub decided_by_actor_id: Option<i64>,
     pub decided_by_name: Option<String>,
     pub decided_at: Option<String>,
+    pub approval_date: Option<String>,
     pub decision_reason: Option<String>,
     pub reimbursed_by_actor_id: Option<i64>,
     pub reimbursed_by_name: Option<String>,
@@ -118,7 +119,7 @@ pub(crate) const COLUMNS: &str = "r.id,r.employee_id,r.claim_type_id,r.claim_pol
  r.receipt_number,r.status,r.duplicate_confirmed,r.submitted_by_actor_id, \
  to_char(r.submitted_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS submission_time, \
  r.withdrawn_by_actor_id,to_char(r.withdrawn_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS withdrawal_time, \
- r.approved_amount,r.decided_by_actor_id,r.decided_by_name,to_char(r.decided_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS decision_time, \
+ r.approved_amount,r.decided_by_actor_id,r.decided_by_name,to_char(r.decided_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS decision_time,to_char(r.approval_date,'YYYY-MM-DD') AS approval_date, \
  r.decision_reason,r.reimbursed_by_actor_id,r.reimbursed_by_name,r.self_paid,to_char(r.reimbursed_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS reimbursement_time, \
  r.payment_reference,r.handoff_batch_id,r.approval_request,r.approval_pending,r.approval_round";
 pub(crate) fn read(row: &Row) -> bilibi_database::Result<Request> {
@@ -145,6 +146,7 @@ pub(crate) fn read(row: &Row) -> bilibi_database::Result<Request> {
         decided_by_actor_id: row.get("decided_by_actor_id"),
         decided_by_name: row.get("decided_by_name"),
         decided_at: row.get("decision_time"),
+        approval_date: row.get("approval_date"),
         decision_reason: row.get("decision_reason"),
         reimbursed_by_actor_id: row.get("reimbursed_by_actor_id"),
         reimbursed_by_name: row.get("reimbursed_by_name"),

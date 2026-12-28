@@ -177,7 +177,7 @@ Both events have subject `claim:{id}`. Their keys are `claim:{id}:approved` and 
 }
 ```
 
-IDs are JSON integers. `reference` is the stable `CLM-{claim_id}` reference. The approved amount is an exact decimal string, never a floating-point number. `approval_date` is the UTC date of the approval. The reimbursement event also includes `reimbursed_at` (ISO 8601 UTC string) and `payment_reference` (string or null). Neither payload includes employee names, contacts or receipts. Finance consumes these recorded facts into its own projection without a dependency on the People container.
+IDs are JSON integers. `reference` is the stable `CLM-{claim_id}` reference. The approved amount is an exact decimal string, never a floating-point number. `approval_date` is the company calendar day at the approval instant. Reimbursement repeats that date even if the company changes time zone. Migration 009 preserves the UTC date published for earlier approvals so payments still match Finance records. The reimbursement event also includes `reimbursed_at` (ISO 8601 UTC string) and `payment_reference` (string or null). Neither payload includes employee names, contacts or receipts. Finance consumes these recorded facts into its own projection without a dependency on the People container.
 
 ## Workflow proof
 
