@@ -11,6 +11,7 @@ use bilibi_tenancy::{Authentication, Scope};
 use bilibi_user::UserService;
 use jiff::civil::date;
 use rust_decimal::Decimal;
+use std::{future::Future, time::Duration};
 use tokio_postgres::Client;
 const COMPANY: i64 = 1;
 const STAFF: i64 = 3;
@@ -61,6 +62,45 @@ fn invalid() -> ClaimsError {
 }
 fn amount(value: i64) -> Decimal {
     Decimal::from(value)
+}
+
+pub(crate) async fn after_company_lock<T>(
+    client: &Client,
+    scope: &Scope,
+    company: i64,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<(T, String)> {
+    let mut holder = bilibi_walkthrough_fixture::checking().await?;
+    let tx = holder.transaction().await?;
+    bilibi_company::require_writable(&tx, scope, company, true)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let pid: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+    let release = async move {
+        let sample = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let row = client
+                    .query_opt(
+                        "WITH sample AS (SELECT date_trunc('second', clock_timestamp()) AS at)
+                         SELECT to_char(sample.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                         FROM pg_stat_activity a CROSS JOIN sample
+                         WHERE $1 = ANY(pg_blocking_pids(a.pid)) AND a.xact_start < sample.at
+                         LIMIT 1",
+                        &[&pid],
+                    )
+                    .await?;
+                if let Some(row) = row {
+                    return Ok::<String, Error>(row.get(0));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| Error::Internal)??;
+        tx.rollback().await?;
+        Ok(sample)
+    };
+    tokio::try_join!(operation, release)
 }
 
 pub(crate) async fn run(
@@ -1199,12 +1239,57 @@ pub(crate) async fn run(
         }
     };
     println!("PC2 concurrent duplicate submits: one saved, one refused");
+    let (_, before_release) = after_company_lock(
+        client,
+        admin,
+        COMPANY,
+        crate::claim_review::vote(
+            db,
+            services,
+            manager,
+            COMPANY,
+            race_claim.id,
+            true,
+            "",
+            None,
+        ),
+    )
+    .await?;
+    let approval = client
+        .query_one(
+            "SELECT to_char(r.decided_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                    r.decided_at = h.occurred_at
+             FROM people_claim_submissions r
+             JOIN people_claim_request_events h ON (h.tenant_id, h.company_id, h.request_id) =
+                 (r.tenant_id, r.company_id, r.id) AND h.to_status = 'approved'
+             WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3",
+            &[&staff.tenant(), &COMPANY, &race_claim.id],
+        )
+        .await?;
+    ensure(
+        "Workflow approval records the time after locking",
+        approval.get::<_, &str>(0) >= before_release.as_str() && approval.get::<_, bool>(1),
+    )?;
+    let second_payment = saved(
+        "submit second claim for contended batch",
+        claims
+            .submit_request(
+                db,
+                &staff,
+                COMPANY,
+                &NewRequest {
+                    amount: amount(8),
+                    ..low.clone()
+                },
+            )
+            .await,
+    )?;
     crate::claim_review::vote(
         db,
         services,
         manager,
         COMPANY,
-        race_claim.id,
+        second_payment.id,
         true,
         "",
         None,
@@ -1229,13 +1314,68 @@ pub(crate) async fn run(
         }
     };
     let (one, two) = bilibi_walkthrough_fixture::race(pool, first_request, second_request).await?;
+    let contended_batch = match (one, two) {
+        (Ok(batch), Err(ClaimsError::NothingToHandOff))
+        | (Err(ClaimsError::NothingToHandOff), Ok(batch)) => batch,
+        outcomes => {
+            eprintln!("PC2 concurrent hand-off outcome: {outcomes:?}");
+            return Err(Error::Internal);
+        }
+    };
     ensure(
         "concurrent hand off cannot double-claim approved rows",
-        matches!(
-            (one, two),
-            (Ok(_), Err(ClaimsError::NothingToHandOff))
-                | (Err(ClaimsError::NothingToHandOff), Ok(_))
-        ),
+        contended_batch.request_count == 2,
+    )?;
+
+    // Separate the row writes by more than timestamp precision to catch per-row sampling.
+    client
+        .batch_execute(
+            "CREATE FUNCTION fixture_pc2_slow_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_sleep(1.1); RETURN NEW; END $$;
+             CREATE TRIGGER fixture_pc2_slow_payment BEFORE UPDATE ON people_claim_submissions
+             FOR EACH ROW WHEN (OLD.status = 'approved' AND NEW.status = 'reimbursed')
+             EXECUTE FUNCTION fixture_pc2_slow_payment()",
+        )
+        .await?;
+    let (_, before_release) = after_company_lock(client, admin, COMPANY, async {
+        saved(
+            "pay contended batch",
+            claims
+                .reimburse_batch(db, admin, COMPANY, contended_batch.id, &Reimbursement::default())
+                .await,
+        )
+    })
+    .await?;
+    client
+        .batch_execute(
+            "DROP TRIGGER fixture_pc2_slow_payment ON people_claim_submissions;
+             DROP FUNCTION fixture_pc2_slow_payment()",
+        )
+        .await?;
+    let payments = client.query(
+        "SELECT to_char(r.reimbursed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
+                r.reimbursed_at = h.occurred_at AS history_matches,
+                e.payload->>'reimbursed_at' AS finance_paid_at
+         FROM people_claim_submissions r
+         JOIN people_claim_request_events h ON (h.tenant_id, h.company_id, h.request_id) =
+             (r.tenant_id, r.company_id, r.id) AND h.to_status = 'reimbursed'
+         JOIN base_events e ON e.tenant_id = r.tenant_id AND e.publisher = 'people/claims'
+             AND e.name = $3 AND e.subject = 'claim:' || r.id::text
+         WHERE r.tenant_id = $1 AND r.handoff_batch_id = $2
+         ORDER BY r.id",
+        &[&admin.tenant(), &contended_batch.id, &bilibi_people_claims::REQUEST_REIMBURSED],
+    ).await?;
+    ensure(
+        "batch payment shares one post-lock timestamp in claims, history and Finance",
+        payments.len() == 2 && {
+            let paid_at = payments[0].get::<_, &str>("paid_at");
+            paid_at >= before_release.as_str()
+                && payments.iter().all(|row| {
+                    row.get::<_, &str>("paid_at") == paid_at
+                        && row.get::<_, bool>("history_matches")
+                        && row.get::<_, &str>("finance_paid_at") == paid_at
+                })
+        },
     )?;
 
     // An old scope must not keep acting after grants or the account link change.

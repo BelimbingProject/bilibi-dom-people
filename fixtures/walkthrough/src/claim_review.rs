@@ -243,13 +243,24 @@ pub async fn prove_direct_mode(
             Err(bilibi_people_claims::ClaimsError::Unauthorized)
         ),
     )?;
-    let direct = claims
-        .submit_request(db, staff, company, &direct_input)
-        .await
-        .map_err(|e| {
-            eprintln!("direct submit: {e:?}");
-            Error::Internal
-        })?;
+    let (direct, before_release) =
+        crate::claim_workflow::after_company_lock(client, admin, company, async {
+            claims
+                .submit_request(db, staff, company, &direct_input)
+                .await
+                .map_err(|e| {
+                    eprintln!("direct submit: {e:?}");
+                    Error::Internal
+                })
+        })
+        .await?;
+    ensure(
+        "direct approval records the time after locking",
+        direct
+            .decided_at
+            .as_deref()
+            .is_some_and(|decision| decision >= before_release.as_str()),
+    )?;
     ensure(
         "direct expense records approved in one step with actor name",
         direct.status == "approved"
@@ -278,6 +289,7 @@ pub async fn prove_direct_mode(
         direct_events.len() == 1
             && direct_events[0].from_status.is_none()
             && direct_events[0].to_status == "approved"
+            && Some(direct_events[0].occurred_at.as_str()) == direct.decided_at.as_deref()
             && outbox_count == 1,
     )?;
     ensure(

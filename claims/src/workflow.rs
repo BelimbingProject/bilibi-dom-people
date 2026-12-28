@@ -311,7 +311,8 @@ impl Claims {
         new.status = "withdrawn".into();
         new.withdrawn_by_actor_id = Some(scope.user());
         let saved =
-            requests::transition(tx, scope.tenant(), company_id, old, new, scope.user()).await?;
+            requests::transition(tx, scope.tenant(), company_id, old, new, scope.user(), None)
+                .await?;
         Ok(saved)
     }
 
@@ -438,7 +439,8 @@ impl Claims {
             new.decided_by_name = Some(self.account_name(tx.sql(), scope, scope.user()).await?);
         }
         let saved =
-            requests::transition(tx, scope.tenant(), company_id, old, new, scope.user()).await?;
+            requests::transition(tx, scope.tenant(), company_id, old, new, scope.user(), None)
+                .await?;
         if saved.status != "rejected" {
             self.publish_claim(tx, scope, company_id, &saved).await?;
         }
