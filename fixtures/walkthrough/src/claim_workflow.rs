@@ -1105,6 +1105,21 @@ pub(crate) async fn run(
             && events[0].get::<_, String>("name") == bilibi_people_claims::REQUEST_APPROVED
             && events[1].get::<_, String>("name") == bilibi_people_claims::REQUEST_REIMBURSED,
     )?;
+    let company_day: String = client
+        .query_one(
+            "SELECT to_char(decided_at AT TIME ZONE 'UTC' AT TIME ZONE
+                    base_company_zone(tenant_id, company_id), 'YYYY-MM-DD')
+             FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&staff.tenant(), &COMPANY, &first.id],
+        )
+        .await?
+        .get(0);
+    ensure(
+        "approval and batch payment report the company day of the decision",
+        events.iter().all(|event| {
+            event.get::<_, serde_json::Value>("payload")["approval_date"] == company_day
+        }),
+    )?;
     let payload = events[0].get::<_, serde_json::Value>("payload");
     ensure(
         "exact event amount and category",
