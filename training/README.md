@@ -2,7 +2,7 @@
 
 Module ID: `people/training`, crate `bilibi-people-training`. Training manages a company's course catalog, events, sessions, learning requests, team plans and budgets. Other People modules and pages use its public methods; the schema stays private. The behaviour reference is [Bilimbi Training](https://github.com/BelimbingProject/b-dom-people/blob/main/training/docs/README.md).
 
-The catalog, attendance records, private evidence and governance methods are implemented, along with the Learning request, plan and budget pages, Courses, Sessions & calendar, and the records and passport pages below. Evaluation and Learning insights are PT9. An administrator grants Training access; no Training grant is added to a system role.
+The catalog, attendance records, private evidence and governance methods are implemented, along with the Learning request, plan and budget pages, Courses, Sessions & calendar, and the records and passport pages below. Evaluation and Learning insights are PT9. Built-in role grants are listed under [Capabilities](#capabilities).
 
 ## Public API
 
@@ -112,7 +112,7 @@ company refuses and a company's writes serialize.
 
 ## Capabilities
 
-The Authz domain is `people`. Staff opens the learning and records workspaces, submits personal requests and evaluations, and reads and generates its own passport. People manager recommends requests, proposes plans, answers effectiveness reviews and reads direct reports’ passports. HR manages courses, sessions, records, evidence, budgets and evaluation policy, reviews requests and sees plans and summaries. Assign final budget decisions and retention separately as described in the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles). Tenant Owner holds every Training key.
+The Authz domain is `people`. Staff opens the learning and records workspaces, submits personal requests and evaluations, and reads and generates its own passport. People manager opens the records workspace for direct reports’ passports, recommends requests, proposes plans and answers effectiveness reviews. HR opens the records and effectiveness workspaces, manages courses, sessions, records, evidence, budgets and evaluation policy, reviews requests, and sees plans, summaries and learning insights (without answering effectiveness reviews). Assign final budget decisions and retention separately as described in the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles). Tenant Owner holds every Training key.
 
 | Capability | Does |
 | --- | --- |
@@ -217,7 +217,7 @@ The PT3 proof block is `fixtures/walkthrough/src/training_governance.rs`. It cre
 
 Employees can request learning, managers can recommend it and create plans, and independent reviewers can approve both. Budget operators set the accepted currencies and allocations.
 
-Open **People → My work → Learning requests** at `/people/training/requests`. Mine shows your own drafts and decisions. Team shows submitted requests from direct reports, and Company shows the submitted register for authorized HR readers. The employee, status and audience filters share one list; each row opens `/people/training/requests/{id}` with its content, decisions and history. Each audience retains its original read permission. A record link resolves an audience the reader may use, so an employee and an authorized reviewer can open the same link. Non-owner audiences still exclude private drafts.
+Open **People → My work → Learning requests** at `/people/training/requests`. Mine shows your own drafts and decisions. Team shows submitted requests from direct reports, and Company shows the submitted register for authorized HR readers. The status filter and, when applicable, the audience and employee filters share one list; each row opens `/people/training/requests/{id}` with its content, decisions and history. Each audience retains its original read permission. A record link resolves an audience the reader may use, so an employee and an authorized reviewer can open the same link. Non-owner audiences still exclude private drafts.
 
 Create a request from Mine, then open its record and submit it with a reason. A manager recommends it from Team; HR reviews it from Company, and an independent approver records the final decision there. Every decision asks for confirmation. The page and agent call the same `people.training.request.*` contracts for creation, submission, cancellation, recommendation, review, approval and rejection. All paths use the owner's same supplied transaction, ownership checks, team reach, independent review and budget checks.
 

@@ -133,7 +133,7 @@ Calendar-month and calendar-year limits count every live claim of that type and 
 | --- | --- | --- |
 | `self_requests`, `self_request_events` | `people.claims.submit` | Resolve the linked employee again on every read. |
 | `withdraw_request` | `people.claims.submit` | Only the linked employee's submitted claims. |
-| `employee_requests`, `request_events`, team `requests` | `people.claims.approve` | Private claims and history for this company. |
+| `employee_requests`, `request_events`, team `requests` | `people.claims.approve` | Private claims and history within the reviewer’s reach. |
 | `approve_request` with `Approval` | `people.claims.approve` | Submitted claims without a Workflow request. An absent amount means full approval. A lower amount needs a reason. |
 | `reject_request` with `Rejection` | `people.claims.approve` | Submitted claims without a Workflow request. A reason is required. |
 | `reimburse_request` with `Reimbursement` | `people.claims.reimburse` | Approved only; payment reference is optional, at most 100 characters. |
@@ -141,7 +141,7 @@ Calendar-month and calendar-year limits count every live claim of that type and 
 
 An account cannot review a claim it submitted or one belonging to its current employee. The same ownership check applies to payment. Self-payment requires a directly recorded claim, a current working link to that claim's employment and no published approval rule. A direct claim has round zero, a recorded name and the same actor for submission and decision. `Workforce::owns_employee` checks the current account link under the employment lock, including inactive employments. Refusals use `OwnClaim` and `NotDecidable`. Every transition saves one `people_claim_request_events` row, including the decision reason for approval and rejection. A refusal rolls back the request, history, audit and outbox together.
 
-The unified `requests` read accepts an empty status (all) or any request status, an optional employee and an optional request id. Mine resolves the signed-in employee and returns the complete matching history. Team reads require `people.claims.approve` and return at most 500 matching records: submitted claims oldest first, other filters newest first. `request_employees` supplies employees with matching claims independently of that window, including every employment status. Rows include employee numbers and names through Workforce and category/type labels through this module's catalog. Employee claim lists sort by newest expense date and then newest id. Returned timestamps are ISO 8601 UTC strings; render them through Base DateTime in a page.
+The unified `requests` read accepts an empty status (all) or any request status, an optional employee and an optional request id. Mine resolves the signed-in employee and returns the complete matching history. Team reads require `people.claims.approve`, stay within the reviewer’s reach (direct reports unless company-wide reach is granted), and return at most 500 matching records: submitted claims oldest first, other filters newest first. `request_employees` supplies employees with matching claims within that reach independently of that window (including every employment status when company-wide reach is granted). Rows include employee numbers and names through Workforce and category/type labels through this module's catalog. Employee claim lists sort by newest expense date and then newest id. Returned timestamps are ISO 8601 UTC strings; render them through Base DateTime in a page.
 
 ## Hand-off and CSV download
 

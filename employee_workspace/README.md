@@ -17,7 +17,7 @@ The directory includes every employment status. The table supports sorting, colu
 | `people.workforce.employment.manage` | Creating and updating employment through Workforce |
 | `admin.person.list`, `admin.affiliation.list` | Required to create employment and use its Person and affiliation pickers |
 
-The first three capabilities are granted to `tenant_owner`, as in Bilimbi. **Each call checks permission again.** A grant revoked while a page is open refuses its next action. Company selection uses Workforce authorization and Core Company's target rules; a company outside the account's reach cannot be selected.
+Tenant Owner holds the first three capabilities. HR holds `people.employees.view` and `people.employees.manage`; assign `people.employees.review` separately for an independent reviewer (see the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles)). **Each call checks permission again.** A grant revoked while a page is open refuses its next action. Company selection uses Workforce authorization and Core Company's target rules; a company outside the account's reach cannot be selected.
 
 ## Editing an employee
 
