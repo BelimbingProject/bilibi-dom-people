@@ -281,11 +281,15 @@ async fn run_proof(url: &str) -> Result<()> {
     grants
         .assign_role(db, &admin, 4, tenant_owner_id, true)
         .await?;
+    let company = 1_i64;
+    services
+        .get::<UserService>("core/user.accounts")?
+        .set_desk(db, &admin, company, admin.user(), true)
+        .await?;
     let admin = auth
         .authenticate(&**client, 1, 4, "staff-role-defaults".into())
         .await?;
 
-    let company = 1_i64;
     let (dana_user, _dana_emp) = employ_user(
         db,
         &services,
