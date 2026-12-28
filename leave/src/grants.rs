@@ -4,6 +4,7 @@ use crate::{
     ledger, policies, types, Date, Decimal, Error, GrantCounts, Leave, MutationTransaction, Result,
     Rules, Scope,
 };
+// money-rounding: prorated leave is measured in half days or hundredths of an hour.
 use rust_decimal::RoundingStrategy;
 use std::collections::HashSet;
 use tokio_postgres::GenericClient;
@@ -40,6 +41,7 @@ fn prorate(quantity: Decimal, unit: &str, first: Date, joined: Date) -> Decimal 
     let months = 12 - (joined.month() - first.month()).rem_euclid(12);
     let steps = Decimal::from(if unit == "day" { 2 } else { 100 });
     (quantity * Decimal::from(months) * steps / Decimal::from(12))
+        // money-rounding: round the count of half days or hundredths of an hour.
         .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
         / steps
 }
