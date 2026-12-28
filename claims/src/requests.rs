@@ -651,7 +651,8 @@ impl Claims {
                 new.decided_by_name = Some(actor_name);
                 new.approval_pending = false;
                 let saved =
-                    transition(tx, scope.tenant(), company_id, old, new, scope.user(), None).await?;
+                    transition(tx, scope.tenant(), company_id, old, new, scope.user(), None)
+                        .await?;
                 if saved.status == "approved" {
                     self.publish_claim(tx, scope, company_id, &saved).await?;
                 }

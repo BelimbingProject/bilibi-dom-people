@@ -1341,7 +1341,13 @@ pub(crate) async fn run(
         saved(
             "pay contended batch",
             claims
-                .reimburse_batch(db, admin, COMPANY, contended_batch.id, &Reimbursement::default())
+                .reimburse_batch(
+                    db,
+                    admin,
+                    COMPANY,
+                    contended_batch.id,
+                    &Reimbursement::default(),
+                )
                 .await,
         )
     })
@@ -1352,8 +1358,9 @@ pub(crate) async fn run(
              DROP FUNCTION fixture_pc2_slow_payment()",
         )
         .await?;
-    let payments = client.query(
-        "SELECT to_char(r.reimbursed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
+    let payments = client
+        .query(
+            "SELECT to_char(r.reimbursed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS paid_at,
                 r.reimbursed_at = h.occurred_at AS history_matches,
                 e.payload->>'reimbursed_at' AS finance_paid_at
          FROM people_claim_submissions r
@@ -1363,8 +1370,13 @@ pub(crate) async fn run(
              AND e.name = $3 AND e.subject = 'claim:' || r.id::text
          WHERE r.tenant_id = $1 AND r.handoff_batch_id = $2
          ORDER BY r.id",
-        &[&admin.tenant(), &contended_batch.id, &bilibi_people_claims::REQUEST_REIMBURSED],
-    ).await?;
+            &[
+                &admin.tenant(),
+                &contended_batch.id,
+                &bilibi_people_claims::REQUEST_REIMBURSED,
+            ],
+        )
+        .await?;
     ensure(
         "batch payment shares one post-lock timestamp in claims, history and Finance",
         payments.len() == 2 && {
