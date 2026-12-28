@@ -113,8 +113,6 @@ pub struct QueueClaim {
     pub claim_type_name: String,
 }
 
-pub(crate) const WRITE_TIME: &str = "date_trunc('second',statement_timestamp() AT TIME ZONE 'UTC')";
-
 pub(crate) const COLUMNS: &str = "r.id,r.employee_id,r.claim_type_id,r.claim_policy_id, \
  to_char(r.incurred_on,'YYYY-MM-DD') AS expense_date,r.amount,r.currency,r.description, \
  r.receipt_number,r.status,r.duplicate_confirmed,r.submitted_by_actor_id, \
@@ -260,7 +258,7 @@ pub(crate) async fn insert_submitted(
         let row = sql.query_one(&format!("INSERT INTO people_claim_submissions AS r (tenant_id,company_id,employee_id,claim_type_id,claim_policy_id,incurred_on,amount,currency,description,receipt_number,status,duplicate_confirmed,submitted_by_actor_id,submitted_at,approval_round) VALUES ($1,$2,$3,$4,$5,$6::text::date,$7,$8,$9,$10,'submitted',$11,$12,date_trunc('second',now() AT TIME ZONE 'UTC'),1) RETURNING {COLUMNS}"), &[&tenant,&company,&employee,&input.claim_type_id,&policy,&input.incurred_on.to_string(),&input.amount,&input.currency,&input.description,&input.receipt_number,&confirmed,&actor]).await?;
         let request = read(&row)?;
         let mut changes = vec![Change{kind:"people_claim_submission".into(),id:request.id,old:json!({}),new:json!(request)}];
-        changes.push(history(sql,tenant,company,&request,None,actor,&request.submitted_at).await?);
+        changes.push(history(sql,tenant,company,&request,None,actor).await?);
         Ok((request,changes))
     })).await?)
 }
@@ -275,10 +273,10 @@ pub(crate) async fn insert_approved(
 ) -> Result<Request> {
     let (tenant, actor) = (scope.tenant(), scope.user());
     Ok(tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_one(&format!("INSERT INTO people_claim_submissions AS r (tenant_id,company_id,employee_id,claim_type_id,claim_policy_id,incurred_on,amount,currency,description,receipt_number,status,duplicate_confirmed,submitted_by_actor_id,submitted_at,approved_amount,decided_by_actor_id,decided_by_name,decided_at,approval_round,approval_pending,inserted_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6::text::date,$7,$8,$9,$10,'approved',$11,$12,{WRITE_TIME},$7,$12,$13,{WRITE_TIME},0,false,{WRITE_TIME},{WRITE_TIME}) RETURNING {COLUMNS}"), &[&tenant,&company,&employee,&input.claim_type_id,&policy,&input.incurred_on.to_string(),&input.amount,&input.currency,&input.description,&input.receipt_number,&confirmed,&actor,&actor_name]).await?;
+        let row = sql.query_one(&format!("INSERT INTO people_claim_submissions AS r (tenant_id,company_id,employee_id,claim_type_id,claim_policy_id,incurred_on,amount,currency,description,receipt_number,status,duplicate_confirmed,submitted_by_actor_id,submitted_at,approved_amount,decided_by_actor_id,decided_by_name,decided_at,approval_round,approval_pending) VALUES ($1,$2,$3,$4,$5,$6::text::date,$7,$8,$9,$10,'approved',$11,$12,date_trunc('second',now() AT TIME ZONE 'UTC'),$7,$12,$13,date_trunc('second',now() AT TIME ZONE 'UTC'),0,false) RETURNING {COLUMNS}"), &[&tenant,&company,&employee,&input.claim_type_id,&policy,&input.incurred_on.to_string(),&input.amount,&input.currency,&input.description,&input.receipt_number,&confirmed,&actor,&actor_name]).await?;
         let request = read(&row)?;
         let mut changes = vec![Change{kind:"people_claim_submission".into(),id:request.id,old:json!({}),new:json!(request)}];
-        changes.push(history(sql,tenant,company,&request,None,actor,&request.submitted_at).await?);
+        changes.push(history(sql,tenant,company,&request,None,actor).await?);
         Ok((request,changes))
     })).await?)
 }
@@ -306,10 +304,10 @@ pub(crate) async fn transition(
     actor: i64,
 ) -> Result<Request> {
     Ok(tx.mutate(move |sql| Box::pin(async move {
-        let row = sql.query_one(&format!("UPDATE people_claim_submissions AS r SET status=$4::text,withdrawn_by_actor_id=$5,withdrawn_at=CASE WHEN $4::text='withdrawn' THEN operation.occurred_at ELSE withdrawn_at END,approved_amount=$6,decided_by_actor_id=$7,decided_at=CASE WHEN $4::text IN ('approved','rejected') THEN operation.occurred_at ELSE decided_at END,decision_reason=$8,reimbursed_by_actor_id=$9,reimbursed_at=CASE WHEN $4::text='reimbursed' THEN operation.occurred_at ELSE reimbursed_at END,payment_reference=$10,decided_by_name=$11,approval_pending=$12,reimbursed_by_name=$13,self_paid=$14,updated_at=operation.occurred_at FROM (SELECT CASE WHEN $4::text IN ('approved','reimbursed') THEN {WRITE_TIME} ELSE date_trunc('second',now() AT TIME ZONE 'UTC') END AS occurred_at) operation WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {COLUMNS}, to_char(r.updated_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS operation_time"), &[&tenant,&company,&old.id,&new.status,&new.withdrawn_by_actor_id,&new.approved_amount,&new.decided_by_actor_id,&new.decision_reason,&new.reimbursed_by_actor_id,&new.payment_reference,&new.decided_by_name,&new.approval_pending,&new.reimbursed_by_name,&new.self_paid]).await?;
+        let row = sql.query_one(&format!("UPDATE people_claim_submissions AS r SET status=$4::text,withdrawn_by_actor_id=$5,withdrawn_at=CASE WHEN $4::text='withdrawn' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE withdrawn_at END,approved_amount=$6,decided_by_actor_id=$7,decided_at=CASE WHEN $4::text IN ('approved','rejected') THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE decided_at END,decision_reason=$8,reimbursed_by_actor_id=$9,reimbursed_at=CASE WHEN $4::text='reimbursed' THEN date_trunc('second',now() AT TIME ZONE 'UTC') ELSE reimbursed_at END,payment_reference=$10,decided_by_name=$11,approval_pending=$12,reimbursed_by_name=$13,self_paid=$14,updated_at=date_trunc('second',now() AT TIME ZONE 'UTC') WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 RETURNING {COLUMNS}"), &[&tenant,&company,&old.id,&new.status,&new.withdrawn_by_actor_id,&new.approved_amount,&new.decided_by_actor_id,&new.decision_reason,&new.reimbursed_by_actor_id,&new.payment_reference,&new.decided_by_name,&new.approval_pending,&new.reimbursed_by_name,&new.self_paid]).await?;
         let updated = read(&row)?;
         let mut changes = vec![Change{kind:"people_claim_submission".into(),id:updated.id,old:json!(old),new:json!(updated)}];
-        changes.push(history(sql,tenant,company,&updated,Some(old.status),actor,row.get("operation_time")).await?);
+        changes.push(history(sql,tenant,company,&updated,Some(old.status),actor).await?);
         Ok((updated,changes))
     })).await?)
 }
@@ -679,14 +677,13 @@ async fn history(
     request: &Request,
     from: Option<String>,
     actor: i64,
-    occurred_at: &str,
 ) -> bilibi_database::Result<Change> {
     let reason = if from.as_deref() == Some("submitted") && request.status != "withdrawn" {
         request.decision_reason.clone()
     } else {
         None
     };
-    let row = sql.query_one("INSERT INTO people_claim_request_events (tenant_id,company_id,request_id,from_status,to_status,actor_id,reason,occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text::timestamp) RETURNING id,to_char(occurred_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at", &[&tenant,&company,&request.id,&from,&request.status,&actor,&reason,&occurred_at]).await?;
+    let row = sql.query_one("INSERT INTO people_claim_request_events (tenant_id,company_id,request_id,from_status,to_status,actor_id,reason,occurred_at) VALUES ($1,$2,$3,$4,$5,$6,$7,date_trunc('second',now() AT TIME ZONE 'UTC')) RETURNING id,to_char(occurred_at,'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at", &[&tenant,&company,&request.id,&from,&request.status,&actor,&reason]).await?;
     Ok(Change {
         kind: "people_claim_request_event".into(),
         id: row.get("id"),

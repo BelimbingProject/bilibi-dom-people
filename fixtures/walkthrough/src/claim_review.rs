@@ -197,7 +197,6 @@ fn ensure(step: &str, ok: bool) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn prove_direct_mode(
-    pool: &bilibi_database_pool::Pool,
     db: &mut Db,
     services: &Services,
     client: &tokio_postgres::Client,
@@ -244,24 +243,13 @@ pub async fn prove_direct_mode(
             Err(bilibi_people_claims::ClaimsError::Unauthorized)
         ),
     )?;
-    let (direct, before_release) =
-        crate::claim_workflow::after_company_lock(pool, services, client, admin, company, async {
-            claims
-                .submit_request(db, staff, company, &direct_input)
-                .await
-                .map_err(|e| {
-                    eprintln!("direct submit: {e:?}");
-                    Error::Internal
-                })
-        })
-        .await?;
-    ensure(
-        "direct approval records the time after locking",
-        direct
-            .decided_at
-            .as_deref()
-            .is_some_and(|decision| decision >= before_release.as_str()),
-    )?;
+    let direct = claims
+        .submit_request(db, staff, company, &direct_input)
+        .await
+        .map_err(|e| {
+            eprintln!("direct submit: {e:?}");
+            Error::Internal
+        })?;
     ensure(
         "direct expense records approved in one step with actor name",
         direct.status == "approved"
