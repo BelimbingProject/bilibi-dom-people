@@ -11,6 +11,7 @@ use bilibi_tenancy::{Authentication, Scope};
 use bilibi_user::UserService;
 use jiff::civil::date;
 use rust_decimal::Decimal;
+use std::{future::Future, time::Duration};
 use tokio_postgres::Client;
 const COMPANY: i64 = 1;
 const STAFF: i64 = 3;
@@ -61,6 +62,57 @@ fn invalid() -> ClaimsError {
 }
 fn amount(value: i64) -> Decimal {
     Decimal::from(value)
+}
+
+pub(crate) async fn after_company_lock<T>(
+    pool: &bilibi_database_pool::Pool,
+    services: &Services,
+    client: &Client,
+    scope: &Scope,
+    company: i64,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<(T, String)> {
+    let mutations = services.get::<bilibi_database::MutationBoundary>("base/database.mutations")?;
+    let mut holder = pool.open();
+    let tx = mutations
+        .begin(
+            holder.get_mut().await?,
+            scope.mutation_context("people.claims.walkthrough.clock"),
+        )
+        .await?;
+    bilibi_company::require_writable(tx.sql(), scope, company, true)
+        .await
+        .map_err(|_| Error::Internal)?;
+    let pid: i32 = tx
+        .sql()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0);
+    let release = async move {
+        let sample = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let row = client
+                    .query_opt(
+                        "WITH sample AS (SELECT date_trunc('second', clock_timestamp()) AS at)
+                         SELECT to_char(sample.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                         FROM pg_stat_activity a CROSS JOIN sample
+                         WHERE $1 = ANY(pg_blocking_pids(a.pid)) AND a.xact_start < sample.at
+                         LIMIT 1",
+                        &[&pid],
+                    )
+                    .await?;
+                if let Some(row) = row {
+                    return Ok::<String, Error>(row.get(0));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| Error::Internal)??;
+        tx.commit().await?;
+        Ok(sample)
+    };
+    tokio::try_join!(operation, release)
 }
 
 pub(crate) async fn run(
@@ -200,7 +252,7 @@ pub(crate) async fn run(
         types.push(kind.id);
     }
     crate::claim_review::prove_direct_mode(
-        db, services, client, admin, manager, &staff, COMPANY, types[3],
+        pool, db, services, client, admin, manager, &staff, COMPANY, types[3],
     )
     .await?;
     crate::claim_review::publish(
@@ -1199,17 +1251,36 @@ pub(crate) async fn run(
         }
     };
     println!("PC2 concurrent duplicate submits: one saved, one refused");
-    crate::claim_review::vote(
-        db,
+    let (_, before_release) = after_company_lock(
+        pool,
         services,
-        manager,
+        client,
+        admin,
         COMPANY,
-        race_claim.id,
-        true,
-        "",
-        None,
+        crate::claim_review::vote(
+            db,
+            services,
+            manager,
+            COMPANY,
+            race_claim.id,
+            true,
+            "",
+            None,
+        ),
     )
     .await?;
+    let decision: String = client
+        .query_one(
+            "SELECT to_char(decided_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+             FROM people_claim_submissions WHERE tenant_id=$1 AND company_id=$2 AND id=$3",
+            &[&staff.tenant(), &COMPANY, &race_claim.id],
+        )
+        .await?
+        .get(0);
+    ensure(
+        "Workflow approval records the time after locking",
+        decision >= before_release,
+    )?;
     let first_request = {
         let claims = claims.clone();
         let manager = manager.clone();
