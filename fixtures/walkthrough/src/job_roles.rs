@@ -8,6 +8,7 @@ use bilibi_people_attendance::{Attendance, AttendanceError, RosterValue};
 use bilibi_people_claims::{Claims, ClaimsError};
 use bilibi_people_leave::{Leave, LeaveError, NewLeaveType};
 use bilibi_people_payroll::{Payroll, PayrollError};
+use bilibi_people_performance::{DefinitionInput, Performance, PerformanceError, TargetInput};
 use bilibi_people_workforce::{Workforce, WorkforceError, HR_ROLE};
 use bilibi_tenancy::Scope;
 use serde_json::json;
@@ -33,6 +34,65 @@ pub(super) async fn operators(
     ))
 }
 
+pub(super) async fn propose(
+    db: &mut Db,
+    services: &Services,
+    manager: &Scope,
+    company: i64,
+    employee_id: i64,
+) -> Result<i64> {
+    let performance = services.get::<Performance>(bilibi_people_performance::SERVICE)?;
+    let definition = performance
+        .define_kpi(
+            db,
+            manager,
+            company,
+            &DefinitionInput {
+                code: "responses".into(),
+                version: 1,
+                name: "Customer replies".into(),
+                purpose: "Reply within a day".into(),
+                unit: "Percent".into(),
+                measure: "Replies within a day".into(),
+                source_reference: "support:inbox".into(),
+                calculation_version: "1".into(),
+                direction: "higher".into(),
+                rubric: None,
+                precision: 1,
+                interpretation: "Share of replies sent within a day".into(),
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let target = performance
+        .propose_target(
+            db,
+            manager,
+            company,
+            &TargetInput {
+                definition_id: definition.id,
+                employee_id,
+                target: "95 percent".into(),
+                period_start: "2027-01-01".into(),
+                period_end: "2027-03-31".into(),
+                effective_from: "2027-01-01".into(),
+                confidential: false,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        matches!(
+            performance
+                .review_target(db, manager, company, target.id, "Ready")
+                .await,
+            Err(PerformanceError::SelfApproval)
+        ),
+        "A manager proposes a target for a report but cannot review their own proposal",
+    )?;
+    Ok(target.id)
+}
+
 pub(super) async fn prove(
     db: &mut Db,
     services: &Services,
@@ -44,6 +104,12 @@ pub(super) async fn prove(
 ) -> Result<()> {
     let company = 1;
     let (hr, pay) = operators(db, services, admin, company).await?;
+    let target = propose(db, services, manager, company, report).await?;
+    services
+        .get::<Performance>(bilibi_people_performance::SERVICE)?
+        .review_target(db, &hr, company, target, "Agreed for the quarter")
+        .await
+        .map_err(fail)?;
     let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
     let workforce = services.get::<Workforce>(bilibi_people_workforce::SERVICE)?;
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;

@@ -593,7 +593,8 @@ async fn run_proof(url: &str) -> Result<()> {
     grants.reconcile(db).await?;
 
     crate::leave_review::upgrade(db, 1, company).await?;
-    crate::claim_review::publish(db, &services, "ai@agent.my", PASSWORD, company).await?;
+    crate::claim_review::publish(db, &services, "dana.admin@example.test", PASSWORD, company)
+        .await?;
     let sam = login_scope(db, &services, "sam.staff@example.test").await?;
     let ada = login_scope(db, &services, "ada.manager@example.test").await?;
     let dana = login_scope(db, &services, "dana.admin@example.test").await?;
@@ -1231,6 +1232,8 @@ async fn seed_browser(url: &str) -> Result<()> {
         .assign_role(db, &admin, ada_user, people_manager_id, true)
         .await?;
 
+    let manager = login_scope(db, &services, "ada.manager@example.test").await?;
+    crate::job_roles::propose(db, &services, &manager, company, sam_emp).await?;
     let leave = services.get::<Leave>(bilibi_people_leave::SERVICE)?;
     let leave_type = leave
         .create_type(
