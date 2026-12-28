@@ -2,6 +2,10 @@
 
 These executables create their own records and exercise the running modules on a disposable PostgreSQL 18 database. Never run them on an installation that holds real accounts or records.
 
+## People jobs
+
+Run `cargo run -p bilibi-people-walkthrough -- staff-role-defaults` on an empty disposable database. It reconciles built-in roles, checks all twelve Staff permissions and exercises attendance, leave, claims, employment and payroll through signed-in accounts. It also checks that managers publish only their own team’s roster and that payment and setup need separate permissions. Use `staff-role-defaults browser` against a fresh launcher database for the same jobs in Chrome.
+
 ## Add a proof
 
 **Keep each slice's proof and its registration in its own `src/<slice>.rs` file.** For example, `src/skills_catalog.rs` owns the catalog proof and declares when it runs:

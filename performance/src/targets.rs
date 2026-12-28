@@ -155,6 +155,20 @@ impl Performance {
             KPIS_REVIEW,
         )
         .await?;
+        if !bilibi_people_workforce::authorization::allowed(
+            w.tx.sql(),
+            scope,
+            company,
+            KPIS_APPROVE,
+        )
+        .await
+            && !self
+                .workforce
+                .team_contains(w.tx.sql(), scope, company, prior.employee_id)
+                .await?
+        {
+            return Err(PerformanceError::OutOfReach);
+        }
         let note = v::reason(note)?;
         store::transition(
             &mut w,

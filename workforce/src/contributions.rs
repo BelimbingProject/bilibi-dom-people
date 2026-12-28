@@ -1,7 +1,7 @@
 //! What Workforce adds to the shared catalogs (Bilimbi
 //! `Bilimbi.People.Workforce.Contributions`): the module descriptor with its
-//! migration and facade service, the `people` Authz domain with the three
-//! capabilities and the `tenant_owner` grants, and the
+//! migration and facade service, the `people` Authz domain with its
+//! capabilities and built-in roles, and the
 //! `people.workforce.working_statuses` company setting.
 use crate::{Workforce, EMPLOYEE_STATUSES, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};

@@ -335,6 +335,7 @@ struct State {
     display: bilibi_datetime::DisplayContext,
     my: bool,
     company: i64,
+    actor: i64,
     lists: Vec<List>,
     permissions: HashMap<&'static str, bool>,
     reviews: Vec<Review>,
@@ -365,6 +366,7 @@ impl State {
             display: bilibi_datetime::DisplayContext::anonymous(),
             my,
             company: 0,
+            actor: 0,
             lists: (0..TABLES.len())
                 .map(|i| List::new(i, query))
                 .collect::<UiResult<_>>()?,
@@ -410,6 +412,7 @@ impl State {
         }
     }
     async fn load(&mut self, db: &Db, scope: &Scope) -> UiResult<()> {
+        self.actor = scope.user();
         // The current company belongs to the authenticated account; forms never choose it.
         self.company = match scope.current_company() {
             Some(id) => id.get(),
@@ -1131,7 +1134,10 @@ impl State {
                                     }
                                 )),
                             );
-                        if self.can(KPIS_REVIEW) && r.status == "proposed" {
+                        if self.can(KPIS_REVIEW)
+                            && r.status == "proposed"
+                            && r.actor_user_id != self.actor
+                        {
                             row.actions = self.editor(
                                 &format!("target-review-{}", r.id),
                                 "Review",
@@ -1141,7 +1147,11 @@ impl State {
                                 false,
                             )?;
                         }
-                        if self.can(KPIS_APPROVE) && r.status == "reviewed" && !r.confidential {
+                        if self.can(KPIS_APPROVE)
+                            && r.status == "reviewed"
+                            && !r.confidential
+                            && r.actor_user_id != self.actor
+                        {
                             row.actions.push(&action(
                                 "request_publish_target",
                                 "Communicate",

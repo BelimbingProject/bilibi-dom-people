@@ -112,7 +112,7 @@ company refuses and a company's writes serialize.
 
 ## Capabilities
 
-The Authz domain is `people`. Tenant Owner and Staff hold every Training key; Bilimbi gave them to no system role.
+The Authz domain is `people`. Staff opens the learning and records workspaces, submits personal requests and evaluations, and reads and generates its own passport. People manager recommends requests, proposes plans, answers effectiveness reviews and reads direct reports’ passports. HR manages courses, sessions, records, evidence, budgets and evaluation policy, reviews requests and sees plans and summaries. Assign final budget decisions and retention separately as described in the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles). Tenant Owner holds every Training key.
 
 | Capability | Does |
 | --- | --- |

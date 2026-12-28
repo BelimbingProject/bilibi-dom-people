@@ -924,6 +924,30 @@ async fn run_proof(url: &str) -> Result<()> {
     }
 
     // 4. People manager sees Audience selector, reads team queues, cannot decide an own request, and approves Staff's leave & claim.
+    check(
+        leave
+            .request(db, &pat, company, sam_leave.id)
+            .await
+            .is_err()
+            && claims
+                .requests(db, &pat, company, true, "", None, Some(sam_claim.id))
+                .await
+                .map_err(fail)?
+                .is_empty()
+            && matches!(
+                engine
+                    .approval_history(
+                        db,
+                        &pat,
+                        sam_claim.approval_request.ok_or(Error::NotFound)?,
+                        0,
+                        1
+                    )
+                    .await,
+                Err(Error::Forbidden)
+            ),
+        "A reviewer outside the reporting line cannot see the leave, claim or Workflow history",
+    )?;
     let team_query = HashMap::from([("audience".into(), "team".into())]);
     let manager_claims_html = render_page(
         db,

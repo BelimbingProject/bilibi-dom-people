@@ -134,9 +134,7 @@ impl Performance {
                 )
                 .await?
             };
-        let targets = if authorization::allowed(&**client, scope, company, KPIS_REVIEW).await
-            || authorization::allowed(&**client, scope, company, KPIS_APPROVE).await
-        {
+        let targets = if authorization::allowed(&**client, scope, company, KPIS_APPROVE).await {
             store::query(
                 &**client,
                 scope,
@@ -144,6 +142,18 @@ impl Performance {
                 T::Target,
                 "AND ($3::bigint IS NULL OR t.employee_id <> $3) ORDER BY t.id DESC LIMIT 100",
                 &[&own],
+            )
+            .await?
+        } else if authorization::allowed(&**client, scope, company, KPIS_REVIEW).await {
+            let ids = self.workforce.team_ids(&**client, scope, company).await?;
+            store::query(
+                &**client,
+                scope,
+                company,
+                T::Target,
+                "AND ($3::bigint IS NULL OR t.employee_id <> $3)
+                 AND ($4::bigint[] IS NULL OR t.employee_id=ANY($4)) ORDER BY t.id DESC LIMIT 100",
+                &[&own, &ids],
             )
             .await?
         } else if authorization::allowed(&**client, scope, company, KPIS_SUBMIT).await {

@@ -1,5 +1,5 @@
 //! Training catalog, participation, governance, evaluation and Learning contributions.
-//! Mirrors Bilimbi Training.Contributions. No Training key is granted to a system role.
+//! Mirrors Bilimbi Training.Contributions.
 //! web_learning.rs contributes the Learning routes and menu leaves;
 //! evaluation.rs contributes its six capabilities, the answer verb and six settings.
 use crate::{Training, MODULE, SERVICE};

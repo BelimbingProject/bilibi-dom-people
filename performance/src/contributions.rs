@@ -45,7 +45,7 @@ inventory::submit! { Contribution::new(VOCABULARY, "people/performance.vocabular
     roles: &[
             bilibi_authz::RoleDefinition::extension("tenant_owner", &[VIEW, DESCRIPTIONS_MANAGE, KPIS_SUBMIT, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_SUBMIT, REVIEWS_APPROVE, SELF_VIEW]),
             bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[VIEW, DESCRIPTIONS_MANAGE, KPIS_REVIEW, KPIS_APPROVE, REVIEWS_APPROVE]),
-            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[VIEW, KPIS_SUBMIT, REVIEWS_SUBMIT]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[VIEW, KPIS_SUBMIT, KPIS_REVIEW, REVIEWS_SUBMIT]),
             bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
         ], system_principals: &[],
 })}

@@ -51,10 +51,25 @@ pub(super) async fn prove(
     let claims = services.get::<Claims>(bilibi_people_claims::SERVICE)?;
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let conn = bilibi_walkthrough_fixture::checking().await?;
+    let staff_role = role_id(db, admin.tenant(), bilibi_authz::STAFF_ROLE).await?;
+    let grants = services.get::<Grants>("base/authz.grants")?;
+    grants
+        .assign_role(db, admin, crate::VIEWER, staff_role, true)
+        .await?;
+    let deskless = services
+        .get::<bilibi_tenancy::Authentication>("base/tenancy.authentication")?
+        .authenticate(&**conn, admin.tenant(), crate::VIEWER, "people-jobs".into())
+        .await?;
+    check(
+        deskless.current_company().is_none()
+            && bilibi_authz::holds(&**conn, &deskless, bilibi_people_attendance::SELF_VIEW).await?
+            && !bilibi_authz::holds(&**conn, &deskless, bilibi_people_payroll::VIEW).await?,
+        "A deskless member keeps Staff without acquiring payroll",
+    )?;
     let mut actual = conn.query(
         "SELECT capability FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability LIKE 'people.%'",
-        &[&admin.tenant(), &role_id(db,admin.tenant(),bilibi_authz::STAFF_ROLE).await?],
-    ).await?.iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>();
+        &[&admin.tenant(), &staff_role],
+    ).await?.iter().map(|row| row.get::<_, String>(0)).collect::<Vec<_>>();
     actual.sort();
     check(
         actual
@@ -102,9 +117,12 @@ pub(super) async fn prove(
         .read(db, &pay, "people.payroll.run.list", &json!({}))
         .await
         .map_err(fail)?;
+    let cover = NewLeaveType::new("cover", "Cover", "day");
     for actor in [staff, manager, &pay] {
-        check(matches!(workforce.employment(&**conn, actor, company, report).await, Err(WorkforceError::Unauthorized))
-            && matches!(leave.create_type(db, actor, company, &NewLeaveType::new("cover","Cover","day")).await, Err(LeaveError::Unauthorized)),
+        let private = workforce.employment(&**conn, actor, company, report).await;
+        let policy = leave.create_type(db, actor, company, &cover).await;
+        check(matches!(private, Err(WorkforceError::Unauthorized))
+            && matches!(policy, Err(LeaveError::Unauthorized)),
             "Staff, managers and payroll operators cannot inspect private employment or change leave policy")?;
     }
     workforce
@@ -114,19 +132,17 @@ pub(super) async fn prove(
         .require_current()
         .map_err(fail)?;
     leave
-        .create_type(
-            db,
-            &hr,
-            company,
-            &NewLeaveType::new("cover", "Cover", "day"),
-        )
+        .create_type(db, &hr, company, &cover)
         .await
         .map_err(fail)?;
-    check(matches!(claims.employee_requests(db,&hr,company,report).await,Err(ClaimsError::Unauthorized))
-        && !bilibi_authz::holds(&**conn,&hr,"people.training.requests.approve").await?
-        && !bilibi_authz::holds(&**conn,&hr,"people.training.retention.manage").await?
-        && !bilibi_authz::holds(&**conn,&hr,"people.employees.review").await?,
-        "HR maintains records and policy without claim review, budget approval, evidence purge or approving employee changes")?;
+    let queue = claims.employee_requests(db, &hr, company, report).await;
+    check(
+        matches!(queue, Err(ClaimsError::Unauthorized))
+            && !bilibi_authz::holds(&**conn, &hr, "people.training.requests.approve").await?
+            && !bilibi_authz::holds(&**conn, &hr, "people.training.retention.manage").await?
+            && !bilibi_authz::holds(&**conn, &hr, "people.employees.review").await?,
+        "HR maintains records and policy without claim review, budget approval, evidence purge or approving employee changes",
+    )?;
     let day = jiff::civil::date(2027, 1, 4);
     for actor in [staff, &hr, &pay] {
         check(
@@ -149,6 +165,20 @@ pub(super) async fn prove(
         .roster(db, manager, company, day, 1, None)
         .await
         .map_err(fail)?;
+    let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    users.set_desk(db, admin, 2, manager.user(), true).await?;
+    let other = registry
+        .read(
+            db,
+            manager,
+            "people.attendance.roster.get",
+            &json!({"company_id":2,"from":day.to_string(),"days":1}),
+        )
+        .await
+        .map_err(fail)?;
+    check(other["result"]["company_id"] == 2 && other["result"]["employees"] == json!([])
+        && other["result"]["pending"] == 0,
+        "Adding a second desk does not carry the manager’s reports or draft shifts into that company")?;
     check(
         roster.employees.len() == 1
             && roster.employees[0].id == report

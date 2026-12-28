@@ -109,9 +109,9 @@ A page rechecks its route capability before acting and a `can_*` only
 decides which controls it renders: a grant revoked while the page stays
 connected refuses the very next operation, because every write and every
 read of private employee facts calls `authorize` with the scope it was
-handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the settings key to an administrator):
+handed. HR and Tenant Owner hold these employment permissions.
 
-| Capability | Tenant Owner and Staff |
+| Capability | Tenant Owner and HR |
 | --- | --- |
 | `people.workforce.settings.manage` | yes |
 | `people.workforce.employment.view` | yes |
@@ -119,11 +119,24 @@ handed. The Tenant Owner and Staff roles hold all three keys (Bilimbi left the s
 
 The Authz domain is `people` ("People domain modules"); every People
 module's keys live under it. `view` and `manage` are verbs Base declares.
-Workforce also contributes the built-in `People manager` (`people_manager`,
-`PEOPLE_MANAGER_ROLE`) system role. `people/leave` extends it with leave
-approval capabilities and `people/attendance` extends it with missed-punch
-approval and `workflow.approvals.view`. See [Claims authorization](../claims/README.md#authorization)
-for the Claims role grants.
+
+### Upgrade notes for People roles
+
+Keep **Staff** for everyday self-service. Assign jobs separately in Administration → Users. No one receives a new role automatically. Before upgrading, identify who handles each company’s open requests, scheduled work and upcoming payroll. Arrange cover for pending decisions. Use custom roles for duties that need to continue across the upgrade before the new built-in roles are available.
+
+| Assign to | Role or additional permissions |
+| --- | --- |
+| Employees | **Staff** for their own attendance, leave, claims, performance, skills, standing and learning. Link the account to the working employee and give it a desk in the company. |
+| Personnel and policy operators | **HR** (`hr`) for employment, employee files, positions, reference data, attendance rules and allowances, leave and claims setup, development standards, performance release and training administration. Check Core Person and Affiliation access for creating employees and reading contacts. |
+| Supervisors | **People manager** (`people_manager`) for direct reports’ rosters, missed punches, leave, claims, target reviews, performance drafts and training. Skills assessments and actions follow the supervisor chain. Maintain the supervisor on each employment. |
+| Company reviewers or roster coordinators | Add `people.workforce.company-wide.manage` only to people who need company-wide coverage. It extends the separately granted roster, missed-punch, leave, target and claim review permissions together. Tenant Admin and Tenant Owner already have this reach. Review existing custom and direct grants for those duties. |
+| Payroll operators | **Payroll** (`payroll`) for pay, mappings and attendance time. For controlled runs, publish a payroll approval rule and assign an independent checker with run view, approval and Workflow access. Without an active rule the run finishes directly. |
+| Claims payers and follow-up staff | Give a separate payer `people.claims.reimburse` for hand-off, export and payment. Assign `people.claims.followup.view` and `people.claims.followup.manage` separately for follow-up work. |
+| Independent reviewers | Give an employee change reviewer `people.employees.view` and `people.employees.review`. Give the training budget holder `people.training.requests.view`, `people.training.requests.approve`, `people.training.plans.view` and `people.training.plans.approve`. Give a designated reassessor `people.skills.reassessments.execute` with `people.skills.assessments.submit`. Reserve `people.training.retention.manage` for the records custodian. |
+
+Run the normal upgrade including `bilibi-web seed-production`. Check reconciliation for role name or code collisions. Existing assignments stay in place and receive the revised built-in permissions. Check copies of Staff, direct grants and denies, group and sign-in provider assignments and agent access separately. Keep the preparer and checker on different accounts. Test a pending decision and self-service at each relevant company. People jobs include tenant-scoped permissions, so a desk alone does not limit a job to one company.
+
+The directory port still checks the caller’s company and masks contacts. A connector reading company identity needs no HR assignment. Finance receives the published approval and reimbursement events without a People role.
 
 ### Self-service
 

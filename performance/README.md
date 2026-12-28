@@ -36,7 +36,7 @@ Every call takes the sealed `Scope` and an explicit company ID. Workforce author
 | `people.performance.reviews.approve` | Inspect candidates and release reviews |
 | `people.performance.self.view` | `my_records`, `respond` |
 
-`allowed` is for showing controls; each operation authorizes again. No performance capability is granted automatically.
+`allowed` controls presentation. Each operation authorizes again. Staff sees its own released records and can respond. People manager proposes targets, reviews another author’s proposals and drafts reviews for direct reports. Reviewers with company-wide reach or target approval can review across the company. HR manages descriptions, reviews and approves targets, and releases reviews subject to the independent decision checks.
 
 `reviews` returns only the caller's authored reviews. `review` permits the author or a company-authorized release approver. Drafts about the caller's own linked employee are excluded even with approval permission. `planning_records` excludes that employee from targets, observations, release candidates and prior reviews. Observations and prior reviews remain author-only; target reviewers and approvers can see company targets for other employees. Each list filters before taking its latest 100 rows.
 
