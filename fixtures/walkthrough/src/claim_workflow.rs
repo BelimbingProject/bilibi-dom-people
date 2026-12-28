@@ -109,7 +109,7 @@ pub(crate) async fn after_company_lock<T>(
         })
         .await
         .map_err(|_| Error::Internal)??;
-        tx.commit().await?;
+        tx.rollback().await?;
         Ok(sample)
     };
     tokio::try_join!(operation, release)
