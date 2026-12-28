@@ -1,6 +1,7 @@
 //! Bilimbi Leave.Web.MyLive and Leave.Web.ApprovalsLive. The facade owns
 //! identity and writes; mounted pages keep only drafts and confirmation intent.
 mod approvals;
+mod booking;
 mod my;
 mod record;
 
@@ -33,7 +34,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "my" => Some("My leave"),
-            "requests" => Some("Leave approvals"),
+            "requests" => Some("Team leave"),
             "record" => Some("Leave request"),
             _ => None,
         }

@@ -12,7 +12,68 @@ use jiff::Timestamp;
 use serde_json::json;
 use tokio_postgres::GenericClient;
 
+pub(super) struct TeamQuery<'a> {
+    pub status: &'a str,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
+    pub limit: i64,
+    pub offset: i64,
+}
+impl Default for TeamQuery<'_> {
+    fn default() -> Self {
+        Self {
+            status: "pending",
+            from: None,
+            to: None,
+            limit: 200,
+            offset: 0,
+        }
+    }
+}
+
 impl Leave {
+    pub(super) async fn notify_booking(
+        &self,
+        tx: &mut MutationTransaction<'_>,
+        scope: &Scope,
+        company: i64,
+        request: &Request,
+        kind: &str,
+    ) -> Result<()> {
+        let accounts = self
+            .workforce
+            .approver_accounts(
+                tx.sql(),
+                scope,
+                company,
+                REQUESTS_APPROVE,
+                Some(scope.user()),
+                Some(request.employee_id),
+            )
+            .await?;
+        let recipients: Vec<_> = accounts.into_iter().map(|(id, _)| id).collect();
+        if recipients.is_empty() {
+            return Ok(());
+        }
+        let employee = self
+            .current_employee(tx.sql(), scope, company, request.employee_id)
+            .await?;
+        let title = format!(
+            "{} booked leave",
+            employee.display_name.chars().take(220).collect::<String>()
+        );
+        let notice = bilibi_notifications::Notice::new(title)
+            .body(format!("{kind} · {}", crate::web::dates(request)))
+            .url(format!(
+                "/people/leave/requests/{}?company_id={company}",
+                request.id
+            ));
+        for batch in recipients.chunks(bilibi_notifications::MAX_RECIPIENTS) {
+            self.notices.notify(tx, scope, batch, &notice).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn account_name(
         &self,
         client: &(impl GenericClient + Sync),
@@ -261,7 +322,7 @@ impl Leave {
         };
         let row = client
             .query_opt(
-                &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND (employee_id=$4 OR ($5 AND status='pending'))"),
+                &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND id=$3 AND (employee_id=$4 OR $5)"),
                 &[&scope.tenant(), &company_id, &id, &owner, &reviewer],
             )
             .await
@@ -302,6 +363,19 @@ impl Leave {
         scope: &Scope,
         company_id: i64,
     ) -> Result<Vec<PendingRequest>> {
+        Ok(self
+            .team_requests(db, scope, company_id, &TeamQuery::default())
+            .await?
+            .0)
+    }
+
+    pub(super) async fn team_requests(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company_id: i64,
+        query: &TeamQuery<'_>,
+    ) -> Result<(Vec<PendingRequest>, u64)> {
         let client = db.get().await.map_err(Error::from)?;
         authorization::authorize(&**client, scope, company_id, REQUESTS_APPROVE).await?;
         self.current_company(&**client, scope, company_id).await?;
@@ -309,16 +383,23 @@ impl Leave {
             .workforce
             .team_ids(&**client, scope, company_id)
             .await?;
-        let requests: Vec<Request> = client
-            .query(
-                &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND status='pending' AND ($3::bigint[] IS NULL OR employee_id=ANY($3)) ORDER BY starts_on, id LIMIT 200"),
-                &[&scope.tenant(), &company_id, &team],
-            )
-            .await
-            .map_err(Error::from)?
-            .iter()
-            .map(read)
-            .collect::<Result<_>>()?;
+        let rows=client.query(
+            &format!("SELECT {COLUMNS},count(*) OVER() AS total FROM people_leave_applications a
+              WHERE tenant_id=$1 AND company_id=$2 AND ($3::bigint[] IS NULL OR employee_id=ANY($3))
+                AND (status=$4 OR ($4='away' AND status IN ('approved','booked'))
+                     OR ($4='open' AND (status='pending' OR (status IN ('approved','booked') AND ends_on>=base_company_today($1,$2) AND quantity>0))))
+                AND ($5::text IS NULL OR ends_on>=$5::text::date)
+                AND ($6::text IS NULL OR starts_on<=$6::text::date)
+                AND ($4<>'away' OR EXISTS (
+                    SELECT 1 FROM people_leave_application_dates d WHERE d.tenant_id=$1 AND d.company_id=$2
+                     AND d.request_id=a.id AND d.active AND d.on_date>=coalesce($5::text::date,base_company_today($1,$2))
+                     AND ($6::text IS NULL OR d.on_date<=$6::text::date)))
+              ORDER BY (status='pending') DESC,starts_on,id LIMIT $7 OFFSET $8"),
+            &[&scope.tenant(),&company_id,&team,&query.status,&query.from.map(|v|v.to_string()),
+              &query.to.map(|v|v.to_string()),&query.limit,&query.offset],
+        ).await.map_err(Error::from)?;
+        let total = rows.first().map_or(0, |r| r.get::<_, i64>("total") as u64);
+        let requests: Vec<Request> = rows.iter().map(read).collect::<Result<_>>()?;
         let mut ids: Vec<i64> = requests.iter().map(|r| r.employee_id).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -328,19 +409,22 @@ impl Leave {
             .await?
             .require_current()
             .map_err(|e| LeaveError::NotCurrent(e.0))?;
-        Ok(requests
-            .into_iter()
-            .map(|request| {
-                let employee_name = employees
-                    .iter()
-                    .find(|e| e.reference.stable_id == request.employee_id.to_string())
-                    .map(|e| format!("{} ({})", e.display_name, e.employee_number));
-                PendingRequest {
-                    request,
-                    employee_name,
-                }
-            })
-            .collect())
+        Ok((
+            requests
+                .into_iter()
+                .map(|request| {
+                    let employee_name = employees
+                        .iter()
+                        .find(|e| e.reference.stable_id == request.employee_id.to_string())
+                        .map(|e| format!("{} ({})", e.display_name, e.employee_number));
+                    PendingRequest {
+                        request,
+                        employee_name,
+                    }
+                })
+                .collect(),
+            total,
+        ))
     }
     /// Pending, booked or approved type IDs overlapping the inclusive Payroll window.
     pub async fn requested_type_ids(

@@ -1,6 +1,5 @@
 {# Bilimbi Leave.Web.MyLive, composed with shared Platform controls. #}
 {% import "components.html" as ui %}
-{% import "forms.html" as forms %}
 {% import "feedback.html" as feedback %}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
@@ -9,14 +8,10 @@
 {{ state }}
 {% if available %}
 {{ balances }}
-{% if !fields.is_empty() %}
+{% if !booking.as_str().is_empty() %}
 {% call ui::section_heading(title=form_title, description="Leave \"To\" empty for one day.") %}{% endcall %}
 {% call ui::card(id="leave-request-editor") %}
-{% call forms::form(id="leave-request-form", event="submit_request", actions=actions) %}
-<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-{% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
-</div>
-{% endcall %}
+{{ booking }}
 {% endcall %}
 {% endif %}
 {% if has_types %}

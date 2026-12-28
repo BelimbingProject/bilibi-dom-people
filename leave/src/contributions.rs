@@ -54,7 +54,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids",
             "base/principal_directory", "base/settings", "base/tenancy", "base/datetime", "base/queue",
-            "base/menu", "base/ui", "base/workflow", "core/company",
+            "base/events", "base/notifications", "base/schedule", "core/work_calendar", "base/menu", "base/ui", "base/workflow", "core/company",
             "people/settings", "people/workforce", "people/reference_data",
         ],
         migrations: &[
@@ -62,11 +62,14 @@ inventory::submit! {
             ("people-leave-002-applications", include_str!("../migrations/002-applications.sql")),
             ("people-leave-003-carry-forward-skips", include_str!("../migrations/003-carry-forward-skips.sql")),
             ("people-leave-004-workflow", include_str!("../migrations/004-workflow.sql")),
+            ("people-leave-005-calendar", include_str!("../migrations/005-calendar.sql")),
         ],
         services: &[Service {
             id: SERVICE,
             factory: |services| {
                 let facade = Arc::new(Leave {
+                    calendars: services.get(bilibi_work_calendar::SERVICE)?,
+                    notices: services.get("base/notifications.sink")?,
                     workflow: services.get(bilibi_workflow::SERVICE)?,
                     directory: services.get("base/principal_directory.directory")?,
                     mutations: services.get::<MutationBoundary>("base/database.mutations")?,
@@ -93,6 +96,12 @@ inventory::submit! {
                 )),
             ))),
         }, Service {
+            id: crate::maintenance::SERVICE,
+            factory: |s| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(crate::maintenance::Hourly(s.get(SERVICE)?,s.get("base/schedule.store")?))))),
+        }, Service {
+            id: crate::maintenance::RECOUNT_SERVICE,
+            factory: |s| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(crate::maintenance::Recount(s.get(SERVICE)?))))),
+        }, Service {
             id: crate::worker::SERVICE,
             factory: |services| Ok(Arc::new(bilibi_queue::HandlerService(Arc::new(crate::worker::CarryForwardWorker(services.get(SERVICE)?))))),
         }],
@@ -108,8 +117,9 @@ const WORKFLOW_APPROVALS_VIEW: &str = "workflow.approvals.view";
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/leave.vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"],
-        verbs: &["approve"],
+        verbs: &["approve","recount"],
         capabilities: &[
+            C::tenant(crate::maintenance::RECOUNT).describe("Recount leave after calendar changes"),
             C::tenant(APPROVAL_MANAGE),
             C::tenant(SELF_VIEW),
             C::tenant(REQUESTS_APPROVE),
@@ -134,7 +144,7 @@ inventory::submit! {
             bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[POLICIES_MANAGE]),
             bilibi_authz::RoleDefinition::staff(&[SELF_VIEW]),
         ],
-        system_principals: &[],
+        system_principals: &[bilibi_authz::SystemPrincipalDefinition {name:crate::maintenance::PRINCIPAL,capabilities:&[crate::maintenance::RECOUNT]}],
     })
 }
 
@@ -174,6 +184,7 @@ inventory::submit! { Contribution::new(bilibi_queue::HANDLERS, crate::worker::WO
 
 inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PAGE_WRITES, crate::web::PAGES, provenance!(), &bilibi_module_registry::contributions::PageWrites {
     service: crate::web::PAGES, contracts: &[
+        ("book_team","people.leave.request.book_for"),
         ("submit_request","people.leave.request.submit"),
         ("confirm_cancel","people.leave.request.cancel"),
         ("confirm_record","people.leave.request.cancel"),
@@ -207,7 +218,7 @@ bilibi_menu::contribute!(
     "people/leave",
     bilibi_menu::MenuItem::page(
         "people.leave.approvals",
-        "Leave approvals",
+        "Team leave",
         "/people/leave/requests"
     )
     .icon("shield-check")
@@ -230,6 +241,7 @@ inventory::submit! { Contribution::new(
     &bilibi_module_registry::contributions::PageWrites {
         service: crate::policy_web::SERVICE,
         contracts: &[
+            ("record_entry","people.leave.entry.record"),
             ("save_year", "people.leave.policy.year.replace"),
             ("save_request_rules", "people.leave.policy.request_rules.replace"),
             ("create_type", "people.leave.policy.type.create"),

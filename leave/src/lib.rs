@@ -6,11 +6,14 @@
 mod agent;
 mod agent_reads;
 mod approval;
+mod calendar;
 mod carry_forward;
 mod contributions;
 mod entries;
+mod grants;
 mod input;
 mod ledger;
+mod maintenance;
 mod policies;
 mod policy_agent;
 mod policy_commands;
@@ -389,6 +392,8 @@ pub struct RequestRules {
 
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Leave {
+    calendars: Arc<bilibi_work_calendar::WorkCalendars>,
+    notices: Arc<bilibi_notifications::NotificationBoundary>,
     workflow: Arc<bilibi_workflow::Engine>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,
     mutations: Arc<MutationBoundary>,
@@ -709,7 +714,30 @@ impl Leave {
         self.current_employee(client, scope, company_id, employee_id)
             .await?;
         let tenant = scope.tenant();
-        let totals = ledger::totals(client, tenant, company_id, employee_id, leave_year).await?;
+        let mut totals =
+            ledger::totals(client, tenant, company_id, employee_id, leave_year).await?;
+        let company = self.current_company(client, scope, company_id).await?;
+        let rules = self.read_rules(client, scope, &company).await?;
+        let current = rules.leave_year(self.today_on(client, scope, &company).await?);
+        if (current..=current + 1).contains(&leave_year) {
+            let plan = self
+                .plan_grants(
+                    client,
+                    scope,
+                    company_id,
+                    leave_year,
+                    rules,
+                    Some(&[employee_id]),
+                )
+                .await?;
+            for row in plan.rows {
+                totals
+                    .entry(row.leave_type_id)
+                    .or_default()
+                    .entry(row.entry_type)
+                    .or_insert(row.quantity);
+            }
+        }
         let pending =
             ledger::pending_totals(client, tenant, company_id, employee_id, leave_year).await?;
         Ok(types::by_name(client, tenant, company_id)

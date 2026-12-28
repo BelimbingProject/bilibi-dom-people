@@ -59,6 +59,52 @@ impl Workforce {
             .collect()
     }
 
+    /// Current employees on the company's working statuses, with the first
+    /// date each worked in this period. The consumer authorizes its operation.
+    /// No names, private employment details or contacts are loaded.
+    pub async fn working_starts(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        ids: Option<&[i64]>,
+        (from, to): (Date, Date),
+    ) -> Result<BTreeMap<i64, Date>> {
+        let target = live_company(client, scope, company).await?;
+        let statuses = self
+            .company_working_statuses(client, scope, &target)
+            .await?;
+        let rows = client
+            .query(
+                "SELECT id, to_char(greatest(employment_start, $5::text::date),'YYYY-MM-DD')
+             FROM people_workforce_employments
+             WHERE tenant_id=$1 AND company_id=$2 AND ($3::bigint[] IS NULL OR id=ANY($3))
+               AND status=ANY($4::text[])
+               AND (employment_start IS NULL OR employment_start <= $6::text::date)
+               AND (employment_end IS NULL OR employment_end >= $5::text::date)",
+                &[
+                    &scope.tenant(),
+                    &target.id,
+                    &ids,
+                    &statuses,
+                    &from.to_string(),
+                    &to.to_string(),
+                ],
+            )
+            .await
+            .map_err(Error::from)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.get(0),
+                    row.get::<_, String>(1)
+                        .parse()
+                        .map_err(|_| Error::Internal)?,
+                ))
+            })
+            .collect()
+    }
+
     pub async fn working_dates(
         &self,
         client: &(impl GenericClient + Sync),

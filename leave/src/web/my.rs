@@ -1,27 +1,25 @@
 //! Bilimbi `Leave.Web.MyLive`: current account's balances, requests and ledger.
 use super::{
-    action, dates, quantity, refusal, render, render_date, row, status_badge, submit, text,
-    type_name, unit, Core, Flash, Table,
+    action, dates, quantity, refusal, render, render_date, row, status_badge, text, type_name,
+    unit, Core, Flash, Table,
 };
-use crate::{LeaveError, NewRequest, Request, SelfSummary, REQUESTS_APPROVE, SELF_VIEW};
+use crate::{LeaveError, Request, SelfSummary, REQUESTS_APPROVE, SELF_VIEW};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
-    choices,
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ConfirmDialog, EmptyState, Field, FlashMap, FlexRow, Html, InputKind,
+    params, ConfirmDialog, EmptyState, FlashMap, FlexRow, Html,
 };
 use jiff::civil::Date;
-use rust_decimal::Decimal;
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 fn no_permission() -> String {
     bilibi_ui::forbidden("use leave self-service")
 }
-const INVALID: &str = "Choose an active leave type and valid dates; half days and hours cover a single date, and hours apply only to hour-based types.";
+const INVALID: &str = "Check the leave type, dates and duration.";
 
 #[derive(Template)]
 #[template(path = "my.html")]
@@ -34,8 +32,7 @@ struct View<'a> {
     has_types: bool,
     state: Html,
     balances: Html,
-    fields: Vec<Field>,
-    actions: Html,
+    booking: Html,
     requests: Html,
     history: Html,
     confirm: Html,
@@ -51,8 +48,7 @@ pub(super) struct My {
     requests: Vec<Request>,
     user: i64,
     today: Option<Date>,
-    form: HashMap<String, String>,
-    request_key: String,
+    draft: super::booking::Draft,
     pending: Option<(i64, i64)>,
     balances_table: Table,
     requests_table: Table,
@@ -72,8 +68,7 @@ impl My {
             requests: vec![],
             user: 0,
             today: None,
-            form: HashMap::new(),
-            request_key: uuid::Uuid::new_v4().to_string(),
+            draft: Default::default(),
             pending: None,
             flash: Flash::default(),
             balances_table: Table::new(
@@ -170,7 +165,9 @@ impl My {
             let company = Self::company(scope).ok_or(LeaveError::NotLinked)?;
             let leave = &self.core.leave;
             Ok::<_, LeaveError>((
-                leave.self_summary(db, scope, company, None).await?,
+                leave
+                    .self_summary(db, scope, company, self.draft.start())
+                    .await?,
                 leave.self_requests(db, scope, company).await?,
                 leave.today(db, scope, company).await?,
             ))
@@ -185,6 +182,11 @@ impl My {
                     self.history_table
                         .load(&summary.entries, |r| r.id.to_string());
                 }
+                if let Some(company) = self.company_id {
+                    self.draft
+                        .preview(&self.core.leave, db, scope, company, &summary.balances)
+                        .await?;
+                }
                 self.summary = Some(summary);
                 self.requests = requests;
                 self.today = Some(today);
@@ -195,7 +197,7 @@ impl My {
                 self.requests.clear();
                 self.today = None;
                 self.pending = None;
-                self.form.clear();
+                self.draft = Default::default();
             }
         }
         Ok(())
@@ -231,51 +233,37 @@ impl My {
             "requests_grid" => self.requests_table.event(payload)?,
             "history_grid" => self.history_table.event(payload)?,
             "dismiss_cancel" => self.pending = None,
+            "preview_request" => {
+                self.draft.read(payload);
+                return Ok(true);
+            }
             "submit_request" | "cancel_request" | "confirm_cancel" => {
                 let Some(company) = self.authorized(db, scope).await? else {
                     return Ok(true);
                 };
                 match kind.as_str() {
                     "submit_request" => {
-                        self.form = [
-                            "leave_type_id",
-                            "starts_on",
-                            "ends_on",
-                            "day_part",
-                            "hours",
-                            "reason",
-                        ]
-                        .iter()
-                        .map(|key| ((*key).into(), text(payload, &format!("request[{key}]"))))
-                        .collect();
-                        let result = match self.input() {
-                            Ok(input) => {
-                                self.core
-                                    .write(
-                                        db,
-                                        scope,
-                                        credential,
-                                        "submit_request",
-                                        "people.leave.request.submit",
-                                        serde_json::json!({
-                                            "company_id": company,
-                                            "leave_type_id": input.leave_type_id,
-                                            "starts_on": input.starts_on.to_string(),
-                                            "ends_on": input.ends_on.to_string(),
-                                            "day_part": input.day_part,
-                                            "hours": input.hours.map(|h| h.to_string()).unwrap_or_default(),
-                                            "reason": input.reason.unwrap_or_default(),
-                                            "request_key": input.request_key,
-                                        }),
-                                    )
-                                    .await
-                            }
-                            Err(error) => Err(error),
-                        };
+                        self.draft.read(payload);
+                        let types = self.core.leave.list_types(db, scope, company).await;
+                        let result =
+                            match types.and_then(|types| self.draft.payload(company, &types)) {
+                                Ok(input) => {
+                                    self.core
+                                        .write(
+                                            db,
+                                            scope,
+                                            credential,
+                                            "submit_request",
+                                            "people.leave.request.submit",
+                                            input,
+                                        )
+                                        .await
+                                }
+                                Err(error) => Err(error),
+                            };
                         match result {
                             Ok(saved) => {
-                                self.form.clear();
-                                self.request_key = uuid::Uuid::new_v4().to_string();
+                                self.draft = Default::default();
                                 if saved["status"] == "booked"
                                     || saved["result"]["status"] == "booked"
                                 {
@@ -340,41 +328,6 @@ impl My {
         }
         Ok(false)
     }
-    fn input(&self) -> crate::Result<NewRequest> {
-        let value = |key| {
-            self.form
-                .get(key)
-                .map(String::as_str)
-                .unwrap_or_default()
-                .trim()
-        };
-        let id =
-            params::positive_id(Some(value("leave_type_id"))).ok_or(LeaveError::InvalidRequest)?;
-        let start = value("starts_on")
-            .parse::<Date>()
-            .map_err(|_| LeaveError::InvalidRequest)?;
-        let mut input = NewRequest::new(id, start, &self.request_key);
-        if !value("ends_on").is_empty() {
-            input.ends_on = value("ends_on")
-                .parse()
-                .map_err(|_| LeaveError::InvalidRequest)?;
-        }
-        let part = value("day_part");
-        if !part.is_empty() {
-            input.day_part = part.to_owned();
-        }
-        if !value("hours").is_empty() {
-            input.hours = Some(
-                value("hours")
-                    .parse::<Decimal>()
-                    .map_err(|_| LeaveError::InvalidRequest)?,
-            );
-        }
-        if !value("reason").is_empty() {
-            input.reason = Some(value("reason").into());
-        }
-        Ok(input)
-    }
     pub(super) fn render(&self) -> Result<String> {
         let note = if self.company_id.is_some() && self.requires_approval && !self.can_approve {
             authorization::approver_sentence(&self.approvers, "leave requests")
@@ -395,8 +348,7 @@ impl My {
             has_types: false,
             state: Html::EMPTY,
             balances: Html::EMPTY,
-            fields: vec![],
-            actions: submit(button_label)?,
+            booking: Html::EMPTY,
             requests: Html::EMPTY,
             history: Html::EMPTY,
             confirm: Html::EMPTY,
@@ -433,9 +385,23 @@ impl My {
                         .slot("opening", Html::text(&quantity(b.opening)))
                         .slot("adjustment", Html::text(&quantity(b.adjustment)))
                         .slot("taken", Html::text(&quantity(b.taken)))
-                        .slot("balance", Html::text(&quantity(b.balance)))
+                        .slot(
+                            "balance",
+                            if b.leave_type.balance_required {
+                                Html::text(&quantity(b.balance))
+                            } else {
+                                Html::text("—")
+                            },
+                        )
                         .slot("pending", Html::text(&quantity(b.pending)))
-                        .slot("available", Html::text(&quantity(b.available)))
+                        .slot(
+                            "available",
+                            if b.leave_type.balance_required {
+                                Html::text(&quantity(b.available))
+                            } else {
+                                Html::text("No limit")
+                            },
+                        )
                 })
                 .collect();
             view.balances = if view.has_types {
@@ -444,7 +410,7 @@ impl My {
                     rows,
                     EmptyState::missing(
                         "No leave types are set up yet.",
-                        "Balances appear after leave types are set up. Ask your administrator.",
+                        "Ask your administrator to add a leave type.",
                     )
                     .id("my-leave-no-types"),
                 )?
@@ -452,12 +418,12 @@ impl My {
                 render(
                     &EmptyState::missing(
                         "No leave types are set up yet.",
-                        "Balances appear after leave types are set up. Ask your administrator.",
+                        "Ask your administrator to add a leave type.",
                     )
                     .id("my-leave-no-types"),
                 )?
             };
-            view.fields = self.fields(&types);
+            view.booking = self.draft.render(&types, None, button_label)?;
             let mut rows = vec![];
             for r in &self.requests {
                 let mut flex = row("leave-request", r.id)
@@ -546,52 +512,6 @@ impl My {
         }
         view.render().map_err(|_| Error::Internal)
     }
-    fn fields(&self, types: &[crate::LeaveType]) -> Vec<Field> {
-        let active: Vec<_> = types.iter().filter(|t| t.status == "active").collect();
-        let options: Vec<_> = active
-            .iter()
-            .map(|t| (format!("{} ({})", t.name, unit(&t.unit)), t.id.to_string()))
-            .collect();
-        if options.is_empty() {
-            return vec![];
-        }
-        let has_hourly = active.iter().any(|t| t.unit == "hour");
-        let field = |key, label| {
-            Field::in_form("request", key)
-                .label(label)
-                .wrapper_class("mb-0")
-                .value(self.form.get(key).cloned().unwrap_or_default())
-        };
-        let mut parts = vec![
-            ("Full days", "full"),
-            ("Morning (half day)", "am"),
-            ("Afternoon (half day)", "pm"),
-        ];
-        if has_hourly {
-            parts.push(("Hours (hour-based types)", "hours"));
-        }
-        let mut fields = vec![
-            field("leave_type_id", "Leave type")
-                .kind(InputKind::Select)
-                .required()
-                .options(choices(&options)),
-            field("starts_on", "From").kind(InputKind::Date).required(),
-            field("ends_on", "To").kind(InputKind::Date),
-            field("day_part", "Duration")
-                .kind(InputKind::Select)
-                .required()
-                .options(choices(&parts)),
-        ];
-        if has_hourly {
-            fields.push(
-                field("hours", "Hours")
-                    .attr("inputmode", "decimal")
-                    .placeholder("Example: 4"),
-            );
-        }
-        fields.push(field("reason", "Reason").attr("maxlength", "500"));
-        fields
-    }
 }
 impl LiveState<Scope, Error> for My {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
@@ -627,18 +547,18 @@ fn entry_label(kind: &str) -> &str {
         other => other,
     }
 }
-fn self_refusal(error: &LeaveError) -> String {
+pub(super) fn self_refusal(error: &LeaveError) -> String {
     match error {
         LeaveError::Unauthorized => no_permission(),
         LeaveError::NotLinked => {
             "Your account is not linked to a working employee in this company.".into()
         }
         LeaveError::InsufficientBalance => {
-            "The available balance does not cover this request.".into()
+            "Choose fewer days or ask your manager to check your balance.".into()
         }
         LeaveError::OverlappingRequest => error.to_string(),
-        LeaveError::NoWorkingDays => "The chosen dates contain no working days.".into(),
-        LeaveError::SpansLeaveYears => "A request must fall within one leave year.".into(),
+        LeaveError::NoWorkingDays => "Choose dates that include a working day.".into(),
+        LeaveError::SpansLeaveYears => "Book each leave year separately.".into(),
         LeaveError::TooFarBack => "The start date is further back than requests may start.".into(),
         LeaveError::YearClosed => "That leave year has been carried forward and is closed.".into(),
         LeaveError::CompanyArchived => "This company is archived and read-only".into(),
