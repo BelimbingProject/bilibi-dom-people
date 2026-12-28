@@ -63,8 +63,12 @@ pub(super) async fn prove(
     check(
         deskless.current_company().is_none()
             && bilibi_authz::holds(&**conn, &deskless, bilibi_people_attendance::SELF_VIEW).await?
-            && !bilibi_authz::holds(&**conn, &deskless, bilibi_people_payroll::VIEW).await?,
-        "A deskless member keeps Staff without acquiring payroll",
+            && !bilibi_authz::holds(&**conn, &deskless, bilibi_people_payroll::VIEW).await?
+            && matches!(
+                attendance.self_days(db, &deskless, company).await,
+                Err(AttendanceError::Unauthorized)
+            ),
+        "Staff alone grants neither payroll nor access to a company without a desk",
     )?;
     let mut actual = conn.query(
         "SELECT capability FROM role_capabilities WHERE tenant_id=$1 AND role_id=$2 AND capability LIKE 'people.%'",
@@ -166,6 +170,13 @@ pub(super) async fn prove(
         .await
         .map_err(fail)?;
     let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
+    check(
+        matches!(
+            attendance.roster(db, manager, 2, day, 1, None).await,
+            Err(AttendanceError::Unauthorized)
+        ),
+        "The manager cannot open a second company's roster without a desk there",
+    )?;
     users.set_desk(db, admin, 2, manager.user(), true).await?;
     let other = registry
         .read(

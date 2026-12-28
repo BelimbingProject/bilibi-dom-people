@@ -17,8 +17,7 @@
 //! refused". A named identity the host sealed as a `Scope` (an inbound
 //! webhook's) is decided by its own declared grants. The capability is evaluated now, by Base Authz, and the company
 //! axis by Core Company's `bilibi_company::authorize_work_target`: an operating
-//! company where the role holds the capability, desk or not. The directory reads
-//! and company choosers still require the actor's desk.
+//! company where the actor holds both the capability and a desk or All desks.
 //!
 //! Self-service operations act on the employee the login account is linked
 //! to *now*. [`Workforce::self_employee`] re-proves the account through
@@ -534,8 +533,7 @@ impl Workforce {
     /// requester never sees themselves listed as their own approver). Ranks
     /// the employee's direct supervisor first, then company-wide reviewers
     /// with a desk in `company_id`, then other company-wide accounts with
-    /// a desk in `company_id`, falling back to live tenant holders without a
-    /// desk there only when the company has no desked approver.
+    /// a desk in `company_id`. Include All desks in the fallback.
     pub async fn approvers(
         &self,
         client: &(impl GenericClient + Sync),
@@ -682,6 +680,13 @@ impl Workforce {
         let mut fallback = Vec::new();
         let mut fallback_people = Vec::new();
         for uid in live {
+            match bilibi_user::UserService::assignable_in_company_on(client, scope, company.id, uid)
+                .await
+            {
+                Ok(()) => {}
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error.into()),
+            }
             let Ok(identity) = self
                 .authentication
                 .account_identity(client, scope, uid)
