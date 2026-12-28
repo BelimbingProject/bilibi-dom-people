@@ -614,6 +614,22 @@ pub(crate) async fn run(
             Err(Error::Forbidden)
         ),
     )?;
+    crate::training::set_company_zone(db, services, admin, "Asia/Kuala_Lumpur").await?;
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION fixture_pc2_decision_time() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               NEW.decided_at := TIMESTAMP '2025-01-10 18:00:00';
+               RETURN NEW;
+             END $$;
+             CREATE TRIGGER fixture_pc2_decision_time
+             BEFORE UPDATE OF status ON people_claim_submissions
+             FOR EACH ROW WHEN (NEW.tenant_id = {} AND NEW.company_id = {COMPANY}
+                                AND OLD.status = 'submitted' AND NEW.status = 'approved')
+             EXECUTE FUNCTION fixture_pc2_decision_time()",
+            staff.tenant()
+        ))
+        .await?;
     crate::claim_review::vote(
         db,
         services,
@@ -846,6 +862,13 @@ pub(crate) async fn run(
         None,
     )
     .await?;
+    client
+        .batch_execute(
+            "DROP TRIGGER fixture_pc2_decision_time ON people_claim_submissions;
+             DROP FUNCTION fixture_pc2_decision_time()",
+        )
+        .await?;
+    crate::training::set_company_zone(db, services, admin, "UTC").await?;
     let batch = saved(
         "create USD hand off",
         claims
@@ -1105,6 +1128,30 @@ pub(crate) async fn run(
             && events[0].get::<_, String>("name") == bilibi_people_claims::REQUEST_APPROVED
             && events[1].get::<_, String>("name") == bilibi_people_claims::REQUEST_REIMBURSED,
     )?;
+    let company_day = "2025-01-11";
+    ensure(
+        "approval and batch payment report the company day of the decision",
+        events.iter().all(|event| {
+            event.get::<_, serde_json::Value>("payload")["approval_date"] == company_day
+        }),
+    )?;
+    let individual_payment: serde_json::Value = client
+        .query_one(
+            "SELECT payload FROM base_events WHERE publisher='people/claims' AND subject=$1 AND name=$2",
+            &[
+                &format!("claim:{}", manager_claim.id),
+                &bilibi_people_claims::REQUEST_REIMBURSED,
+            ],
+        )
+        .await?
+        .get("payload");
+    ensure(
+        "individual payment reports the original company day after a time zone change",
+        individual_payment["approval_date"] == company_day,
+    )?;
+    let zone = crate::zone();
+    crate::training::set_company_zone(db, services, admin, zone.iana_name().unwrap_or("UTC"))
+        .await?;
     let payload = events[0].get::<_, serde_json::Value>("payload");
     ensure(
         "exact event amount and category",

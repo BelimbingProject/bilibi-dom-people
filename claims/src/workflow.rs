@@ -503,13 +503,28 @@ impl Claims {
         company: i64,
         request: &Request,
     ) -> Result<()> {
-        let category=tx.sql().query_one("SELECT c.code FROM people_claim_catalog_types t JOIN people_claim_catalog_groups c ON c.tenant_id=t.tenant_id AND c.company_id=t.company_id AND c.id=t.category_id WHERE t.tenant_id=$1 AND t.company_id=$2 AND t.id=$3", &[&scope.tenant(),&company,&request.claim_type_id]).await.map_err(Error::from)?.get::<_,String>(0);
+        let facts = tx
+            .sql()
+            .query_one(
+                "SELECT c.code, to_char(r.approval_date, 'YYYY-MM-DD') AS approval_date
+                 FROM people_claim_submissions r
+                 JOIN people_claim_catalog_types t
+                   ON t.tenant_id=r.tenant_id AND t.company_id=r.company_id AND t.id=r.claim_type_id
+                 JOIN people_claim_catalog_groups c
+                   ON c.tenant_id=t.tenant_id AND c.company_id=t.company_id AND c.id=t.category_id
+                 WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3",
+                &[&scope.tenant(), &company, &request.id],
+            )
+            .await
+            .map_err(Error::from)?;
+        let category: String = facts.get("code");
+        let approval_date: String = facts.get("approval_date");
         let name = if request.status == "approved" {
             REQUEST_APPROVED
         } else {
             REQUEST_REIMBURSED
         };
-        let mut payload = json!({"company_id":company,"claim_id":request.id,"reference":format!("CLM-{}",request.id),"currency":request.currency,"approved_amount":money::text(request.approved_amount),"approval_date":request.decided_at.as_deref().map(|s|&s[..10]),"category_code":category});
+        let mut payload = json!({"company_id":company,"claim_id":request.id,"reference":format!("CLM-{}",request.id),"currency":request.currency,"approved_amount":money::text(request.approved_amount),"approval_date":approval_date,"category_code":category});
         if request.status == "reimbursed" {
             payload["reimbursed_at"] = json!(request.reimbursed_at);
             payload["payment_reference"] = json!(request.payment_reference);
