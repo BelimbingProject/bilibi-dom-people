@@ -41,7 +41,7 @@ inventory::submit! {
             bilibi_authz::CapabilityDefinition::tenant(EVALUATION_POLICY_MANAGE),bilibi_authz::CapabilityDefinition::tenant(EVALUATION_REMINDERS_MANAGE),
         ], roles: &[
             bilibi_authz::RoleDefinition::extension("tenant_owner", &[EFFECTIVENESS_VIEW, EVALUATION_SUBMIT, EFFECTIVENESS_ANSWER, EFFECTIVENESS_SUMMARY_VIEW, EVALUATION_POLICY_MANAGE, EVALUATION_REMINDERS_MANAGE]),
-            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[EFFECTIVENESS_SUMMARY_VIEW, EVALUATION_POLICY_MANAGE, EVALUATION_REMINDERS_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[EFFECTIVENESS_VIEW, EFFECTIVENESS_SUMMARY_VIEW, EVALUATION_POLICY_MANAGE, EVALUATION_REMINDERS_MANAGE]),
             bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[EFFECTIVENESS_VIEW, EFFECTIVENESS_ANSWER]),
             bilibi_authz::RoleDefinition::staff(&[EVALUATION_SUBMIT]),
         ], system_principals: &[],

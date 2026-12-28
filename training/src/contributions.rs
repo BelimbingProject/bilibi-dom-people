@@ -134,7 +134,8 @@ inventory::submit! {
         ],
         roles: &[
             bilibi_authz::RoleDefinition::extension("tenant_owner", &[COURSES_VIEW, COURSES_MANAGE, SESSIONS_VIEW, SESSIONS_MANAGE, RECORDS_WORKSPACE_VIEW, RECORDS_VIEW, RECORDS_MANAGE, EVIDENCE_MANAGE, RETENTION_MANAGE]),
-            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[COURSES_VIEW, COURSES_MANAGE, SESSIONS_VIEW, SESSIONS_MANAGE, RECORDS_VIEW, RECORDS_MANAGE, EVIDENCE_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::HR_ROLE, &[COURSES_VIEW, COURSES_MANAGE, SESSIONS_VIEW, SESSIONS_MANAGE, RECORDS_WORKSPACE_VIEW, RECORDS_VIEW, RECORDS_MANAGE, EVIDENCE_MANAGE]),
+            bilibi_authz::RoleDefinition::extension(bilibi_people_workforce::PEOPLE_MANAGER_ROLE, &[RECORDS_WORKSPACE_VIEW]),
             bilibi_authz::RoleDefinition::staff(&[RECORDS_WORKSPACE_VIEW]),
         ],
         system_principals: &[],

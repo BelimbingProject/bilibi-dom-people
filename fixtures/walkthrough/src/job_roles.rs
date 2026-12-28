@@ -213,6 +213,51 @@ pub(super) async fn prove(
             && !bilibi_authz::holds(&**conn, &hr, "people.employees.review").await?,
         "HR maintains records and policy without claim review, budget approval, evidence purge or approving employee changes",
     )?;
+    grants
+        .assign_role(db, admin, hr.user(), staff_role, false)
+        .await?;
+    let effectiveness = registry
+        .read(db, &hr, "people.training.effectiveness.get", &json!({}))
+        .await
+        .map_err(fail)?;
+    registry
+        .read(db, &hr, "people.training.attendance.list", &json!({}))
+        .await
+        .map_err(fail)?;
+    check(
+        effectiveness["result"]["reviews"].is_null()
+            && effectiveness["result"]["settings"].is_object()
+            && effectiveness["result"]["summaries"].is_array()
+            && bilibi_authz::holds(
+                &**conn,
+                &hr,
+                bilibi_people_training::RECORDS_WORKSPACE_VIEW,
+            )
+            .await?
+            && !bilibi_authz::holds(
+                &**conn,
+                &hr,
+                bilibi_people_training::EFFECTIVENESS_ANSWER,
+            )
+            .await?,
+        "HR reaches training records and effectiveness policy without Staff or manager answer rights",
+    )?;
+    grants
+        .assign_role(db, admin, manager.user(), staff_role, false)
+        .await?;
+    let manager_records_workspace = bilibi_authz::holds(
+        &**conn,
+        manager,
+        bilibi_people_training::RECORDS_WORKSPACE_VIEW,
+    )
+    .await?;
+    grants
+        .assign_role(db, admin, manager.user(), staff_role, true)
+        .await?;
+    check(
+        manager_records_workspace,
+        "People manager reaches the training records workspace without Staff",
+    )?;
     let day = jiff::civil::date(2027, 1, 4);
     for actor in [staff, &hr, &pay] {
         check(

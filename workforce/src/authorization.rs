@@ -531,9 +531,9 @@ impl Workforce {
     /// Display names of live staff who can act with `capability` in
     /// `company_id`, excluding `exclude_user` and `exclude_employee` (so a
     /// requester never sees themselves listed as their own approver). Ranks
-    /// the employee's direct supervisor first, then company-wide reviewers
-    /// with a desk in `company_id`, then other company-wide accounts with
-    /// a desk in `company_id`. Include All desks in the fallback.
+    /// the employee's direct supervisor first, then company-wide working
+    /// employees, then other company-wide accounts, covering both company
+    /// desks and All desks.
     pub async fn approvers(
         &self,
         client: &(impl GenericClient + Sync),
@@ -543,6 +543,9 @@ impl Workforce {
         exclude_user: Option<i64>,
         exclude_employee: Option<i64>,
     ) -> Result<Vec<String>> {
+        const LIVE_BATCH: usize = 100;
+        const ALL_DESKS_LIMIT: usize = 10;
+
         let company = summary(client, scope, company_id)
             .await?
             .filter(|c| !c.archived)
@@ -572,6 +575,13 @@ impl Workforce {
                 Vec::new(),
             ),
         };
+        let direct_supervisor_person = match supervisors.first() {
+            Some(&sup_id) => crate::employments::find(client, scope.tenant(), company.id, sup_id)
+                .await?
+                .map(|row| row.employment.person_id)
+                .filter(|&pid| Some(pid) != exclude_person),
+            None => None,
+        };
         let mut holders = std::collections::BTreeSet::new();
         let mut after = 0;
         for _ in 0..4 {
@@ -597,26 +607,157 @@ impl Workforce {
                 .await?
                 .into_iter()
                 .collect();
-        let desked: Vec<_> =
-            bilibi_user::UserService::list_company_accounts_on(client, scope, company.id)
-                .await?
-                .into_iter()
-                .filter_map(|account| {
-                    let person = account.person?;
-                    (holders.contains(&account.id) && Some(person.get()) != exclude_person)
-                        .then_some((account, person))
-                })
-                .collect();
-        if !desked.is_empty() {
-            let mut person_ids = Vec::new();
-            for (_, person) in &desked {
-                let pid = person.get();
-                if !person_ids.contains(&pid) && person_ids.len() < crate::LOOKUP_LIMIT {
-                    person_ids.push(pid);
+        let company_accounts =
+            bilibi_user::UserService::list_company_accounts_on(client, scope, company.id).await?;
+        let mut desked_ids = std::collections::BTreeSet::new();
+        let mut candidates = Vec::new();
+        let mut seen_people = std::collections::BTreeSet::new();
+        let mut found_direct_supervisor = false;
+        for account in company_accounts {
+            desked_ids.insert(account.id);
+            if !holders.contains(&account.id) {
+                continue;
+            }
+            let pid = account.person.map(|p| p.get());
+            if exclude_person.is_some() && pid == exclude_person {
+                continue;
+            }
+            let is_direct = pid.is_some() && pid == direct_supervisor_person;
+            if !is_direct && !wide.contains(&account.id) {
+                continue;
+            }
+            if let Some(id) = pid {
+                if !seen_people.insert(id) {
+                    continue;
                 }
             }
-            let person_names =
-                crate::directory::names(client, scope, &self.directory, &person_ids).await?;
+            if is_direct {
+                found_direct_supervisor = true;
+            }
+            candidates.push((account.id, pid, account.name, true));
+        }
+
+        let wide_remaining: Vec<i64> = holders
+            .intersection(&wide)
+            .copied()
+            .filter(|id| !desked_ids.contains(id))
+            .collect();
+        let mut all_desks_wide = 0_usize;
+        for batch in wide_remaining.chunks(LIVE_BATCH) {
+            if all_desks_wide >= ALL_DESKS_LIMIT
+                && (direct_supervisor_person.is_none() || found_direct_supervisor)
+            {
+                break;
+            }
+            let live = self.authentication.live_staff(client, scope, batch).await?;
+            for uid in live {
+                let need_supervisor =
+                    direct_supervisor_person.is_some() && !found_direct_supervisor;
+                if all_desks_wide >= ALL_DESKS_LIMIT && !need_supervisor {
+                    break;
+                }
+                match bilibi_user::UserService::assignable_in_company_on(
+                    client, scope, company.id, uid,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(Error::NotFound) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+                let Ok(identity) = self
+                    .authentication
+                    .account_identity(client, scope, uid)
+                    .await
+                else {
+                    continue;
+                };
+                let pid = identity.person.map(|p| p.get());
+                if exclude_person.is_some() && pid == exclude_person {
+                    continue;
+                }
+                let is_direct = pid.is_some() && pid == direct_supervisor_person;
+                if !is_direct && all_desks_wide >= ALL_DESKS_LIMIT {
+                    continue;
+                }
+                if pid.is_none() && identity.name.trim().is_empty() {
+                    continue;
+                }
+                if let Some(id) = pid {
+                    if !seen_people.insert(id) {
+                        continue;
+                    }
+                }
+                if is_direct {
+                    found_direct_supervisor = true;
+                } else {
+                    all_desks_wide += 1;
+                }
+                candidates.push((uid, pid, identity.name, false));
+            }
+        }
+
+        if let Some(sup_pid) = direct_supervisor_person.filter(|_| !found_direct_supervisor) {
+            let supervisor_remaining: Vec<i64> = holders
+                .difference(&wide)
+                .copied()
+                .filter(|id| !desked_ids.contains(id))
+                .collect();
+            'find_supervisor: for batch in supervisor_remaining.chunks(LIVE_BATCH) {
+                let live = self.authentication.live_staff(client, scope, batch).await?;
+                for uid in live {
+                    match bilibi_user::UserService::assignable_in_company_on(
+                        client, scope, company.id, uid,
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(Error::NotFound) => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                    let Ok(identity) = self
+                        .authentication
+                        .account_identity(client, scope, uid)
+                        .await
+                    else {
+                        continue;
+                    };
+                    if identity.person.map(|p| p.get()) == Some(sup_pid) {
+                        if seen_people.insert(sup_pid) {
+                            candidates.push((uid, Some(sup_pid), identity.name, false));
+                        }
+                        break 'find_supervisor;
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut person_ids = Vec::new();
+        if let Some(sup_pid) = direct_supervisor_person.filter(|&sup_pid| {
+            candidates
+                .iter()
+                .any(|(_, pid, _, _)| *pid == Some(sup_pid))
+        }) {
+            person_ids.push(sup_pid);
+        }
+        for (_, pid, _, _) in &candidates {
+            if let Some(id) = *pid {
+                if !person_ids.contains(&id) && person_ids.len() < crate::LOOKUP_LIMIT {
+                    person_ids.push(id);
+                }
+            }
+        }
+        let person_names = if person_ids.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            crate::directory::names(client, scope, &self.directory, &person_ids).await?
+        };
+        let mut employments_by_person: std::collections::HashMap<i64, Vec<i64>> =
+            std::collections::HashMap::new();
+        if !person_ids.is_empty() {
             let rows = client
                 .query(
                     "SELECT person_id, id FROM people_workforce_employments \
@@ -626,103 +767,37 @@ impl Workforce {
                 )
                 .await
                 .map_err(Error::from)?;
-            let mut employments_by_person: std::collections::HashMap<i64, Vec<i64>> =
-                std::collections::HashMap::new();
             for row in rows {
                 employments_by_person
                     .entry(row.get(0))
                     .or_default()
                     .push(row.get(1));
             }
-            let mut ranked = Vec::new();
-            let mut seen_people = std::collections::BTreeSet::new();
-            for (account, person) in &desked {
-                let pid = person.get();
-                let emp_ids = employments_by_person
-                    .get(&pid)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let sup_rank = supervisors.iter().position(|sup| emp_ids.contains(sup));
-                if (sup_rank != Some(0) && !wide.contains(&account.id)) || !seen_people.insert(pid)
-                {
-                    continue;
-                }
-                let (tier, order) = match sup_rank {
-                    Some(index) => (0_u8, index),
-                    None if !emp_ids.is_empty() => (1, 0),
-                    None => (2, 0),
-                };
-                let label = person_names
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| account.name.clone());
-                let trimmed = label.trim().to_owned();
-                if !trimmed.is_empty() {
-                    ranked.push((tier, order, trimmed.to_lowercase(), pid, trimmed));
-                }
-            }
-            ranked.sort();
-            let mut out = Vec::with_capacity(ranked.len());
-            for (_, _, _, _, name) in ranked {
-                if !out.contains(&name) {
-                    out.push(name);
-                }
-            }
-            if !out.is_empty() {
-                return Ok(out);
-            }
         }
-        let candidates: Vec<i64> = holders.intersection(&wide).copied().take(10).collect();
-        let live = self
-            .authentication
-            .live_staff(client, scope, &candidates)
-            .await?;
-        let mut fallback = Vec::new();
-        let mut fallback_people = Vec::new();
-        for uid in live {
-            match bilibi_user::UserService::assignable_in_company_on(client, scope, company.id, uid)
-                .await
-            {
-                Ok(()) => {}
-                Err(Error::NotFound) => continue,
-                Err(error) => return Err(error.into()),
-            }
-            let Ok(identity) = self
-                .authentication
-                .account_identity(client, scope, uid)
-                .await
-            else {
-                continue;
+        let mut ranked = Vec::with_capacity(candidates.len());
+        for (uid, pid, account_name, is_desked) in candidates {
+            let emp_ids = pid
+                .and_then(|id| employments_by_person.get(&id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let sup_rank = supervisors.iter().position(|sup| emp_ids.contains(sup));
+            let (tier, order) = match sup_rank {
+                Some(index) => (0_u8, index),
+                None if !emp_ids.is_empty() => (1, 0),
+                None if is_desked => (2, 0),
+                None => (3, 0),
             };
-            let pid = identity.person.map(|p| p.get());
-            if exclude_person.is_some() && pid == exclude_person {
-                continue;
+            let label = pid
+                .and_then(|id| person_names.get(&id).cloned())
+                .unwrap_or(account_name);
+            let trimmed = label.trim().to_owned();
+            if !trimmed.is_empty() {
+                ranked.push((tier, order, trimmed.to_lowercase(), uid, trimmed));
             }
-            if let Some(id) = pid {
-                if !fallback_people.contains(&id) {
-                    fallback_people.push(id);
-                }
-            }
-            fallback.push((uid, pid, identity.name));
         }
-        let person_names = if fallback_people.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            crate::directory::names(client, scope, &self.directory, &fallback_people).await?
-        };
-        let mut names: Vec<(String, i64, String)> = fallback
-            .into_iter()
-            .filter_map(|(uid, pid, account_name)| {
-                let label = pid
-                    .and_then(|id| person_names.get(&id).cloned())
-                    .unwrap_or(account_name);
-                let trimmed = label.trim().to_owned();
-                (!trimmed.is_empty()).then(|| (trimmed.to_lowercase(), uid, trimmed))
-            })
-            .collect();
-        names.sort();
-        let mut out = Vec::with_capacity(names.len());
-        for (_, _, name) in names {
+        ranked.sort();
+        let mut out = Vec::with_capacity(ranked.len());
+        for (_, _, _, _, name) in ranked {
             if !out.contains(&name) {
                 out.push(name);
             }

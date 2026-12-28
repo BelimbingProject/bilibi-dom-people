@@ -144,9 +144,6 @@ impl Performance {
         self.guard(tx, scope, company, KPIS_REVIEW).await?;
         let mut w = crate::access::write(tx, scope, company);
         let prior: Target = store::get(w.tx.sql(), scope, company, T::Target, id).await?;
-        if prior.status != "proposed" {
-            return Err(PerformanceError::NotPending);
-        }
         self.independent(
             &w,
             scope,
@@ -168,6 +165,9 @@ impl Performance {
                 .await?
         {
             return Err(PerformanceError::OutOfReach);
+        }
+        if prior.status != "proposed" {
+            return Err(PerformanceError::NotPending);
         }
         let note = v::reason(note)?;
         store::transition(

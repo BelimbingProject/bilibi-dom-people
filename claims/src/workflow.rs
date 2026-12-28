@@ -399,18 +399,21 @@ impl Claims {
         writable(tx.sql(), scope, company_id).await?;
         authorization::authorize(tx.sql(), scope, company_id, capability).await?;
         let unlocked = requests::find(tx.sql(), scope.tenant(), company_id, id, false).await?;
-        if unlocked.status != from {
-            return Err(ClaimsError::NotDecidable);
-        }
         let legacy_review = matches!(decision, Decision::Approve(_) | Decision::Reject(_));
-        if legacy_review && (unlocked.approval_pending || unlocked.approval_request.is_some()) {
-            return Err(ClaimsError::NotDecidable);
-        }
         let payment = if legacy_review {
             self.refuse_own(tx, scope, company_id, &unlocked, capability)
                 .await?;
+            if unlocked.status != from
+                || unlocked.approval_pending
+                || unlocked.approval_request.is_some()
+            {
+                return Err(ClaimsError::NotDecidable);
+            }
             None
         } else {
+            if unlocked.status != from {
+                return Err(ClaimsError::NotDecidable);
+            }
             let requires_approval = self
                 .requires_approval_on(tx.sql(), scope, company_id)
                 .await?;
