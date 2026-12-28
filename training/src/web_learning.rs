@@ -669,6 +669,11 @@ impl Learning {
             _ => None,
         });
         self.employees = self.training.learner_names(db, scope, company, ids).await?;
+        if self.task == Task::My {
+            self.list
+                .filters
+                .insert("employee_id".into(), String::new());
+        }
         if self.task.kind() == "request" {
             let employee =
                 params::positive_id(self.list.filters.get("employee_id").map(String::as_str));
@@ -1527,10 +1532,21 @@ impl Learning {
             table.caption = self.task.title();
             table.zoom = self.columns.zoom;
             table.suggestions = self.columns.flex_suggestions();
-            table.empty = Some(TableEmpty::State(EmptyState::missing(
-                "No learning records yet",
-                "Choose a company and add a request, plan or budget when you have the required access.",
-            )));
+            let empty = match self.task {
+                Task::My if self.can_create() && self.list.filters["status"].is_empty() => EmptyState::missing(
+                    "No learning requests yet",
+                    "Choose Add request to propose training.",
+                ),
+                Task::My | Task::Team | Task::Requests if !self.list.filters["status"].is_empty() => {
+                    EmptyState::missing("No matching requests", "Check the request status filter.")
+                }
+                Task::My | Task::Team | Task::Requests => EmptyState::missing("No requests to show", ""),
+                _ => EmptyState::missing(
+                    "No learning records yet",
+                    "Choose a company and add a request, plan or budget when you have the required access.",
+                ),
+            };
+            table.empty = Some(TableEmpty::State(empty));
             table_html = render(&table)?;
         }
         if self.record.is_some() {
@@ -1604,26 +1620,30 @@ impl Learning {
             if self.can(REQUESTS_VIEW) {
                 audiences.push(Choice::new("Company", "hr"));
             }
-            controls.push(bilibi_ui::ToolbarControl::select(
-                "learning-audience",
-                "audience",
-                "Audience",
-                &self.list.filters["audience"],
-                audiences,
-            ));
-            controls.push(bilibi_ui::ToolbarControl::select(
-                "learning-employee",
-                "employee_id",
-                "Employee",
-                &self.list.filters["employee_id"],
-                std::iter::once(Choice::new("All employees", ""))
-                    .chain(
-                        self.employees
-                            .iter()
-                            .map(|(id, name)| Choice::new(name, id.to_string())),
-                    )
-                    .collect(),
-            ));
+            if audiences.len() > 1 {
+                controls.push(bilibi_ui::ToolbarControl::select(
+                    "learning-audience",
+                    "audience",
+                    "Audience",
+                    &self.list.filters["audience"],
+                    audiences,
+                ));
+            }
+            if self.task != Task::My {
+                controls.push(bilibi_ui::ToolbarControl::select(
+                    "learning-employee",
+                    "employee_id",
+                    "Employee",
+                    &self.list.filters["employee_id"],
+                    std::iter::once(Choice::new("All employees", ""))
+                        .chain(
+                            self.employees
+                                .iter()
+                                .map(|(id, name)| Choice::new(name, id.to_string())),
+                        )
+                        .collect(),
+                ));
+            }
             controls.push(bilibi_ui::ToolbarControl::select(
                 "learning-status",
                 "status",
