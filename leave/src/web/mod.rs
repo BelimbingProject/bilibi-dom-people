@@ -294,7 +294,7 @@ fn type_name(types: &[crate::LeaveType], id: i64) -> &str {
         .find(|t| t.id == id)
         .map_or("Leave", |t| &t.name)
 }
-fn render_date(date: jiff::civil::Date) -> String {
+pub(super) fn render_date(date: jiff::civil::Date) -> String {
     bilibi_datetime::DisplayContext::anonymous().render_date(date)
 }
 pub(crate) fn dates(request: &crate::Request) -> String {

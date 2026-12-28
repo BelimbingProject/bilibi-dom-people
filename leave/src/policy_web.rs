@@ -2,6 +2,7 @@
 //! entitlement versions, grants and operator-delegated carry-forward.
 //! The facade owns each business rule. Selections awaiting confirmation
 //! live here, never in the confirmation event's untrusted payload.
+mod balances;
 use crate::{
     CarryForwardSkipped, Leave, LeaveError, LeaveType, NewPolicy, Policy, RequestRules, Rules,
     POLICIES_MANAGE,
@@ -120,12 +121,12 @@ impl Page<Scope, Error> for PoliciesPage {
 #[template(path = "policies.html")]
 struct View<'a> {
     flash: FlashMap<'a>,
-    subtitle: String,
+    tabs: Html,
     chooser: Html,
     state: Html,
     available: bool,
     sections: Vec<Html>,
-    versions: Html,
+
     confirmation: Html,
 }
 #[derive(Template)]
@@ -173,7 +174,16 @@ impl Table {
                     .iter()
                     .map(|(id, label)| {
                         let column = BuiltinColumn::new(id, label);
-                        if ["version", "entitlement", "cap", "year"].contains(id) {
+                        if [
+                            "version",
+                            "entitlement",
+                            "cap",
+                            "year",
+                            "pending",
+                            "available",
+                        ]
+                        .contains(id)
+                        {
                             column.right()
                         } else {
                             column
@@ -230,6 +240,9 @@ enum Pending {
     },
 }
 struct Policies {
+    tab: String,
+    balances: balances::Balances,
+    calendar: Option<String>,
     core: Arc<Core>,
     company_id: Option<i64>,
     initialized: bool,
@@ -249,9 +262,47 @@ struct Policies {
     flash: Option<(StatusKind, String)>,
 }
 impl Policies {
+    fn tab(query: &HashMap<String, String>) -> String {
+        match query.get("tab").map(String::as_str) {
+            Some(t @ ("rules" | "balances" | "year")) => t.into(),
+            _ => "types".into(),
+        }
+    }
+    fn tabs(&self) -> Result<Html> {
+        let tabs = [
+            ("types", "Types and entitlements"),
+            ("balances", "Balances"),
+            ("rules", "Working days"),
+            ("year", "Leave year"),
+        ];
+        let addresses = tabs
+            .iter()
+            .map(|(key, _)| {
+                let mut q = HashMap::from([("tab".into(), key.to_string())]);
+                if let Some(id) = self.company_id {
+                    q.insert("company_id".into(), id.to_string());
+                }
+                params::address("/people/leave/policies", &q)
+            })
+            .collect::<Vec<_>>();
+        render(&bilibi_ui::Tabs {
+            id: "leave-policy-tabs",
+            label: "Leave policies",
+            tabs: tabs
+                .iter()
+                .zip(&addresses)
+                .map(|((k, title), url)| bilibi_ui::Tab::patch(url, title, self.tab == *k))
+                .collect(),
+            ..Default::default()
+        })
+    }
+
     fn new(core: Arc<Core>, query: &HashMap<String, String>) -> Result<Self> {
         Ok(Self {
             core,
+            balances: balances::Balances::new(query)?,
+            tab: Self::tab(query),
+            calendar: None,
             company_id: params::positive_id(query.get("company_id").map(String::as_str)),
             initialized: false,
             companies: vec![],
@@ -282,13 +333,13 @@ impl Policies {
             )?,
             policies_table: Table::new(
                 "leave-policy-versions",
-                "Entitlement policy versions",
+                "Entitlements",
                 "policies_grid",
                 &[
                     ("type", "Leave type"),
                     ("version", "Version"),
-                    ("from", "Effective from"),
-                    ("to", "Effective to"),
+                    ("from", "Starts on"),
+                    ("to", "Ends on"),
                     ("entitlement", "Entitlement per year"),
                     ("cap", "Carry-forward cap"),
                 ],
@@ -327,7 +378,11 @@ impl Policies {
         };
         if !self.initialized {
             if !self.companies.iter().any(|c| Some(c.id) == self.company_id) {
-                self.company_id = self.companies.first().map(|c| c.id);
+                self.company_id = scope
+                    .current_company()
+                    .map(|id| id.get())
+                    .filter(|id| self.companies.iter().any(|c| c.id == *id))
+                    .or_else(|| self.companies.first().map(|c| c.id));
             }
             self.initialized = true;
         }
@@ -343,6 +398,8 @@ impl Policies {
             .find(|c| Some(c.id) == self.company_id)
     }
     fn clear_records(&mut self) {
+        self.balances.clear();
+        self.calendar = None;
         self.rules = None;
         self.request_rules = None;
         self.types.clear();
@@ -367,6 +424,18 @@ impl Policies {
             let policies = leave.list_policies(db, scope, company_id).await?;
             let today = leave.today(db, scope, company_id).await?;
             let year = rules.leave_year(today);
+            if self.tab == "balances" {
+                self.balances
+                    .load(db, scope, leave, company_id, year, rules)
+                    .await?;
+            }
+            if self.tab == "rules" {
+                let client = db.get().await.map_err(Error::from)?;
+                self.calendar = match leave.calendar_code(&**client, scope, company_id).await? {
+                    Some(code) => Some(leave.calendars.check(&**client, scope, &code).await?.name),
+                    None => None,
+                };
+            }
             let carried = leave
                 .carried_forward_count(db, scope, company_id, year - 1)
                 .await?;
@@ -471,6 +540,11 @@ impl Policies {
             self.pending = None;
             self.flash = Some((StatusKind::Error, bilibi_ui::forbidden(FORBIDDEN_ACTION)));
             return Ok(());
+        }
+        if self.tab == "balances" {
+            return self
+                .balance_event(db, scope, credential, company_id, kind, payload)
+                .await;
         }
         // Forms have a small fixed vocabulary. Keep overlong strings intact so
         // the facade refuses them rather than treating a dropped cap as empty.
@@ -663,9 +737,16 @@ impl Policies {
                 "Choose a month for the leave year.",
             ),
             "save_request_rules" => {
-                let weekdays: Vec<i32> = (1..=7)
-                    .filter(|day| value(v, &format!("weekday_{day}")) == "true")
-                    .collect();
+                let weekdays: Vec<i32> = if self.calendar.is_some() {
+                    self.request_rules
+                        .as_ref()
+                        .map(|r| r.working_weekdays.clone())
+                        .unwrap_or_default()
+                } else {
+                    (1..=7)
+                        .filter(|day| value(v, &format!("weekday_{day}")) == "true")
+                        .collect()
+                };
                 (
                     self.core
                         .submit(
@@ -759,7 +840,7 @@ impl Policies {
                     }
                     Err(error) => Err(error),
                 };
-                (result, "Policy version added.".into(), "Choose an active leave type, a start date, an entitlement of 0 to 9999.99 and an optional carry-forward cap in the same range.")
+                (result, "Entitlement added.".into(), "Choose an active leave type, a start date, an entitlement of 0 to 9999.99 and an optional carry-forward cap in the same range.")
             }
             "grant" => {
                 let result = self
@@ -776,19 +857,45 @@ impl Policies {
                         }),
                     )
                     .await;
-                let success = result
-                    .as_ref()
-                    .ok()
-                    .map(|value| {
-                        let counts = &value["result"];
-                        format!(
-                        "{} granted, {} already granted, {} skipped for a carried-forward year.",
-                        counts["granted"].as_u64().unwrap_or(0),
-                        counts["existing"].as_u64().unwrap_or(0),
-                        counts["closed"].as_u64().unwrap_or(0)
-                    )
-                    })
-                    .unwrap_or_default();
+                let mut success = String::new();
+                if let Ok(value) = &result {
+                    let counts = value.get("result").unwrap_or(value);
+                    let granted = counts["granted"].as_u64().unwrap_or(0);
+                    let existing = counts["existing"].as_u64().unwrap_or(0);
+                    let closed = counts["closed"].as_u64().unwrap_or(0);
+                    let year = integer(v, "leave_year");
+                    if granted == 0 {
+                        self.flash = Some(if existing + closed > 0 {
+                            (StatusKind::Info,format!("Leave year {year} has {existing} existing balances and {closed} closed balances."))
+                        } else if let Some((_, end)) = self
+                            .rules
+                            .and_then(|r| r.year_range(year).ok())
+                            .filter(|(_, end)| {
+                                !self.policies.iter().any(|p| {
+                                    p.effective_from <= *end
+                                        && self.types.iter().any(|t| {
+                                            t.id == p.leave_type_id && t.status == "active"
+                                        })
+                                })
+                            })
+                        {
+                            (
+                                StatusKind::Error,
+                                format!(
+                                    "For leave year {year}, add an entitlement starting by {}.",
+                                    crate::web::render_date(end)
+                                ),
+                            )
+                        } else {
+                            (
+                                StatusKind::Error,
+                                format!("Check which employees worked in leave year {year}."),
+                            )
+                        });
+                        return;
+                    }
+                    success = format!("Granted {granted} entitlements for {year}.");
+                }
                 (
                     result.map(|_| ()),
                     success,
@@ -830,38 +937,40 @@ impl Policies {
         if let Some((kind, message)) = &self.flash {
             match kind {
                 StatusKind::Success => flash.success = message,
+                StatusKind::Info => flash.info = message,
                 _ => flash.error = message,
             }
         }
         let company = self.company();
-        let chooser = if self.companies.is_empty() {
-            Html::EMPTY
-        } else {
-            let options: Vec<_> = self
-                .companies
-                .iter()
-                .map(|c| (c.name.clone(), c.id.to_string()))
-                .collect();
-            form(
-                "leave-company-form",
-                "select_company",
-                vec![Field::named("company_id")
-                    .id("leave-company")
-                    .label("Company")
-                    .kind(InputKind::Select)
-                    .options(choices(&options))
-                    // A removed target must not look like the first remaining company.
-                    .prompt(if company.is_none() {
-                        "Choose a company"
-                    } else {
-                        ""
-                    })
-                    .value(company.map(|c| c.id.to_string()).unwrap_or_default())],
-                "Choose company",
-                false,
-                true,
-            )?
-        };
+        let chooser =
+            if self.companies.is_empty() || (self.companies.len() == 1 && company.is_some()) {
+                Html::EMPTY
+            } else {
+                let options: Vec<_> = self
+                    .companies
+                    .iter()
+                    .map(|c| (c.name.clone(), c.id.to_string()))
+                    .collect();
+                form(
+                    "leave-company-form",
+                    "select_company",
+                    vec![Field::named("company_id")
+                        .id("leave-company")
+                        .label("Company")
+                        .kind(InputKind::Select)
+                        .options(choices(&options))
+                        // A removed target must not look like the first remaining company.
+                        .prompt(if company.is_none() {
+                            "Choose a company"
+                        } else {
+                            ""
+                        })
+                        .value(company.map(|c| c.id.to_string()).unwrap_or_default())],
+                    "Choose company",
+                    false,
+                    true,
+                )?
+            };
         let state = if company.is_none() && self.companies.is_empty() {
             render(
                 &EmptyState::missing("No active company is available for leave policies.", "")
@@ -876,276 +985,331 @@ impl Policies {
             Html::EMPTY
         };
         let mut sections = vec![];
-        let mut versions = Html::EMPTY;
+
         if let (Some(rules), Some(requests)) = (&self.rules, &self.request_rules) {
-            let months: Vec<_> = MONTHS
-                .iter()
-                .enumerate()
-                .map(|(i, name)| (name.to_string(), (i + 1).to_string()))
-                .collect();
-            let mut year = form(
-                "leave-year-form",
-                "save_year",
-                vec![self
-                    .field(
-                        "save_year",
-                        "year_start_month",
-                        "leave-year-start",
-                        "Starts in",
-                        rules.year_start_month,
-                    )
-                    .kind(InputKind::Select)
-                    .required()
-                    .options(choices(&months))],
-                "Save leave year",
-                false,
-                false,
-            )?;
-            year.push(&form(
-                "leave-grant-form",
-                "grant",
-                vec![self
-                    .field(
-                        "grant",
-                        "leave_year",
-                        "leave-grant-year",
-                        "Grant entitlements for leave year",
-                        self.current_year,
-                    )
-                    .kind(InputKind::Number)
-                    .required()
-                    .attr("min", "1900")
-                    .attr("max", "9998")],
-                "Grant",
-                self.policies.is_empty(),
-                false,
-            )?);
-            year.push(&note("leave-grant-help", "Grants each current employee active entitlements from day one of that year, skipping existing grants.")?);
-            sections.push(card("leave-year", "Leave year", year)?);
-
-            let mut fields: Vec<_> = WEEKDAYS
-                .iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let key = format!("weekday_{}", i + 1);
-                    let checked = self.form_value(
-                        "save_request_rules",
-                        &key,
-                        requests.working_weekdays.contains(&((i + 1) as i32)),
-                    ) == "true";
-                    Field::named(&key)
-                        .id(format!("leave-{key}"))
-                        .label(*label)
-                        .kind(InputKind::Checkbox)
-                        .checked(checked)
-                })
-                .collect();
-            fields.push(
-                self.field(
-                    "save_request_rules",
-                    "backdate_days",
-                    "leave-backdate-days",
-                    "Requests may start up to (days before today)",
-                    requests.backdate_days,
-                )
-                .kind(InputKind::Number)
-                .attr("aria-label", "Requests may start up to days before today")
-                .required()
-                .attr("min", "0")
-                .attr("max", "366"),
-            );
-            let mut request_rules =
-                note("leave-weekdays-label", "Working weekdays counted as leave")?;
-            request_rules.push(&form(
-                "leave-request-rules-form",
-                "save_request_rules",
-                fields,
-                "Save request rules",
-                false,
-                false,
-            )?);
-            request_rules.push(&note(
-                "leave-request-rules-help",
-                "Calendar exceptions in People references are never counted as leave days.",
-            )?);
-            sections.push(card("leave-request-rules", "Request rules", request_rules)?);
-
-            let mut carry = form(
-                "leave-carry-forward-form",
-                "carry_forward",
-                vec![self
-                    .field(
-                        "carry_forward",
-                        "from_year",
-                        "leave-carry-year",
-                        "Carry forward from leave year",
-                        self.current_year - 1,
-                    )
-                    .kind(InputKind::Number)
-                    .required()
-                    .attr("min", "1900")
-                    .attr("max", "9997")],
-                "Queue carry-forward",
-                false,
-                false,
-            )?;
-            carry.push(&note(
-                "leave-carried-count",
-                &format!(
-                    "{} balances from leave year {} have been carried forward.",
-                    self.carried,
-                    self.current_year - 1
-                ),
-            )?);
-            if !self.skipped.skips.is_empty() {
-                if (self.skipped.skips.len() as i64) < self.skipped.total {
-                    carry.push(&note(
-                        "leave-carry-skipped-truncated",
-                        &format!(
-                            "Showing {} of {} skipped balances, oldest leave year first.",
-                            self.skipped.skips.len(),
-                            self.skipped.total
-                        ),
-                    )?);
-                }
-                carry.push(&self.skips_table()?);
+            if self.tab == "balances" {
+                sections.push(card(
+                    "leave-balance-card",
+                    &format!("Leave year {}", self.current_year),
+                    self.balances.render()?,
+                )?);
             }
-            carry.push(&note("leave-carry-help", "Moves balances up to the cap into the next year and expires the rest, skipping employees with pending requests or uncarried years.")?);
-            sections.push(card(
-                "leave-carry-forward",
-                "Year-end carry-forward",
-                carry,
-            )?);
-
-            let mut types = self.types_table()?;
-            types.push(&form(
-                "leave-type-form",
-                "create_type",
-                vec![
-                    self.field("create_type", "type[code]", "leave-type-code", "Code", "")
-                        .required()
-                        .attr("aria-label", "Leave type code")
-                        .attr("maxlength", "40"),
-                    self.field("create_type", "type[name]", "leave-type-name", "Name", "")
-                        .required()
-                        .attr("aria-label", "Leave type name")
-                        .attr("maxlength", "120"),
-                    self.field(
-                        "create_type",
-                        "type[unit]",
-                        "leave-type-unit",
-                        "Unit",
-                        "day",
-                    )
-                    .kind(InputKind::Select)
-                    .required()
-                    .attr("aria-label", "Leave type unit")
-                    .options(choices(&[("Days", "day"), ("Hours", "hour")])),
-                    Field::in_form("type", "paid")
-                        .id("leave-type-paid")
-                        .label("Paid leave")
-                        .kind(InputKind::Checkbox)
-                        .checked(self.form_value("create_type", "type[paid]", "true") == "true"),
-                    Field::in_form("type", "balance_required")
-                        .id("leave-type-balance-required")
-                        .label("Requests need an available balance")
-                        .kind(InputKind::Checkbox)
-                        .checked(
-                            self.form_value("create_type", "type[balance_required]", "true")
-                                == "true",
-                        ),
-                ],
-                "Add leave type",
-                false,
-                false,
-            )?);
-            sections.push(card("leave-types-section", "Leave types", types)?);
-
-            let mut policies = self.policies_table()?;
-            let active: Vec<_> = self
-                .types
-                .iter()
-                .filter(|t| t.status == "active")
-                .map(|t| (t.name.clone(), t.id.to_string()))
-                .collect();
-            if !active.is_empty() {
-                policies.push(&form(
-                    "leave-policy-form",
-                    "add_policy",
-                    vec![
-                        self.field(
-                            "add_policy",
-                            "policy[leave_type_id]",
-                            "leave-policy-type",
-                            "Leave type for policy",
-                            &active[0].1,
+            if self.tab == "year" {
+                let months: Vec<_> = MONTHS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (name.to_string(), (i + 1).to_string()))
+                    .collect();
+                let mut year = form(
+                    "leave-year-form",
+                    "save_year",
+                    vec![self
+                        .field(
+                            "save_year",
+                            "year_start_month",
+                            "leave-year-start",
+                            "Starts in",
+                            rules.year_start_month,
                         )
                         .kind(InputKind::Select)
                         .required()
-                        .options(choices(&active)),
-                        self.field(
-                            "add_policy",
-                            "policy[effective_from]",
-                            "leave-policy-from",
-                            "Effective from",
-                            "",
+                        .options(choices(&months))],
+                    "Save leave year",
+                    false,
+                    false,
+                )?;
+                year.push(&form(
+                    "leave-grant-form",
+                    "grant",
+                    vec![self
+                        .field(
+                            "grant",
+                            "leave_year",
+                            "leave-grant-year",
+                            "Grant entitlements for leave year",
+                            self.current_year,
                         )
-                        .kind(InputKind::Date)
-                        .required(),
-                        self.field(
-                            "add_policy",
-                            "policy[entitlement]",
-                            "leave-policy-entitlement",
-                            "Entitlement per year",
-                            "",
-                        )
+                        .kind(InputKind::Number)
                         .required()
-                        .attr("inputmode", "decimal"),
-                        self.field(
-                            "add_policy",
-                            "policy[carry_forward_cap]",
-                            "leave-policy-cap",
-                            "Carry-forward cap",
-                            "",
+                        .attr("min", "1900")
+                        .attr("max", "9998")],
+                    "Grant",
+                    self.policies.is_empty(),
+                    false,
+                )?);
+
+                sections.push(card("leave-year", "Leave year", year)?);
+
+                let mut carry = form(
+                    "leave-carry-forward-form",
+                    "carry_forward",
+                    vec![self
+                        .field(
+                            "carry_forward",
+                            "from_year",
+                            "leave-carry-year",
+                            "Carry forward from leave year",
+                            self.current_year - 1,
                         )
-                        .attr("inputmode", "decimal"),
-                    ],
-                    "Add version",
+                        .kind(InputKind::Number)
+                        .required()
+                        .attr("min", "1900")
+                        .attr("max", "9997")],
+                    "Queue carry-forward",
+                    false,
+                    false,
+                )?;
+                carry.push(&note(
+                    "leave-carried-count",
+                    &format!(
+                        "{} balances from leave year {} have been carried forward.",
+                        self.carried,
+                        self.current_year - 1
+                    ),
+                )?);
+                if !self.skipped.skips.is_empty() {
+                    if (self.skipped.skips.len() as i64) < self.skipped.total {
+                        carry.push(&note(
+                            "leave-carry-skipped-truncated",
+                            &format!(
+                                "Showing {} of {} skipped balances, oldest leave year first.",
+                                self.skipped.skips.len(),
+                                self.skipped.total
+                            ),
+                        )?);
+                    }
+                    carry.push(&self.skips_table()?);
+                }
+
+                sections.push(card(
+                    "leave-carry-forward",
+                    "Year-end carry-forward",
+                    carry,
+                )?);
+            } else if self.tab == "rules" {
+                let mut fields: Vec<_> = WEEKDAYS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| {
+                        let key = format!("weekday_{}", i + 1);
+                        let checked = self.form_value(
+                            "save_request_rules",
+                            &key,
+                            requests.working_weekdays.contains(&((i + 1) as i32)),
+                        ) == "true";
+                        Field::named(&key)
+                            .id(format!("leave-{key}"))
+                            .label(*label)
+                            .kind(InputKind::Checkbox)
+                            .checked(checked)
+                    })
+                    .collect();
+                if self.calendar.is_some() {
+                    fields.clear();
+                }
+                fields.push(
+                    self.field(
+                        "save_request_rules",
+                        "backdate_days",
+                        "leave-backdate-days",
+                        "Requests may start up to (days before today)",
+                        requests.backdate_days,
+                    )
+                    .kind(InputKind::Number)
+                    .attr("aria-label", "Requests may start up to days before today")
+                    .required()
+                    .attr("min", "0")
+                    .attr("max", "366"),
+                );
+                let mut request_rules = note(
+                    "leave-weekdays-label",
+                    &self
+                        .calendar
+                        .as_ref()
+                        .map(|name| format!("Working days and holidays follow {name}."))
+                        .unwrap_or_else(|| {
+                            "Choose the weekdays to count until you set a default work calendar."
+                                .into()
+                        }),
+                )?;
+                request_rules.push(&form(
+                    "leave-request-rules-form",
+                    "save_request_rules",
+                    fields,
+                    "Save request rules",
                     false,
                     false,
                 )?);
+                request_rules.push(&render(&Button {
+                    href: "/work-calendars",
+                    body: Html::text("Work calendars"),
+                    ..Default::default()
+                })?);
+                sections.push(card("leave-request-rules", "Request rules", request_rules)?);
+            } else if self.tab == "types" {
+                let mut types = self.types_table()?;
+                types.push(&form(
+                    "leave-type-form",
+                    "create_type",
+                    vec![
+                        self.field("create_type", "type[code]", "leave-type-code", "Code", "")
+                            .required()
+                            .attr("aria-label", "Leave type code")
+                            .attr("maxlength", "40"),
+                        self.field("create_type", "type[name]", "leave-type-name", "Name", "")
+                            .required()
+                            .attr("aria-label", "Leave type name")
+                            .attr("maxlength", "120"),
+                        self.field(
+                            "create_type",
+                            "type[unit]",
+                            "leave-type-unit",
+                            "Unit",
+                            "day",
+                        )
+                        .kind(InputKind::Select)
+                        .required()
+                        .attr("aria-label", "Leave type unit")
+                        .options(choices(&[("Days", "day"), ("Hours", "hour")])),
+                        Field::in_form("type", "paid")
+                            .id("leave-type-paid")
+                            .label("Paid leave")
+                            .kind(InputKind::Checkbox)
+                            .checked(
+                                self.form_value("create_type", "type[paid]", "true") == "true",
+                            ),
+                        Field::in_form("type", "balance_required")
+                            .id("leave-type-balance-required")
+                            .label("Requests need an available balance")
+                            .kind(InputKind::Checkbox)
+                            .checked(
+                                self.form_value("create_type", "type[balance_required]", "true")
+                                    == "true",
+                            ),
+                    ],
+                    "Add leave type",
+                    false,
+                    false,
+                )?);
+                sections.push(card("leave-types-section", "Leave types", types)?);
+
+                let mut policies = self.policies_table()?;
+                let active: Vec<_> = self
+                    .types
+                    .iter()
+                    .filter(|t| t.status == "active")
+                    .map(|t| (t.name.clone(), t.id.to_string()))
+                    .collect();
+                if !active.is_empty() {
+                    policies.push(&form(
+                        "leave-policy-form",
+                        "add_policy",
+                        vec![
+                            self.field(
+                                "add_policy",
+                                "policy[leave_type_id]",
+                                "leave-policy-type",
+                                "Leave type",
+                                &active[0].1,
+                            )
+                            .kind(InputKind::Select)
+                            .required()
+                            .options(choices(&active)),
+                            self.field(
+                                "add_policy",
+                                "policy[effective_from]",
+                                "leave-policy-from",
+                                "Starts on",
+                                rules
+                                    .year_range(self.current_year)
+                                    .map(|(date, _)| date.to_string())
+                                    .unwrap_or_default(),
+                            )
+                            .kind(InputKind::Date)
+                            .required(),
+                            self.field(
+                                "add_policy",
+                                "policy[entitlement]",
+                                "leave-policy-entitlement",
+                                "Entitlement per year",
+                                "",
+                            )
+                            .required()
+                            .attr("inputmode", "decimal"),
+                            self.field(
+                                "add_policy",
+                                "policy[carry_forward_cap]",
+                                "leave-policy-cap",
+                                "Carry-forward cap",
+                                "",
+                            )
+                            .attr("inputmode", "decimal"),
+                        ],
+                        "Add entitlement",
+                        false,
+                        false,
+                    )?);
+                }
+                sections.push(card("leave-policies", "Entitlements", policies)?);
             }
-            versions = card("leave-policies", "Entitlement policy versions", policies)?;
         }
         let confirmation = match &self.pending {
-            Some(Pending::Grant {year,..}) => render(&ConfirmDialog {
-                id: "leave-policy-confirmation", consequence: &format!("Grant entitlements for leave year {year}?"),
-                detail: "Grants each current employee active entitlements from day one of that year, skipping existing grants.",
-                confirm: "Grant", working: "Granting…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
+            Some(Pending::Grant { year, .. }) => render(&ConfirmDialog {
+                id: "leave-policy-confirmation",
+                consequence: &format!("Grant entitlements for leave year {year}?"),
+                detail: "You’ll need an adjustment to correct a grant.",
+                confirm: "Grant",
+                working: "Granting…",
+                confirm_event: "confirm_action",
+                cancel_event: "cancel_confirmation",
             })?,
-            Some(Pending::Carry {year,..}) => render(&ConfirmDialog {
-                id: "leave-policy-confirmation", consequence: &format!("Queue carry-forward from leave year {year}?"),
-                detail: "Moves closing balances up to the cap into the next year, expires the rest, and closes that year and earlier years.",
-                confirm: "Queue carry-forward", working: "Queuing…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
+            Some(Pending::Carry { year, .. }) => render(&ConfirmDialog {
+                id: "leave-policy-confirmation",
+                consequence: &format!("Queue carry-forward from leave year {year}?"),
+                detail: "Unused leave above the cap will expire when the year closes.",
+                confirm: "Queue carry-forward",
+                working: "Queuing…",
+                confirm_event: "confirm_action",
+                cancel_event: "cancel_confirmation",
             })?,
-            Some(Pending::Status {name,status,..}) => render(&ConfirmDialog {
-                id: "leave-policy-confirmation", consequence: &format!("{} {name}?",if *status=="archived" { "Archive" } else { "Restore" }),
-                detail: if *status=="archived" { "Archived types block new versions, grants, requests and entries while keeping history and balances." } else { "This leave type will be available again." },
-                confirm: if *status=="archived" { "Archive" } else { "Restore" }, working: "Updating…", confirm_event: "confirm_action", cancel_event: "cancel_confirmation",
+            Some(Pending::Status { name, status, .. }) => render(&ConfirmDialog {
+                id: "leave-policy-confirmation",
+                consequence: &format!(
+                    "{} {name}?",
+                    if *status == "archived" {
+                        "Archive"
+                    } else {
+                        "Restore"
+                    }
+                ),
+                detail: if *status == "archived" {
+                    "Archived types block new versions, grants, requests and entries while keeping history and balances."
+                } else {
+                    "This leave type will be available again."
+                },
+                confirm: if *status == "archived" {
+                    "Archive"
+                } else {
+                    "Restore"
+                },
+                working: "Updating…",
+                confirm_event: "confirm_action",
+                cancel_event: "cancel_confirmation",
             })?,
             None => Html::EMPTY,
         };
         View {
             flash,
-            subtitle: company
-                .map(|c| format!("{} · Leave year, types and entitlements", c.name))
-                .unwrap_or_default(),
+            tabs: self.tabs()?,
             chooser,
             state,
             available: self.rules.is_some(),
             sections,
-            versions,
-            confirmation,
+            confirmation: if self.tab == "balances" {
+                self.balances.dialog(flash)?
+            } else {
+                confirmation
+            },
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -1251,7 +1415,10 @@ impl Policies {
         self.skips_table.render(rows, "No skipped balances.")
     }
     fn query(&self) -> HashMap<String, String> {
-        let mut query = HashMap::new();
+        let mut query = HashMap::from([("tab".into(), self.tab.clone())]);
+        if self.tab == "balances" {
+            query.extend(self.balances.query());
+        }
         for table in [&self.types_table, &self.policies_table, &self.skips_table] {
             query.extend(table.state.to_params());
         }
@@ -1271,6 +1438,8 @@ impl LiveState<Scope, Error> for Policies {
                 }
                 LiveInput::Refresh => self.load(request.db, request.scope).await?,
                 LiveInput::Params(query) => {
+                    self.tab = Self::tab(query);
+                    self.balances = balances::Balances::new(query)?;
                     self.company_id =
                         params::positive_id(query.get("company_id").map(String::as_str));
                     self.initialized = false;

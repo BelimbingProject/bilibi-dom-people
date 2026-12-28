@@ -1,0 +1,4 @@
+{% import "dialog.html" as dialog %}
+{% call dialog::modal(id="adjust-leave",title=title,cancel_event="close_adjust",close_icon=true,owns_flash=true,messages=flash) %}
+{{ body }}
+{% endcall %}
