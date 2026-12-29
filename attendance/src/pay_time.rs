@@ -3,7 +3,10 @@ use crate::{access, rules, shifts, Attendance, AttendanceError, DayStatus, Resul
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
-use jiff::{civil::Date, tz::TimeZone};
+use jiff::{
+    civil::Date,
+    tz::{AmbiguousOffset, TimeZone},
+};
 use std::collections::BTreeMap;
 use tokio_postgres::GenericClient;
 
@@ -84,19 +87,18 @@ impl Attendance {
                         .find(|s| s.id == template)
                         .ok_or(Error::Internal)?;
                     let duration = shift.span_minutes();
-                    if payable {
-                        spans.push(roster_span(date, shift.start_minute, duration, zone)?);
-                    }
-                    if *hourly {
-                        let local_day = i64::from(row.get::<_, i32>(4));
-                        let start = local_day * 1440 + i64::from(shift.start_minute);
-                        intervals.entry(employee_id).or_default().push((
-                            start,
-                            start + i64::from(duration),
-                            day,
-                        ));
-                    }
-                    Some(duration - shift.break_length_minutes())
+                    // Resolve neighbours too. The hourly overlap check and the
+                    // spans saved on earnings must use exactly the same instants.
+                    roster_span(date, shift.start_minute, duration, zone).map(|(start, end)| {
+                        spans.push((start, end));
+                        if *hourly {
+                            intervals
+                                .entry(employee_id)
+                                .or_default()
+                                .push((start, end, day));
+                        }
+                        duration - shift.break_length_minutes()
+                    })
                 }
                 None => {
                     let events: Vec<String> = row.get(3);
@@ -149,29 +151,27 @@ impl Attendance {
     }
 }
 
-fn roster_span(date: Date, start: i32, duration: i32, zone: &TimeZone) -> Result<(i64, i64)> {
-    let timestamp = |minute: i32| -> Result<i64> {
+/// A shift swallowed by a clock change has no span. Keep the day for
+/// review so payroll can still choose punches instead of the published shift.
+fn roster_span(date: Date, start: i32, duration: i32, zone: &TimeZone) -> Option<(i64, i64)> {
+    let timestamp = |minute: i32| {
         let (date, minute) = if minute >= 1440 {
-            (
-                date.tomorrow().map_err(|_| AttendanceError::InvalidTime)?,
-                minute - 1440,
-            )
+            (date.tomorrow().ok()?, minute - 1440)
         } else {
             (date, minute)
         };
         let local = date.at((minute / 60) as i8, (minute % 60) as i8, 0, 0);
-        Ok(zone
-            .to_ambiguous_zoned(local)
-            .compatible()
-            .map_err(|_| AttendanceError::InvalidTime)?
-            .timestamp()
-            .as_second())
+        let at = zone.to_ambiguous_timestamp(local);
+        // In a gap, stop at the jump itself, regardless of its size.
+        // In a repeated hour keep the earlier occurrence as before.
+        let instant = match at.offset() {
+            AmbiguousOffset::Gap { .. } => zone.following(at.earlier().ok()?).next()?.timestamp(),
+            _ => at.compatible().ok()?,
+        };
+        Some(instant.as_second())
     };
     let (start, end) = (timestamp(start)?, timestamp(start + duration)?);
-    if start >= end {
-        return Err(AttendanceError::InvalidTime);
-    }
-    Ok((start, end))
+    (start < end).then_some((start, end))
 }
 
 /// Count work between punches, but keep whole shifts (including pauses)
@@ -245,8 +245,7 @@ pub(super) fn worked<'a>(
 }
 
 const ROSTER: &str =
-    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift_template_id,
-       on_date - $4::text::date
+    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift_template_id
     FROM people_attendance_roster_entries
     WHERE tenant_id=$1 AND company_id=$2 AND employee_id=ANY($3) AND published_kind='shift'
       AND on_date BETWEEN $4::text::date - 1 AND $5::text::date + 1 ORDER BY employee_id,on_date";

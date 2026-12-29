@@ -21,6 +21,7 @@ pub(super) async fn prepare(
     employee: i64,
     item: i64,
 ) -> Result<()> {
+    spring_forward(db, manager, attendance, employee).await?;
     attendance
         .put_rules(
             db,
@@ -266,5 +267,96 @@ pub(super) async fn prepare(
         }
     }
     println!("proved: days and payroll agree on breaks, split shifts and daily rounding");
+    Ok(())
+}
+
+async fn spring_forward(
+    db: &mut Db,
+    manager: &Scope,
+    attendance: &Attendance,
+    employee: i64,
+) -> Result<()> {
+    attendance
+        .put_rules(
+            db,
+            manager,
+            1,
+            &RuleChanges {
+                timezone: Some("America/New_York".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(failure)?;
+    let sat = date(2041, 3, 9);
+    let sun = date(2041, 3, 10);
+    for (day, code, starts_at, ends_at) in [
+        (sat, "overnight", time(22, 0, 0, 0), time(2, 30, 0, 0)),
+        (sun, "morning", time(3, 0, 0, 0), time(11, 0, 0, 0)),
+        (sun, "skipped", time(2, 15, 0, 0), time(3, 0, 0, 0)),
+    ] {
+        let shift = attendance
+            .create_shift_template(
+                db,
+                manager,
+                1,
+                &NewShiftTemplate {
+                    code: code.into(),
+                    name: code.into(),
+                    starts_at,
+                    ends_at,
+                    break_minutes: 0,
+                    break_window: None,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        attendance
+            .plan_roster_entry(db, manager, 1, employee, day, RosterValue::Shift(shift.id))
+            .await
+            .map_err(failure)?;
+        attendance
+            .publish_roster(db, manager, 1, day, day)
+            .await
+            .map_err(failure)?;
+        if day == sat {
+            continue;
+        }
+        let jump = "2041-03-10T07:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .map_err(failure)?
+            .as_second();
+        for (from, to) in [(sat, sun), (sat, sat), (sun, sun)] {
+            let days = attendance
+                .pay_days_on(
+                    &**db.get().await?,
+                    manager,
+                    1,
+                    &[employee],
+                    (from, to),
+                    TimeSource::Roster { hourly: true },
+                )
+                .await
+                .map_err(failure)?;
+            if days.len() != (if from == to { 1 } else { 2 }) {
+                return Err(failure("Lost a published shift at the clock change"));
+            }
+            for paid in days {
+                let ok = if paid.on_date == sat.to_string() {
+                    paid.minutes == Some(270) && paid.spans == [(jump - 4 * 3600, jump)]
+                } else if code == "morning" {
+                    paid.minutes == Some(480) && paid.spans == [(jump, jump + 8 * 3600)]
+                } else {
+                    paid.minutes.is_none() && paid.spans.is_empty()
+                };
+                if !ok {
+                    return Err(failure(format!("Unexpected shift on {}", paid.on_date)));
+                }
+            }
+        }
+    }
+    println!(
+        "proved: shifts meet at the clock change and a skipped shift stays visible for review"
+    );
     Ok(())
 }
