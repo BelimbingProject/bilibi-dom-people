@@ -150,7 +150,7 @@ impl Payroll {
         let mut overrides = BTreeSet::new();
         for choice in &input.alternate_days {
             if !missing.contains(&choice.employee_id)
-                || !overrides.insert((choice.employee_id, choice.date.as_str()))
+                || !overrides.insert((choice.employee_id, choice.date.clone()))
             {
                 return Err(problem("Choose each date once for a selected employee."));
             }
@@ -159,7 +159,7 @@ impl Payroll {
             .time_days(client, scope, company, &run, ids, source)
             .await?
             .into_iter()
-            .filter(|day| !overrides.contains(&(day.employee_id, day.on_date.as_str())))
+            .filter(|day| !overrides.contains(&(day.employee_id, day.on_date.clone())))
             .map(|day| (day, source))
             .collect();
         if !overrides.is_empty() {
@@ -167,7 +167,7 @@ impl Payroll {
                 .time_days(client, scope, company, &run, ids, alternate)
                 .await?
             {
-                if overrides.remove(&(day.employee_id, day.on_date.as_str())) {
+                if overrides.remove(&(day.employee_id, day.on_date.clone())) {
                     days.push((day, alternate));
                 }
             }
