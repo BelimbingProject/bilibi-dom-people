@@ -21,6 +21,8 @@ pub(super) async fn prepare(
     employee: i64,
     item: i64,
 ) -> Result<()> {
+    // First, while the employee has no other days.
+    running_split_shift(db, manager, attendance, employee).await?;
     spring_forward(db, manager, attendance, employee).await?;
     attendance
         .put_rules(
@@ -275,6 +277,71 @@ pub(super) async fn prepare(
         }
     }
     println!("proved: days and payroll agree on breaks, split shifts and daily rounding");
+    Ok(())
+}
+
+/// The limit applies to the running shift, not the day's first clock-in.
+async fn running_split_shift(
+    db: &mut Db,
+    manager: &Scope,
+    attendance: &Attendance,
+    employee: i64,
+) -> Result<()> {
+    let now = jiff::Timestamp::now();
+    // A zone where it is now about noon keeps every punch on one day.
+    let east = 12 - i64::from(now.to_zoned(jiff::tz::TimeZone::UTC).hour());
+    attendance
+        .put_rules(
+            db,
+            manager,
+            1,
+            &RuleChanges {
+                timezone: Some(format!("Etc/GMT{:+}", -east)),
+                max_shift_hours: Some(4),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(failure)?;
+    for (hours_ago, event) in [(6, EventType::In), (5, EventType::Out), (2, EventType::In)] {
+        let at = now
+            .checked_sub(jiff::Span::new().hours(hours_ago))
+            .map_err(failure)?;
+        attendance
+            .record_clock(
+                db,
+                manager,
+                1,
+                employee,
+                &ClockInput::new(format!("running-{hours_ago}"), event, "proof", at),
+            )
+            .await
+            .map_err(failure)?;
+    }
+    for (max_shift_hours, expected) in
+        [(4, DayStatus::InProgress), (1, DayStatus::ExceptionPending)]
+    {
+        attendance
+            .put_rules(
+                db,
+                manager,
+                1,
+                &RuleChanges {
+                    max_shift_hours: Some(max_shift_hours),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(failure)?;
+        let days = attendance
+            .list_days(db, manager, 1, employee)
+            .await
+            .map_err(failure)?;
+        if days.len() != 1 || days[0].status != expected {
+            return Err(failure("Unexpected status for a running split shift"));
+        }
+    }
+    println!("proved: a running split shift is measured from its own clock-in");
     Ok(())
 }
 

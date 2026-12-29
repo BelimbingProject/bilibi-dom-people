@@ -37,7 +37,7 @@ A fact's local date is its instant in the company's attendance time zone. A cloc
 
 | Day status | When |
 | --- | --- |
-| `in_progress` | Valid punch sequence with a shift still open. The day read shows `exception_pending` once the maximum shift length has elapsed since the day's first clock-in. |
+| `in_progress` | Valid punch sequence with a shift still open. The day read shows `exception_pending` once the maximum shift length has elapsed since the running shift's clock-in. |
 | `ready_for_review` | Each shift closes within the maximum length, all breaks are paired and the day has positive working time. `worked_minutes` excludes breaks and gaps between shifts. |
 | `exception_pending` | Invalid sequence, such as an unpaired break on a closed shift, an unmatched clock-out, a second clock-in before a clock-out, or a shift beyond the maximum length. The punches remain recorded. |
 
