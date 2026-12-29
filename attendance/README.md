@@ -13,6 +13,8 @@ Resolve `Attendance` from the registry as `people/attendance.attendance` (`bilib
 | `record_clock` | none, see below | Records one clock fact for a working employee and projects the day; returns the `ClockEvent` |
 | `list_days` | none | The 31 most recent days of one working employee, newest first (`Day`) |
 | `self_days` | `people.attendance.self.view` | The same for the signed-in account's own linked working employee, resolved now; an unlinked account is `NotLinked` |
+| `punch_day` | `people.attendance.punches.manage` | One employee's punches on one local date, with what payroll cannot use (`PunchDay`) |
+| `correct_punches` | `people.attendance.punches.manage` | [Adds, changes or removes one punch](#correcting-punches) with a reason |
 | `pay_days_on` | `people.attendance.time.view` | [Clock and roster time for payroll](#time-for-payroll), read on the caller's connection |
 | `list_shift_templates` | none | The company's shift templates, active first then by code |
 | `create_shift_template` | `people.attendance.rules.manage` | Adds one (`NewShiftTemplate`); refusals are `Invalid` field errors |
@@ -43,6 +45,16 @@ A fact's local date is its instant in the company's attendance time zone. A cloc
 
 A fact may carry coordinates (both or neither, within ±90 and ±180, kept to six decimals; `InvalidEvent` otherwise). The fact records the nearest active clocking location whose radius contains the point. When the company's `location_required` rule is on, a fact without coordinates is `LocationRequired` and one outside every active location is `OutsideClockingLocation`. Browser coordinates are browser-reported evidence, not proof against spoofing.
 
+### Correcting punches
+
+`correct_punches(scope, &PunchCorrection)` removes a punch, adds one, or does both to change it. It needs a reason of 1 to 500 characters and a request key, and writes one `people_attendance_punch_changes` row naming who and why. A removed punch stays stored and marked: days, pay, break requests and shift routing no longer count it, and a time clock that sends it again is answered with the stored punch without counting it. The added punch has source `correction`, its actor is the signed-in account and it needs no clocking location. The day is projected again in the same transaction (`people.attendance.punches_corrected`).
+
+The new time is on the day's date, or on the next date for any type but clock in. The punch being removed must still count on that day (`PunchChanged`), the same punch cannot be added twice (`PunchRecorded`), and the employee must have worked for the company on the date (`NotEmployed`). When the company reviews missed punches, an account cannot correct its own employee's punches (`OwnPunches`). A repeat with the same key and facts changes nothing; with different facts it is `RequestKeyConflict`.
+
+A day already added to a pay run keeps the pay it had. [Payroll refuses to add it again with different details](../payroll/README.md#pay-for-hours-or-days).
+
+`/people/attendance/punches` (**People → Team → Punches**) opens one employee's day. It shows what is missing, the rostered hours, any missed punch waiting for approval and every punch including removed ones. A page that sends a person there adds `return_to`, a path on this site, and gets a link back.
+
 ### Time for payroll
 
 `pay_days_on` returns the employment, local date, source record ID, optional whole minutes and shift spans as pairs of Unix timestamps in seconds. It returns only dates in the [eligible employment range](../workforce/README.md#reading-on-a-callers-connection) inside the requested period.
@@ -71,7 +83,7 @@ Five company-scoped Base Settings, each with the editor capability `people.atten
 
 ## Capabilities
 
-Staff holds `people.attendance.self.view`. HR manages rules and allowances. People manager schedules direct reports and reviews their missed punches with Workflow access. Tenant Admin manages approval rules and reviews missed punches company-wide. Tenant Owner holds every human-facing Attendance permission. Payroll also holds the time read. See the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles) for coverage beyond direct reports.
+Staff holds `people.attendance.self.view`. HR manages rules and allowances. People manager schedules direct reports and reviews their missed punches with Workflow access. Tenant Admin manages approval rules and reviews missed punches company-wide. Tenant Owner holds every human-facing Attendance permission. Payroll also holds the time read and punch corrections. See the [People upgrade notes](../workforce/README.md#upgrade-notes-for-people-roles) for coverage beyond direct reports.
 
 | Capability | Opens |
 | --- | --- |
@@ -79,6 +91,7 @@ Staff holds `people.attendance.self.view`. HR manages rules and allowances. Peop
 | `people.attendance.rules.manage` | Rules, shift templates, clocking locations |
 | `people.attendance.roster.manage` | Rosters |
 | `people.attendance.time.view` | Read clocked time and published shifts for payroll |
+| `people.attendance.punches.manage` | Punches: see and correct another employee's punches. Payroll, Tenant Admin and Tenant Owner hold it |
 | `people.attendance.adjustments.approve` | Attendance approvals and Workflow votes |
 | `people.attendance.approval.manage` | Company missed-punch approval rules (`/workflow/approval-rules`) |
 | `people.attendance.allowances.manage` | Allowance rules (PA3) |
@@ -89,7 +102,7 @@ Staff holds `people.attendance.self.view`. HR manages rules and allowances. Peop
 
 Attendance settings, time clock setup, roster planning and publication, adjustment requests and decisions, and self-clocking use shared operations in the browser and AI Connect. Use the Agent API catalog for their current input schemas. Each plan parses the fields its commit reads and echoes the row it would save (shift times, allowance values, roster date and value, request details) rather than only the company id; shift, location, allowance, time clock and roster-plan writes report `created` metadata so a later step can chain to the new record.
 
-Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time. No operation records a punch for another employee: that is a time clock's job.
+Use `people.attendance.self.clock` to clock in or out now, or `people.attendance.adjustment.submit` to report a missed punch. The self-clock operation takes the company, punch type, retry key and optional location. It uses the signed-in employee and the server's time. Use `people.attendance.punch.correct` to add, change or remove another employee's punch with a reason.
 
 ## What AI Connect reads
 
@@ -100,6 +113,7 @@ Each read answers what its page shows, with the same checks. The shared rules ar
 | My attendance | `people.attendance.my.get` | `people.attendance.self.view` |
 | Attendance adjustments | `people.attendance.adjustment.list` | `people.attendance.adjustments.approve` |
 | Roster | `people.attendance.roster.get` | `people.attendance.roster.manage` |
+| Punches | `people.attendance.punch.list` | `people.attendance.punches.manage` |
 | Attendance settings: shifts, places, rules | `people.attendance.settings.get` | `people.attendance.rules.manage` |
 | Attendance allowances | `people.attendance.allowance.list` | `people.attendance.allowances.manage` |
 
@@ -161,7 +175,11 @@ BILIBI_ENV=development cargo run -p bilibi-people-walkthrough -- time-clocks
 
 The first binary creates the employments. The second proves attendance: the rules with their refusals, shift templates and clocking locations added and retired, clock facts recorded for Sam Staff (replay, conflict, a cross-midnight close, a clock-out past the maximum length, a lone clock-out, the location rule against HQ before and after it is retired), the days as the operator and as `staff@example.test` see them, rapid same-direction self-clock deduplication, and PostgreSQL refusing what the facade never attempts. The queued-write proof holds the company lock while a clock or shift creation waits, then commits a location requirement or revoked grant. Both waiting calls refuse and leave no fact or template. It also unlinks the employee account through Core User, refuses a self-read with its earlier scope, then restores the link. Finally, it holds every other pool connection and proves a clock write and self-read can finish with one connection available.
 
+`cargo run -p bilibi-people-walkthrough -- punch-corrections`, on a separate empty database, proves the Punches page: the missing punch it names, adding, changing and removing with a reason, the kept originals, a resent clock punch, a night shift, the request key and the own-punch refusal.
+
 The third proves time clocks: setup by its own grant, a signed punch, its repeat, the refusals (signature, clock time, unknown employee, reused id, a clock switched off, a replaced secret, another tenant, a person's scope) and that neither the row nor the audit trail holds the secret.
+
+`migrations/011-punch-changes.sql`, applied as `people-attendance-011-punch-changes`, adds `people_attendance_punch_changes` (`(company_id, request_key)` unique; the reason and who made it) and the two clock fact columns that name the change which added or removed a punch. Existing punches keep both empty and count as before. A new query that reads clock facts to project a day, pay time or route a punch leaves out rows with `removed_by_change_id`.
 
 ## Dependencies
 

@@ -246,5 +246,6 @@ const CLOCK: &str = "SELECT d.employee_id, to_char(d.on_date,'YYYY-MM-DD'), d.id
     FROM people_attendance_daily_summaries d JOIN people_attendance_clock_facts f
       ON f.tenant_id=d.tenant_id AND f.company_id=d.company_id AND f.day_id=d.id
     WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.employee_id=ANY($3)
+      AND f.removed_by_change_id IS NULL
       AND d.on_date BETWEEN $4::text::date - 1 AND $5::text::date + 1
     GROUP BY d.id ORDER BY d.employee_id,d.on_date";

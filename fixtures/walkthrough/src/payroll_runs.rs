@@ -203,6 +203,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ROSTER_MANAGE,
         bilibi_people_workforce::COMPANY_WIDE,
         bilibi_people_attendance::RULES_MANAGE,
+        bilibi_people_attendance::PUNCHES_MANAGE,
     ] {
         grants
             .set_direct(
@@ -738,8 +739,8 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .ok_or(Error::NotFound)?
         .0;
     for (id, date, daily_total) in [
-        (run_ids[4], "2040-05-31", "24.70"),
-        (run_ids[5], "2040-06-01", "37.05"),
+        (run_ids[4], "31 May 2040", "24.70"),
+        (run_ids[5], "1 Jun 2040", "37.05"),
     ] {
         let mut time = mount(db, &pages, &manager, id).await?;
         let mut add = json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string()});
@@ -819,7 +820,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .publish_roster(db, &manager, 1, date(2040, 7, 31), date(2040, 8, 1))
         .await
         .map_err(|_| Error::Internal)?;
-    let refused = format!("Time for {who} on 2040-08-01 overlaps time already added to payroll.");
+    let refused = format!("Time for {who} on 1 Aug 2040 overlaps time already added to payroll.");
     let clock_commit = send(
         db,
         &mut *august_page,
@@ -901,7 +902,10 @@ pub(super) async fn run(url: &str) -> Result<()> {
             Err(bilibi_people_payroll::PayrollError::Invalid(_))
         ),
     )?;
-    for (id, date) in [(run_ids[4], "2040-05-31"), (run_ids[5], "2040-06-01")] {
+    for (id, date, day) in [
+        (run_ids[4], "31 May 2040", "2040-05-31"),
+        (run_ids[5], "1 Jun 2040", "2040-06-01"),
+    ] {
         let mut time = mount(db, &pages, &manager, id).await?;
         for basis in ["clock_hours", "clock_days"] {
             let refused = send(db, &mut *time, &manager, json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis})).await?;
@@ -909,6 +913,17 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 "overlaps across either period boundary prevent clock pay",
                 refused.contains(&format!("Check the punches for {who} on {date}"))
                     && !refused.contains("payroll-time-confirm"),
+            )?;
+            // The link reopens the named day and brings the clerk back to the
+            // same choices.
+            prove(
+                "a punch refusal links to the day and keeps the time choices",
+                refused.contains("Open punches")
+                    && refused.contains("/people/attendance/punches?")
+                    && refused.contains(&format!("date={day}"))
+                    && refused.contains(&format!("employee_id={employee}"))
+                    && refused.contains("return_to=")
+                    && refused.contains("time_basis"),
             )?;
         }
     }

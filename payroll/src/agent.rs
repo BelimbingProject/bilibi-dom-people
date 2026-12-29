@@ -48,6 +48,16 @@ pub(crate) fn refusal(error: PayrollError) -> bilibi_agent_api::Error {
         PayrollError::Time(message) => {
             bilibi_agent_api::Error::InvalidInput(BTreeMap::from([("time".into(), vec![message])]))
         }
+        // Names the day for people.attendance.punch.list and .correct.
+        PayrollError::Punches {
+            message,
+            employee_id,
+            date,
+        } => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([
+            ("time".into(), vec![message]),
+            ("punch_employee_id".into(), vec![employee_id.to_string()]),
+            ("punch_date".into(), vec![date]),
+        ])),
         PayrollError::Invalid(errors) => {
             let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for error in errors {
@@ -81,8 +91,17 @@ pub(super) fn page_error(error: bilibi_agent_api::Error) -> PayrollError {
 }
 
 fn from_fields(fields: BTreeMap<String, Vec<String>>) -> PayrollError {
-    if let Some(message) = fields.get("time").and_then(|errors| errors.first()) {
-        return PayrollError::Time(message.clone());
+    let first = |key: &str| fields.get(key).and_then(|errors| errors.first());
+    if let Some(message) = first("time") {
+        let employee_id = first("punch_employee_id").and_then(|id| id.parse().ok());
+        return match (employee_id, first("punch_date")) {
+            (Some(employee_id), Some(date)) => PayrollError::Punches {
+                message: message.clone(),
+                employee_id,
+                date: date.clone(),
+            },
+            _ => PayrollError::Time(message.clone()),
+        };
     }
     let sentences = [
         PayrollError::Unauthorized,

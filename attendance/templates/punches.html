@@ -1,0 +1,15 @@
+{# One employee's day: what payroll cannot use, the punches and their corrections. #}
+{% import "components.html" as ui %}
+{% import "feedback.html" as feedback %}
+<div data-shared-ui>
+{% call feedback::flash_group(messages=flash) %}{% endcall %}
+{% call ui::page(id="attendance-punches-page", variant=bilibi_ui::PageVariant::List) %}
+{{ back }}
+{% call ui::header(actions=create) %}Punches{% endcall %}
+<div class="ui-wide-stack">
+{{ chooser }}
+<div class="space-y-2">{{ notices }}{{ table }}</div>
+</div>
+{{ dialog }}
+{% endcall %}
+</div>

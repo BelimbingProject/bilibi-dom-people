@@ -50,6 +50,14 @@ fn problem(message: &str) -> PayrollError {
     PayrollError::Time(message.to_owned())
 }
 
+/// A stored ISO date as pages write it.
+fn day_text(date: &str) -> String {
+    date.parse::<Date>().map_or_else(
+        |_| date.to_owned(),
+        |date| bilibi_datetime::DisplayContext::anonymous().render_date(date),
+    )
+}
+
 pub(crate) fn run_dates(run: &Run) -> Result<(Date, Date)> {
     let period: Period = store::decode(run.snapshot["period"].clone())?;
     Ok((
@@ -213,7 +221,8 @@ impl Payroll {
                     .time_names(client, scope, company, &[*employee])
                     .await?;
                 return Err(problem(&format!(
-                    "Choose another source for {who} on {date}."
+                    "Choose another source for {who} on {}.",
+                    day_text(date)
                 )));
             }
             days.sort_by(|(a, _), (b, _)| {
@@ -222,7 +231,8 @@ impl Payroll {
             if let Some((employee, date)) = mixed_overlap(&days) {
                 let who = self.time_names(client, scope, company, &[employee]).await?;
                 return Err(problem(&format!(
-                    "Choose different hours for {who} on {date} because the shift and punches overlap."
+                    "Choose different hours for {who} on {} because the shift and punches overlap.",
+                    day_text(date)
                 )));
             }
         }
@@ -258,17 +268,20 @@ impl Payroll {
                 let who = self
                     .time_names(client, scope, company, &[day.employee_id])
                     .await?;
-                return Err(problem(&match source {
-                    TimeSource::Clock => {
-                        format!("Check the punches for {who} on {date} before adding time.")
-                    }
-                    TimeSource::Roster { .. } if day.spans.is_empty() => format!(
-                        "Use punches or change the shift skipped by the clock change for {who} on {date}."
-                    ),
-                    TimeSource::Roster { .. } => format!(
-                        "Check the overlapping published shift for {who} on {date} before adding time."
-                    ),
-                }));
+                let on = day_text(date);
+                return Err(match source {
+                    TimeSource::Clock => PayrollError::Punches {
+                        message: format!("Check the punches for {who} on {on} before adding time."),
+                        employee_id: day.employee_id,
+                        date: date.clone(),
+                    },
+                    TimeSource::Roster { .. } if day.spans.is_empty() => problem(&format!(
+                        "Use punches or change the shift skipped by the clock change for {who} on {on}."
+                    )),
+                    TimeSource::Roster { .. } => problem(&format!(
+                        "Check the overlapping published shift for {who} on {on} before adding time."
+                    )),
+                });
             };
             let item = versions
                 .iter()
@@ -280,16 +293,30 @@ impl Payroll {
                         Some(date),
                     )
                 })
-                .ok_or_else(|| problem(&format!("Choose a pay item that covers {date}.")))?;
+                .ok_or_else(|| {
+                    problem(&format!(
+                        "Choose a pay item that covers {}.",
+                        day_text(date)
+                    ))
+                })?;
             let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
             let units = if hourly {
                 if minutes == 0 {
                     let who = self
                         .time_names(client, scope, company, &[day.employee_id])
                         .await?;
-                    return Err(problem(&format!(
-                        "Check the time for {who} on {date} before adding hourly pay."
-                    )));
+                    let message = format!(
+                        "Check the time for {who} on {} before adding hourly pay.",
+                        day_text(date)
+                    );
+                    return Err(match source {
+                        TimeSource::Clock => PayrollError::Punches {
+                            message,
+                            employee_id: day.employee_id,
+                            date: date.clone(),
+                        },
+                        TimeSource::Roster { .. } => problem(&message),
+                    });
                 }
                 // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
                 bilibi_currency::Places::new(6)
@@ -328,7 +355,8 @@ impl Payroll {
                         .time_names(client, scope, company, &[day.employee_id])
                         .await?;
                     return Err(problem(&format!(
-                        "Time for {who} on {date} is already in run #{} with different details.",
+                        "Time for {who} on {} is already in run #{} with different details.",
+                        day_text(date),
                         old.run_id
                     )));
                 }
@@ -345,7 +373,8 @@ impl Payroll {
                     .time_names(client, scope, company, &[day.employee_id])
                     .await?;
                 return Err(problem(&format!(
-                    "Time for {who} on {date} overlaps time already added to payroll."
+                    "Time for {who} on {} overlaps time already added to payroll.",
+                    day_text(date)
                 )));
             }
             amount = replay::add(amount, paid)?;
@@ -360,10 +389,16 @@ impl Payroll {
         if !missing.is_empty() {
             let missing: Vec<_> = missing.into_iter().collect();
             let who = self.time_names(client, scope, company, &missing).await?;
-            return Err(problem(&match source {
-                TimeSource::Clock => format!("Check that {who} clocked in during this period."),
-                TimeSource::Roster { .. } => format!("Publish shifts for {who} in this period."),
-            }));
+            return Err(match source {
+                TimeSource::Clock => PayrollError::Punches {
+                    message: format!("Check that {who} clocked in during this period."),
+                    employee_id: missing[0],
+                    date: run_dates(&run)?.0.to_string(),
+                },
+                TimeSource::Roster { .. } => {
+                    problem(&format!("Publish shifts for {who} in this period."))
+                }
+            });
         }
         self.check_intake_settlement(client, scope, company, &run, &additions)
             .await?;

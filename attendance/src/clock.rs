@@ -15,6 +15,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio_postgres::{GenericClient, Row};
 
+mod correction;
+use correction::reproject;
+pub(crate) use correction::{correct, Correction};
+
 /// How many recent days a self-service read shows (Bilimbi's `limit: 31`).
 pub const DAYS_SHOWN: i64 = 31;
 /// Bilimbi's bounds on an event key and source.
@@ -22,6 +26,8 @@ const KEY_BYTES: std::ops::RangeInclusive<usize> = 1..=160;
 const SOURCE_BYTES: std::ops::RangeInclusive<usize> = 1..=32;
 pub(super) const SELF_CLOCK_SOURCE: &str = "web";
 pub(super) const ADJUSTMENT_SOURCE: &str = "adjustment";
+/// A punch added when someone corrects another employee's day.
+pub(super) const CORRECTION_SOURCE: &str = "correction";
 
 /// What a clock fact records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -525,6 +531,7 @@ async fn shift_day(
                 "SELECT event_type, extract(epoch FROM occurred_at)::bigint
              FROM people_attendance_clock_facts
              WHERE tenant_id=$1 AND company_id=$2 AND day_id=$3 AND event_type IN ('in','out')
+               AND removed_by_change_id IS NULL
              ORDER BY occurred_at DESC, id DESC LIMIT 1",
                 &[&tenant, &company_id, &previous.id],
             )
@@ -585,7 +592,7 @@ async fn recent_same_punch(
             &format!(
                 "SELECT {EVENT_COLUMNS} FROM people_attendance_clock_facts \
                  WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 \
-                 AND occurred_at <= $4::text::timestamptz \
+                 AND occurred_at <= $4::text::timestamptz AND removed_by_change_id IS NULL \
                  ORDER BY occurred_at DESC, id DESC LIMIT 1"
             ),
             &[
@@ -733,37 +740,7 @@ pub(crate) async fn write_with(
                 old: json!({}),
                 new: saved.audit_values(),
             });
-            let events = sql
-                .query(
-                    &format!("SELECT {EVENT_COLUMNS} FROM people_attendance_clock_facts WHERE day_id = $1 AND company_id = $2 AND tenant_id = $3 ORDER BY occurred_at, id"),
-                    &[&day.id, &company_id, &tenant],
-                )
-                .await?
-                .iter()
-                .map(read_event)
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let (status, first_in_at, last_out_at, worked_minutes) = project(&events, max_shift_hours);
-            let row = sql
-                .query_one(
-                    &format!("UPDATE people_attendance_daily_summaries SET status = $2, first_in_at = $3::text::timestamptz, last_out_at = $4::text::timestamptz, worked_minutes = $5, updated_at = now() WHERE id = $1 AND tenant_id = $6 AND company_id = $7 RETURNING {DAY_COLUMNS}"),
-                    &[
-                        &day.id,
-                        &status.as_str(),
-                        &first_in_at.map(|at| at.to_string()),
-                        &last_out_at.map(|at| at.to_string()),
-                        &worked_minutes,
-                        &tenant,
-                        &company_id,
-                    ],
-                )
-                .await?;
-            let projected = read_day(&row)?;
-            changes.push(Change {
-                kind: "people_attendance_daily_summary".into(),
-                id: day.id,
-                old: day.audit_values(),
-                new: projected.audit_values(),
-            });
+            changes.push(reproject(sql, &day, max_shift_hours).await?);
             Ok((saved.view(), changes))
         })
     })
@@ -786,14 +763,17 @@ pub(crate) async fn days(
             &format!("SELECT {DAY_COLUMNS}, ARRAY(
                 SELECT f.event_type::text FROM people_attendance_clock_facts f
                 WHERE d.status='exception_pending' AND f.tenant_id=$1 AND f.company_id=$2 AND f.employee_id=$3
-                  AND f.day_id=d.id ORDER BY f.occurred_at,f.id
+                  AND f.day_id=d.id AND f.removed_by_change_id IS NULL ORDER BY f.occurred_at,f.id
             ) AS punches, (
                 SELECT to_char(max(f.occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
                 FROM people_attendance_clock_facts f
                 WHERE d.status='in_progress' AND f.event_type='in' AND f.tenant_id=$1 AND f.company_id=$2
-                  AND f.employee_id=$3 AND f.day_id=d.id
+                  AND f.employee_id=$3 AND f.day_id=d.id AND f.removed_by_change_id IS NULL
             ) AS running_since FROM people_attendance_daily_summaries d
-            WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 ORDER BY d.on_date DESC LIMIT {DAYS_SHOWN}"),
+            WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 AND EXISTS (
+                SELECT 1 FROM people_attendance_clock_facts f
+                WHERE f.day_id=d.id AND f.removed_by_change_id IS NULL
+            ) ORDER BY d.on_date DESC LIMIT {DAYS_SHOWN}"),
             &[&scope.tenant(), &company_id, &employee_id],
         )
         .await

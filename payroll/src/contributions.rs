@@ -34,6 +34,7 @@ const PAYROLL_ROLE: RoleDefinition = RoleDefinition {
         APPROVE,
         ATTENDANCE_MAPPINGS_MANAGE,
         bilibi_people_attendance::TIME_VIEW,
+        bilibi_people_attendance::PUNCHES_MANAGE,
     ],
 };
 pub const COUNTRY_KEY: &str = "people.payroll.country";
