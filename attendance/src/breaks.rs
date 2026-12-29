@@ -58,6 +58,7 @@ pub(crate) async fn correction_day(
          FROM people_attendance_daily_summaries d JOIN people_attendance_clock_facts f
            ON f.tenant_id=d.tenant_id AND f.company_id=d.company_id AND f.day_id=d.id
          WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.employee_id=$3
+           AND f.removed_by_change_id IS NULL
            AND d.status='exception_pending' AND d.first_in_at < $4::text::timestamptz
            AND d.last_out_at > $4::text::timestamptz GROUP BY d.id",
             &[&tenant, &company, &employee, &at.to_string()],

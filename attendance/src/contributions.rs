@@ -34,8 +34,10 @@ pub const CLOCKS_MANAGE: &str = "people.attendance.clocks.manage";
 /// Records the punch of a time clock. Only the `people-time-clock` identity
 /// uses it (`time_clocks.rs`); no role holds it.
 pub const CLOCK_RECORD: &str = "people.attendance.clock.record";
+/// Sees and corrects another employee's punches.
+pub const PUNCHES_MANAGE: &str = "people.attendance.punches.manage";
 /// Every Attendance capability a person uses.
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 9] = [
     APPROVAL_MANAGE,
     SELF_VIEW,
     RULES_MANAGE,
@@ -44,6 +46,7 @@ pub const CAPABILITIES: [&str; 8] = [
     ALLOWANCES_MANAGE,
     CLOCKS_MANAGE,
     TIME_VIEW,
+    PUNCHES_MANAGE,
 ];
 
 /// The company's attendance time zone (IANA). Until one is saved, attendance
@@ -98,6 +101,7 @@ inventory::submit! {
             ("people-attendance-008-break-corrections", include_str!("../migrations/008-break-corrections.sql")),
             ("people-attendance-009-published-shifts", include_str!("../migrations/009-published-shifts.sql")),
             ("people-attendance-010-split-shift-days", include_str!("../migrations/010-split-shift-days.sql")),
+            ("people-attendance-011-punch-changes", include_str!("../migrations/011-punch-changes.sql")),
         ],
         services: &[Service {
             id: SERVICE,
@@ -162,6 +166,7 @@ inventory::submit! {
             C::tenant(SELF_VIEW), C::tenant(RULES_MANAGE), C::tenant(ROSTER_MANAGE),
             C::tenant(ADJUSTMENTS_APPROVE), C::tenant(ALLOWANCES_MANAGE), C::tenant(CLOCKS_MANAGE).describe("Set up time clocks"),
             C::tenant(TIME_VIEW).describe("Read hours for payroll"),
+            C::tenant(PUNCHES_MANAGE).describe("Correct employees' punches"),
             C::tenant(CLOCK_RECORD).describe("Record punches sent by time clocks"),
         ],
         roles: &[
@@ -172,6 +177,7 @@ inventory::submit! {
                     APPROVAL_MANAGE,
                     SELF_VIEW,
                     ADJUSTMENTS_APPROVE,
+                    PUNCHES_MANAGE,
                     WORKFLOW_APPROVALS_VIEW,
                 ],
             ),
@@ -228,6 +234,7 @@ inventory::submit! { Contribution::new(bilibi_module_registry::contributions::PA
         ("plan", "people.attendance.roster.plan"),
         ("confirm_publish", "people.attendance.roster.publish"),
         ("confirm_decision", "people.attendance.adjustment.decide_legacy"),
+        ("save_punch", "people.attendance.punch.correct"),
     ],
     pending: bilibi_module_registry::contributions::Pending::None,
 }) }
@@ -262,6 +269,18 @@ bilibi_menu::contribute!(
     .under("people.team")
     .requires(bilibi_menu::Requirement::Capability(ADJUSTMENTS_APPROVE))
     .order(40)
+);
+inventory::submit! { Contribution::new(bilibi_module_registry::contributions::ROUTES, "people/attendance.punches", provenance!(), &bilibi_module_registry::contributions::Route { company_scope: bilibi_module_registry::contributions::CompanyScope::Tenant,
+    method: bilibi_module_registry::contributions::Method::Get, path: crate::PUNCHES_PATH, service: crate::web::PAGES, operation: "punches",
+    access: bilibi_module_registry::contributions::Access::Capability(PUNCHES_MANAGE), framed: true,
+}) }
+bilibi_menu::contribute!(
+    "people/attendance",
+    bilibi_menu::MenuItem::page("people.attendance.punches", "Punches", crate::PUNCHES_PATH)
+        .icon("clipboard-document-list")
+        .under("people.team")
+        .requires(bilibi_menu::Requirement::Capability(PUNCHES_MANAGE))
+        .order(50)
 );
 
 // PA4: Bilimbi Attendance.Web.MyLive and its My work menu leaf.

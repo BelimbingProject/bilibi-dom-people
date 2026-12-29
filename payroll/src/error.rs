@@ -5,6 +5,13 @@ use bilibi_people_workforce::{FieldError, Freshness, WorkforceError};
 pub enum PayrollError {
     #[error("{0}")]
     Time(String),
+    /// Time that cannot be paid until this employee's punches are corrected.
+    #[error("{message}")]
+    Punches {
+        message: String,
+        employee_id: i64,
+        date: String,
+    },
     #[error("{}", bilibi_ui::forbidden("change this company's payroll setup"))]
     Unauthorized,
     #[error("Not found")]
