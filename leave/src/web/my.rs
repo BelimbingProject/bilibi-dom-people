@@ -464,7 +464,16 @@ impl My {
                     FlexRow::new(e.id.to_string())
                         .slot("date", Html::text(&render_date(e.occurred_on)))
                         .slot("type", Html::text(type_name(&types, e.leave_type_id)))
-                        .slot("entry", Html::text(entry_label(&e.entry_type)))
+                        .slot(
+                            "entry",
+                            Html::text(
+                                if e.source == "request" && e.entry_key.starts_with("calendar:") {
+                                    "Calendar credit"
+                                } else {
+                                    entry_label(&e.entry_type)
+                                },
+                            ),
+                        )
                         .slot(
                             "quantity",
                             Html::text(&format!("{} {}", quantity(e.quantity), unit(&e.unit))),
@@ -475,11 +484,8 @@ impl My {
             view.history = self.history_table.render(
                 "Balance history",
                 rows,
-                EmptyState::missing(
-                    "No entitlements or adjustments have been recorded for this leave year.",
-                    "",
-                )
-                .id("my-leave-no-entries"),
+                EmptyState::missing("No entries yet for this leave year.", "")
+                    .id("my-leave-no-entries"),
             )?;
             if let Some((_, id)) = self.pending {
                 if let Some(r) = self.requests.iter().find(|r| r.id == id) {

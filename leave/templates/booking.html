@@ -1,5 +1,5 @@
 {% import "forms.html" as forms %}
-{% call forms::form(id="leave-request-form", event=event, change=true, submit_event=save, actions=actions) %}
+{% call forms::form(id="leave-request-form", event=event, change=true, keep_draft=true, submit_event=save, actions=actions) %}
 {% if let Some(person) = employee %}{% call forms::combobox(combo=person) %}{% endcall %}{% endif %}
 <div class="grid gap-3 sm:grid-cols-2">
 {% call forms::combobox(combo=kind) %}{% endcall %}

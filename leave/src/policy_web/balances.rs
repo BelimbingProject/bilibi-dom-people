@@ -172,7 +172,14 @@ impl Balances {
                 Ok(FlexRow::new(r.key())
                     .slot("employee", Html::text(&r.name))
                     .slot("type", Html::text(&r.kind.name))
-                    .slot("available", Html::text(&crate::web::quantity(r.available)))
+                    .slot(
+                        "available",
+                        if r.kind.balance_required {
+                            Html::text(&crate::web::quantity(r.available))
+                        } else {
+                            Html::text("No limit")
+                        },
+                    )
                     .slot("pending", Html::text(&crate::web::quantity(r.pending)))
                     .slot("unit", Html::text(crate::web::unit(&r.kind.unit)))
                     .slot("actions", action))
