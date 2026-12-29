@@ -169,6 +169,9 @@ pub(super) async fn prepare(
         ("2040-03-10T12:00:00Z", EventType::BreakIn),
         ("2040-03-10T12:30:00Z", EventType::BreakOut),
         ("2040-03-10T17:00:00Z", EventType::Out),
+        // Overlaps the end of the previous night's published shift.
+        ("2040-03-11T05:00:00Z", EventType::In),
+        ("2040-03-11T07:00:00Z", EventType::Out),
         ("2040-03-12T09:00:00Z", EventType::In),
         ("2040-03-12T09:02:00Z", EventType::Out),
         ("2040-04-10T06:00:00Z", EventType::In),

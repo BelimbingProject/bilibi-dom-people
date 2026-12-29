@@ -1,9 +1,120 @@
 //! Select the people and the rate once. Attendance supplies every date and quantity.
 use super::*;
+use crate::time_pay::{sources, AlternateDay};
 use bilibi_ui::{Attrs, Combobox, MultiSelect};
 use serde_json::json;
 
+fn employee_ids(draft: &Draft) -> Vec<i64> {
+    draft
+        .get("employee_ids")
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(|id| id.parse().unwrap_or_default())
+        .collect()
+}
+
+// Separate names prevent a change of default from reversing old exceptions.
+// A month's choices for a team can exceed the short text limit on Draft.
+fn alternate_field(draft: &Draft) -> &'static str {
+    if draft.get("basis").starts_with("clock_") {
+        "shifts"
+    } else {
+        "punches"
+    }
+}
+
+pub(super) fn draft(payload: &Value) -> Draft {
+    let mut draft = Draft::read(payload, "time");
+    let field = alternate_field(&draft);
+    let key = format!("time[{field}][]");
+    if let Some(values) = payload[key.as_str()].as_array() {
+        draft.values.insert(
+            field.into(),
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    draft
+}
+
+fn exceptions(draft: &Draft) -> impl Iterator<Item = &str> {
+    draft
+        .get(alternate_field(draft))
+        .split(',')
+        .filter(|s| !s.is_empty())
+}
+
 impl RunState {
+    pub(super) async fn day_options(&self, db: &Db, scope: &Scope) -> crate::Result<Html> {
+        let (Some(draft), Some(company), Some(output)) = (
+            self.drafts.get("add_time"),
+            self.company_id,
+            self.output.as_ref(),
+        ) else {
+            return Ok(Html::EMPTY);
+        };
+        let ids = employee_ids(draft);
+        if ids.is_empty() || draft.get("basis").is_empty() {
+            return Ok(Html::EMPTY);
+        }
+        if ids.len() > 100 || ids.iter().any(|id| !self.employees.contains_key(id)) {
+            return Err(PayrollError::Time("Choose 1 to 100 employees.".into()));
+        }
+        let (source, alternate, hourly) = sources(draft.get("basis"))?;
+        let c = db.get().await.map_err(Error::from)?;
+        let payroll = &self.core.payroll;
+        let alternatives = payroll
+            .time_days(&**c, scope, company, &output.run, &ids, alternate)
+            .await?;
+        if alternatives.is_empty() {
+            return Ok(Html::EMPTY);
+        }
+        let defaults: std::collections::BTreeMap<_, _> = payroll
+            .time_days(&**c, scope, company, &output.run, &ids, source)
+            .await?
+            .into_iter()
+            .map(|day| ((day.employee_id, day.on_date), day.minutes))
+            .collect();
+        let name = alternate_field(draft);
+        let (label, from, to) = if matches!(source, bilibi_people_attendance::TimeSource::Clock) {
+            ("Use published shifts instead", "Punches", "Shift")
+        } else {
+            ("Use punches instead", "Shift", "Punches")
+        };
+        let duration = |minutes: Option<i32>| match minutes {
+            Some(n) if !hourly || n > 0 => view::display_units("", Some(i64::from(n))),
+            _ => "Needs review".into(),
+        };
+        let options = alternatives
+            .into_iter()
+            .map(|day| {
+                let employee = day.employee_id;
+                let date = &day.on_date;
+                let mut title = view::date_label(date);
+                if ids.len() > 1 {
+                    title.push_str(&format!(" · {}", self.employee_label(employee)));
+                }
+                let default = defaults
+                    .get(&(employee, date.clone()))
+                    .map_or_else(|| "None".into(), |m| duration(*m));
+                Choice::new(title, format!("{employee}:{date}"))
+                    .detail(format!("{from} {default} · {to} {}", duration(day.minutes)))
+            })
+            .collect();
+        let choices = MultiSelect::new(format!("time-{name}"), format!("time[{name}][]"))
+            .label(label)
+            .placeholder("Choose dates")
+            .detail_below()
+            .wrap_chips()
+            .options(options)
+            .values(exceptions(draft).map(String::from).collect());
+        Ok(render(&choices)?)
+    }
+
     pub(super) fn time_form(&self, output: &RunOutput) -> Result<Html> {
         if !self.can_time {
             return Ok(Html::EMPTY);
@@ -65,17 +176,21 @@ impl RunState {
                 Choice::new("Published shifts by day", "roster_days"),
             ])
             .value(draft.map_or("", |d| d.get("basis")));
-        let mut body = render(&employees)?;
-        body.push(&render(&basis)?);
-        body.push(&render(&pay_item)?);
-        render(&Form {
+        let mut fields = render(&employees)?;
+        fields.push(&render(&basis)?);
+        fields.push(&render(&pay_item)?);
+        let mut body = render(&RunFields { fields })?;
+        body.push(&self.time_options);
+        Form {
             id: "time-pay",
-            event: "add_time",
+            event: "time_choices",
             body,
             actions: submit("Review pay")?,
-            change: false,
+            change: true,
             class: "",
-        })
+        }
+        .submit_event("add_time")
+        .map_err(|_| Error::Internal)
     }
 
     pub(super) async fn review_time(
@@ -86,16 +201,22 @@ impl RunState {
         run: i64,
         payload: &Value,
     ) -> crate::Result<Confirmation> {
-        let draft = Draft::read(payload, "time");
-        let ids: Vec<_> = draft
-            .get("employee_ids")
-            .split(',')
-            .map(|v| v.parse::<i64>().unwrap_or_default())
+        let draft = draft(payload);
+        let ids = employee_ids(&draft);
+        let alternate_days = exceptions(&draft)
+            .map(|key| {
+                let (id, date) = key.split_once(':').unwrap_or_default();
+                AlternateDay {
+                    employee_id: id.parse().unwrap_or_default(),
+                    date: date.to_owned(),
+                }
+            })
             .collect();
         let input = crate::time_pay::TimeInput {
             company_id: company,
             run_id: run,
             employee_ids: ids,
+            alternate_days,
             item_id: draft.id("item_id").unwrap_or_default(),
             basis: draft.get("basis").to_owned(),
             expected: None,
@@ -142,7 +263,17 @@ impl RunState {
         } else {
             format!("{count} days")
         };
-        let detail = format!("{who} · {} · {quantity}", text(&plan, "item"));
+        let shifts = lines
+            .iter()
+            .filter(|line| line["source"] == "roster")
+            .count();
+        let punches = lines.len() - shifts;
+        let origin = match (punches, shifts) {
+            (0, _) => "Published shifts".into(),
+            (_, 0) => "Punches".into(),
+            _ => format!("Days from punches {punches} · Days from shifts {shifts}"),
+        };
+        let detail = format!("{who} · {} · {quantity} · {origin}", text(&plan, "item"));
         Ok(Confirmation {
             company,
             run,

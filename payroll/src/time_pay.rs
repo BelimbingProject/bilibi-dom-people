@@ -4,7 +4,7 @@ use crate::{
     store::{self, Kind},
     *,
 };
-use bilibi_people_attendance::TimeSource;
+use bilibi_people_attendance::{PayDay, TimeSource};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -19,7 +19,26 @@ pub(crate) struct TimeInput {
     pub item_id: i64,
     pub employee_ids: Vec<i64>,
     pub basis: String,
+    #[serde(default)]
+    pub alternate_days: Vec<AlternateDay>,
     pub expected: Option<String>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AlternateDay {
+    pub employee_id: i64,
+    pub date: String,
+}
+
+pub(crate) fn sources(basis: &str) -> Result<(TimeSource, TimeSource, bool)> {
+    let hourly = basis.ends_with("_hours");
+    let roster = TimeSource::Roster { hourly };
+    match basis {
+        "clock_hours" | "clock_days" => Ok((TimeSource::Clock, roster, hourly)),
+        "roster_hours" | "roster_days" => Ok((roster, TimeSource::Clock, hourly)),
+        _ => Err(problem("Choose clocked time or published shifts.")),
+    }
 }
 
 pub(crate) struct TimePlan {
@@ -44,7 +63,60 @@ pub(crate) fn daily_time_evidence(key: &str, evidence: &str, employee: i64, date
         && key == format!("time:{employee}:{date}")
 }
 
+// Attendance checks each source separately. An overnight punch and a shift
+// on the following date can still cover the same time in this very import.
+fn check_mixed_spans(days: &[(PayDay, TimeSource)]) -> Result<()> {
+    let mut spans = vec![];
+    for (day, source) in days {
+        for &(start, end) in &day.spans {
+            spans.push((
+                day.employee_id,
+                start,
+                end,
+                matches!(source, TimeSource::Clock),
+                &day.on_date,
+            ));
+        }
+    }
+    spans.sort_unstable();
+    let mut ends = BTreeMap::<(i64, bool), i64>::new();
+    for (employee, start, end, clock, date) in spans {
+        if ends
+            .get(&(employee, !clock))
+            .is_some_and(|last| *last > start)
+        {
+            return Err(problem(&format!(
+                "Choose different hours for {date} because the shift and punches overlap."
+            )));
+        }
+        ends.entry((employee, clock))
+            .and_modify(|last| *last = (*last).max(end))
+            .or_insert(end);
+    }
+    Ok(())
+}
+
 impl Payroll {
+    pub(crate) async fn time_days(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        run: &Run,
+        ids: &[i64],
+        source: TimeSource,
+    ) -> Result<Vec<PayDay>> {
+        self.attendance
+            .pay_days_on(client, scope, company, ids, run_dates(run)?, source)
+            .await
+            .map_err(|e| match e {
+                bilibi_people_attendance::AttendanceError::NotFound => {
+                    problem("Choose employees who work in this company.")
+                }
+                other => other.into(),
+            })
+    }
+
     pub(crate) async fn time_plan(
         &self,
         client: &(impl GenericClient + Sync),
@@ -69,34 +141,49 @@ impl Payroll {
         {
             return Err(problem("Choose 1 to 100 employees."));
         }
-        let (source, hourly) = match input.basis.as_str() {
-            "clock_hours" => (TimeSource::Clock, true),
-            "clock_days" => (TimeSource::Clock, false),
-            "roster_hours" => (TimeSource::Roster { hourly: true }, true),
-            "roster_days" => (TimeSource::Roster { hourly: false }, false),
-            _ => return Err(problem("Choose clocked time or published shifts.")),
-        };
+        let (source, alternate, hourly) = sources(&input.basis)?;
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
         let item = items
             .iter()
             .find(|i| i.id == input.item_id)
             .ok_or_else(|| problem("Choose a pay item from this run."))?;
-        let dates = run_dates(&run)?;
-        let days = self
-            .attendance
-            .pay_days_on(client, scope, company, ids, dates, source)
-            .await
-            .map_err(|e| match e {
-                bilibi_people_attendance::AttendanceError::NotFound => {
-                    problem("Choose employees who work in this company.")
+        let mut overrides = BTreeSet::new();
+        for choice in &input.alternate_days {
+            if !missing.contains(&choice.employee_id)
+                || !overrides.insert((choice.employee_id, choice.date.as_str()))
+            {
+                return Err(problem("Choose each date once for a selected employee."));
+            }
+        }
+        let mut days: Vec<_> = self
+            .time_days(client, scope, company, &run, ids, source)
+            .await?
+            .into_iter()
+            .filter(|day| !overrides.contains(&(day.employee_id, day.on_date.as_str())))
+            .map(|day| (day, source))
+            .collect();
+        if !overrides.is_empty() {
+            for day in self
+                .time_days(client, scope, company, &run, ids, alternate)
+                .await?
+            {
+                if overrides.remove(&(day.employee_id, day.on_date.as_str())) {
+                    days.push((day, alternate));
                 }
-                other => other.into(),
-            })?;
+            }
+            if let Some((_, date)) = overrides.first() {
+                return Err(problem(&format!("Choose another source for {date}.")));
+            }
+            days.sort_by(|(a, _), (b, _)| {
+                (a.employee_id, &a.on_date).cmp(&(b.employee_id, &b.on_date))
+            });
+            check_mixed_spans(&days)?;
+        }
         let rates = replay::frozen_rates(&run.snapshot)?;
         let places = self.places(client, scope, &run.currency).await?;
         let keys: Vec<_> = days
             .iter()
-            .map(|d| format!("time:{}:{}", d.employee_id, d.on_date))
+            .map(|(d, _)| format!("time:{}:{}", d.employee_id, d.on_date))
             .collect();
         let prior = store::time_contributions(client, scope, company, &keys, ids).await?;
         let by_key: BTreeMap<_, _> = prior
@@ -115,7 +202,7 @@ impl Payroll {
         let mut additions = vec![];
         let mut lines = vec![];
         let mut amount = Decimal::ZERO;
-        for (day, key) in days.into_iter().zip(keys) {
+        for ((day, source), key) in days.into_iter().zip(keys) {
             missing.remove(&day.employee_id);
             let date = &day.on_date;
             let minutes = day.minutes.ok_or_else(|| {
@@ -152,9 +239,9 @@ impl Payroll {
             };
             let hourly_minutes = hourly.then_some(minutes);
             let paid = replay::line_amount(places, replay::decimal(rate)?, units, hourly_minutes)?;
-            let origin = match source {
-                TimeSource::Clock => "Attendance",
-                TimeSource::Roster { .. } => "Published shift",
+            let (origin, source_key) = match source {
+                TimeSource::Clock => ("Attendance", "clock"),
+                TimeSource::Roster { .. } => ("Published shift", "roster"),
             };
             let detail = format!("{origin} #{} · {minutes} min", day.source_id);
             let evidence = if hourly {
@@ -196,7 +283,7 @@ impl Payroll {
                 )));
             }
             amount = replay::add(amount, paid)?;
-            lines.push(json!({"employee_id":day.employee_id,"date":date,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
+            lines.push(json!({"employee_id":day.employee_id,"date":date,"source":source_key,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
             additions.push(
                 json!({"run_id":run.id,"employee_id":day.employee_id,"item_id":item.id,
                 "source_key":key,"evidence":evidence,"on_date":date,"units":units.to_string(),
@@ -220,6 +307,7 @@ impl Payroll {
             run.id,
             item.id,
             input.basis,
+            input.alternate_days,
             lines,
             additions
         ]));
