@@ -194,7 +194,7 @@ pub(crate) fn validate(new: &NewShiftTemplate) -> std::result::Result<Valid, Vec
 
 const COLUMNS: &str = "id, code, name, start_minute, end_minute, break_minutes, break_window_start_minute, break_window_end_minute, status";
 
-fn read(row: &Row) -> ShiftTemplate {
+pub(super) fn read(row: &Row) -> ShiftTemplate {
     ShiftTemplate {
         id: row.get("id"),
         code: row.get("code"),
