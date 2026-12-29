@@ -388,7 +388,7 @@ impl Attendance {
     }
 
     /// The [`DAYS_SHOWN`] most recent days of one working employee of the
-    /// company, newest first (Bilimbi `list_days/3`). An open shift older
+    /// company, newest first (Bilimbi `list_days/3`). A running shift older
     /// than the company's maximum shift length reads as
     /// `exception_pending`.
     pub async fn list_days(

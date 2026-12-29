@@ -245,11 +245,17 @@ impl DayRow {
             "worked_minutes": self.worked_minutes,
         })
     }
-    fn view(&self, max_shift_hours: i64, now: Timestamp, punches: Vec<String>) -> Day {
-        let status = match self.first_in_at {
-            Some(first_in)
-                if self.open_shift() && seconds_between(first_in, now) > max_shift_hours * 3600 =>
-            {
+    /// `running_since` is the clock-in of an open day's running shift. Each
+    /// shift of a split day has its own limit, so the first clock-in is not it.
+    fn view(
+        &self,
+        max_shift_hours: i64,
+        now: Timestamp,
+        running_since: Option<Timestamp>,
+        punches: Vec<String>,
+    ) -> Day {
+        let status = match running_since {
+            Some(clock_in) if seconds_between(clock_in, now) > max_shift_hours * 3600 => {
                 DayStatus::ExceptionPending
             }
             _ => self.status,
@@ -781,14 +787,23 @@ pub(crate) async fn days(
                 SELECT f.event_type::text FROM people_attendance_clock_facts f
                 WHERE d.status='exception_pending' AND f.tenant_id=$1 AND f.company_id=$2 AND f.employee_id=$3
                   AND f.day_id=d.id ORDER BY f.occurred_at,f.id
-            ) AS punches FROM people_attendance_daily_summaries d
+            ) AS punches, (
+                SELECT to_char(max(f.occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                FROM people_attendance_clock_facts f
+                WHERE d.status='in_progress' AND f.event_type='in' AND f.tenant_id=$1 AND f.company_id=$2
+                  AND f.employee_id=$3 AND f.day_id=d.id
+            ) AS running_since FROM people_attendance_daily_summaries d
             WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 ORDER BY d.on_date DESC LIMIT {DAYS_SHOWN}"),
             &[&scope.tenant(), &company_id, &employee_id],
         )
         .await
         .map_err(Error::from)?
         .iter()
-        .map(|row| read_day(row).map(|day| day.view(max_shift_hours, now, row.get("punches"))))
+        .map(|row| {
+            let running_since = timestamp(row, "running_since")?;
+            read_day(row)
+                .map(|day| day.view(max_shift_hours, now, running_since, row.get("punches")))
+        })
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(AttendanceError::Failed)
 }
