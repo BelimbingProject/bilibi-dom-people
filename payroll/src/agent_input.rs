@@ -225,7 +225,7 @@ pub(crate) fn freeze_schema() -> Value {
         "company_id":{"type":"integer","minimum":1},
         "period_id":{"type":"integer","minimum":1,"description":"From people.payroll.setup.get."},
         "currency":{"type":"string","maxLength":3},
-        "expected":{"type":"string","description":"Use the expected value from the run creation preview when committing."}
+        "expected":{"type":"string","maxLength":64}
     }})
 }
 pub(crate) fn run_schema() -> Value {
@@ -244,7 +244,7 @@ pub(crate) fn payslip_schema() -> Value {
 pub(crate) fn calculate_schema() -> Value {
     let mut schema = run_schema();
     schema["properties"]["epf_choices"] = json!({"type":"array","description":"One answer per employee listed in epf_required by people.payroll.run.get.","items":{"type":"object","required":["employee_id","choice"],"properties":{"employee_id":{"type":"integer","minimum":1},"choice":{"type":"string","enum":["monthly","actual"]}}}});
-    schema["properties"]["expected"] = json!({"type":"string","maxLength":64,"description":"Copy expected from the preview to finish the run."});
+    schema["properties"]["expected"] = json!({"type":"string","maxLength":64});
     schema
 }
 pub(crate) fn intake_schema() -> Value {
@@ -295,6 +295,6 @@ pub(crate) fn time_schema() -> Value {
         "item_id":{"type":"integer","minimum":1,"description":"A frozen hourly or daily pay item from people.payroll.run.get."},
         "employee_ids":{"type":"array","description":"Choose 1 to 100 different employees.","items":{"type":"integer","minimum":1}},
         "basis":{"type":"string","enum":["clock_hours","clock_days","roster_hours","roster_days"]},
-        "expected":{"type":"string","description":"Required when committing. Use the time revision from the preview."}
+        "expected":{"type":"string","maxLength":64}
     }})
 }

@@ -1,6 +1,6 @@
 # Payroll runs
 
-Payroll turns a period's pay definitions and attested contributions into a frozen calculation that may need independent approval. Use `company_id` on payroll operations. Workflow rule changes use `company` and decisions identify a request. Preview each write before committing it.
+Payroll turns a period's pay definitions and attested contributions into a frozen calculation that may need independent approval. Use `company_id` on payroll operations. Workflow rule changes use `company` and decisions identify a request. For text reviews, commit the unchanged operations with the `request_key` from the preview. For cards, let the person approve the checked entries in the card.
 
 ## 1. Set up the company
 
@@ -24,7 +24,7 @@ Find the runs you already have with `people.payroll.run.list`, and read one with
 
 ## 3. Record contributions
 
-Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from the employee directory and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows new earnings by date, the minutes, rate and total. Commit with the preview's `expected` value. If the time changes, preview it again before committing. Already added days do not pay twice. Choose one time source and pay item for the whole run period. Check missing punches before importing clocked time.
+Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from the employee directory and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows new earnings by date, the minutes, rate and total. If the time changes, preview it again before committing. Already added days do not pay twice. Choose one time source and pay item for the whole run period. Check missing punches before importing clocked time.
 
 `people.payroll.run.intake` records one earning, deduction or employer contribution for an employment id against a frozen pay item. `people.payroll.run.intake_mapped` picks the item from a frozen Leave or Claims mapping, and `people.payroll.run.intake_attendance` earns at the rate of a frozen Attendance allowance mapping. Use a stable `source_key` per fact: repeating the same key and facts returns the original row. The date must fall inside the period and the item's effective dates, and the employee must have been eligible to work in the company on that date.
 
@@ -32,7 +32,7 @@ Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `compa
 
 1. `people.payroll.run.lock` locks the setup permanently. You can add contributions until calculation.
 2. Check rates, amounts, employee totals and `missing_pay` with `people.payroll.run.get`. If `epf_required` lists employees, ask which EPF wages to use for each one. Supply `epf_choices` as an array of objects with `employee_id` and `choice` (`monthly` for the full minimum or `actual` for eligible wages). Include the same answers in the preview and commit.
-3. Preview `people.payroll.run.calculate` after adding at least one contribution. Commit with the preview’s `expected`. When `requires_approval` is false, this finishes the run in your name. Otherwise it submits the run to Workflow. If the amounts or the rule change, preview again.
+3. Preview `people.payroll.run.calculate` after adding at least one contribution. When `requires_approval` is false, this finishes the run in your name. Otherwise it submits the run to Workflow. If the amounts or the rule change, preview again.
 4. Read `people.payroll.run.get` for the decision or pending `approval_request`. Use Workflow’s offered `people.payroll.run.decide` operation to approve or reject. The reviewer must have payroll approval permission and must not have created, locked, calculated or contributed to the run.
 
 Manage company rules with `people.payroll.run.rules`. Withdrawing a rule leaves pending requests open. Use `people.payroll.run.recall` to take back a waiting request.
@@ -47,4 +47,4 @@ As a payroll manager, use `people.payroll.setup.get` to see the company’s `sch
 
 For an existing manual contribution item, use `setting: "manual_share"`, its `item_id` and the scheme key as `choice`. The mapping follows that item code across dated versions. Payroll checks the employee’s frozen coverage before accepting a manual share. Use `setting: "participation"` with `employee_id` and the recorded `effective_on` date for LINDUNG 24 Jam. Use the PERKESO-confirmed choice `opt_out`, `other_employer` or `this_employer`. An empty choice removes that dated entry.
 
-Confirm eligibility and check overtime, annual bonuses and exclusions before freezing. Unmarked earnings count as ordinary wages. The published tables cover full MYR calendar months from October 2025 through May 2028. Preview `people.payroll.run.create` or `people.payroll.run.freeze` and include its `expected` value when committing. If the reviewed setup changed, preview again. The calculation preview includes employee and employer shares. Read `statutory` from `people.payroll.run.get` for each employee’s wage bases and amounts.
+Confirm eligibility and check overtime, annual bonuses and exclusions before freezing. Unmarked earnings count as ordinary wages. The published tables cover full MYR calendar months from October 2025 through May 2028. Check the contribution schedule in the preview of `people.payroll.run.create` or `people.payroll.run.freeze`. If the reviewed setup changed, preview again. The calculation preview includes employee and employer shares. Read `statutory` from `people.payroll.run.get` for each employee’s wage bases and amounts.
