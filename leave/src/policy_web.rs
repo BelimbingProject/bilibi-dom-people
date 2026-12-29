@@ -132,6 +132,7 @@ struct View<'a> {
 #[derive(Template)]
 #[template(path = "policy_fields.html")]
 struct Fields {
+    picker: Option<bilibi_ui::Combobox>,
     fields: Vec<Field>,
 }
 #[derive(Template)]
@@ -340,7 +341,7 @@ impl Policies {
                     ("version", "Version"),
                     ("from", "Starts on"),
                     ("to", "Ends on"),
-                    ("entitlement", "Entitlement per year"),
+                    ("entitlement", "Days or hours per year"),
                     ("cap", "Carry-forward cap"),
                 ],
                 query,
@@ -653,10 +654,8 @@ impl Policies {
                             .await
                         {
                             Ok(_) => {
-                                self.flash = Some((
-                                    StatusKind::Success,
-                                    "Carry-forward queued, updating balances when it runs.".into(),
-                                ))
+                                self.flash =
+                                    Some((StatusKind::Success, "Carry-forward queued.".into()))
                             }
                             Err(error) => self
                                 .error(error, "Carry-forward could not be queued for that year."),
@@ -1194,13 +1193,23 @@ impl Policies {
                 sections.push(card("leave-types-section", "Leave types", types)?);
 
                 let mut policies = self.policies_table()?;
-                let active: Vec<_> = self
+                let mut active: Vec<_> = self
                     .types
                     .iter()
                     .filter(|t| t.status == "active")
                     .map(|t| (t.name.clone(), t.id.to_string()))
                     .collect();
+                active.sort_by_key(|(_, id)| {
+                    self.policies
+                        .iter()
+                        .any(|p| p.leave_type_id.to_string() == *id)
+                });
                 if !active.is_empty() {
+                    let next_version = self
+                        .policies
+                        .iter()
+                        .any(|p| p.leave_type_id.to_string() == active[0].1);
+                    let start_year = self.current_year + i32::from(next_version);
                     policies.push(&form(
                         "leave-policy-form",
                         "add_policy",
@@ -1221,7 +1230,7 @@ impl Policies {
                                 "leave-policy-from",
                                 "Starts on",
                                 rules
-                                    .year_range(self.current_year)
+                                    .year_range(start_year)
                                     .map(|(date, _)| date.to_string())
                                     .unwrap_or_default(),
                             )
@@ -1231,7 +1240,7 @@ impl Policies {
                                 "add_policy",
                                 "policy[entitlement]",
                                 "leave-policy-entitlement",
-                                "Entitlement per year",
+                                "Days or hours per year",
                                 "",
                             )
                             .required()
@@ -1490,17 +1499,31 @@ fn card(id: &str, title: &str, body: Html) -> Result<Html> {
 fn form(
     id: &str,
     event: &str,
-    fields: Vec<Field>,
+    mut fields: Vec<Field>,
     label: &str,
     disabled: bool,
     change: bool,
 ) -> Result<Html> {
+    let picker = if matches!(event, "select_company" | "add_policy") {
+        let field = fields.remove(0);
+        Some(
+            bilibi_ui::Combobox::new(field.id, field.name)
+                .label(field.label)
+                .value(field.value)
+                .options(field.options)
+                .placeholder(field.prompt)
+                .wrapper_class("mb-0"),
+        )
+    } else {
+        None
+    };
     render(&Form {
         id,
         event,
         change,
         class: "",
         body: render(&Fields {
+            picker,
             fields: fields
                 .into_iter()
                 .map(|field| field.wrapper_class("mb-0"))

@@ -42,7 +42,7 @@ pub(super) const MY: Operation = Operation {
 pub(super) const WAITING: Operation = Operation {
     key: "people.leave.request.list",
     title: "Team leave",
-    summary: "Leave within your team, pending by default. Choose away for booked and approved working dates.",
+    summary: "List team leave by status and date, starting with pending requests.",
     keywords: &[
         "leave",
         "request",

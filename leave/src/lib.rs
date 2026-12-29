@@ -393,6 +393,7 @@ pub struct RequestRules {
 /// The facade, resolved from the registry as [`SERVICE`].
 pub struct Leave {
     calendars: Arc<bilibi_work_calendar::WorkCalendars>,
+    authentication: Arc<bilibi_tenancy::Authentication>,
     notices: Arc<bilibi_notifications::NotificationBoundary>,
     workflow: Arc<bilibi_workflow::Engine>,
     directory: Arc<bilibi_principal_directory::PrincipalDirectory>,

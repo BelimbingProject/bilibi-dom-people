@@ -2,19 +2,23 @@
 
 Leave manages a company's leave balances, requests, approvals and year-end carry-forward.
 
-Module ID: `people/leave`, crate `bilibi-people-leave`. This README is the owner contract. The parity reference is [Bilimbi Leave](https://github.com/BelimbingProject/b-dom-people/blob/main/leave/docs/README.md). PL1 provides the schema, policies and ledger; PL2 provides requests and carry-forward; PL3 provides My leave and Leave approvals; PL5 provides the reviewed entry operation. PL4 provides the Leave policies page.
+Module ID: `people/leave`, crate `bilibi-people-leave`. This README is the owner contract. The parity reference is [Bilimbi Leave](https://github.com/BelimbingProject/b-dom-people/blob/main/leave/docs/README.md). PL1 provides the schema, policies and ledger; PL2 provides requests and carry-forward; PL3 provides My leave and Team leave; PL5 provides the reviewed entry operation. PL4 provides the Leave policies page.
 
 ## Pages
 
 Open **People › My work › My leave** (`/people/leave/my`) to see your current leave year, balances, pending reservations and available quantities. When the company has no published **Leave request** rule in **Approval rules** (`/workflow/approval-rules`), choose an active leave type, dates and duration, then choose **Book leave** to record your leave in one step with your name. When a rule is published, choose **Submit request** to reserve the dates and open a Workflow approval request. Leave “To” empty for one date. Morning, afternoon and hour requests cover a single date. My requests includes decision notes and cancellation; cancellation asks for confirmation and is available for pending requests or booked and approved leave that has not started. When approval is enabled, employees who cannot approve leave see who can approve leave requests on **My leave**, as a **Can approve** fact on pending `/people/leave/requests/{id}` records they cannot decide, and as `approvers` in `people.leave.my.get`. Balance history shows the year's ledger entries.
 
-Open **People › Team › Leave approvals** (`/people/leave/requests`) to see the earliest 200 pending requests within your reach for the selected company. Linked requests open `/workflow/approvals/{request}` directly for review, and each row’s dates link to `/people/leave/requests/{id}`. Decisions and recalls run through Base Workflow (`people.leave.request`). A published rule asks an account holding `people.leave.requests.approve` to review. Rejection requires a reason; approval reasons follow the company rule. You cannot decide your own leave request. Decided records remain visible on `/people/leave/requests/{id}` only to their owner. The selected company is kept in the address as `company_id`.
+The booking form previews the charge, non-working dates excluded and balance left. The From date selects the leave year. Split requests at the year boundary.
 
-The four lists use shared FlexTables with column settings and compact rows. Bilimbi does not sort, filter or paginate these bounded lists. Booking, request and cancellation events recheck `people.leave.self.view`; Workflow decisions recheck `people.leave.requests.approve` for the selected company; rule changes recheck `people.leave.approval.manage`. The facade checks again during the write. Self-service reads resolve the account's current employee link; an unlinked account sees the unavailable state on My leave. Request retry keys and pending confirmations live only in the server's mounted page state. A confirmation never takes its target from the confirmation payload.
+Open **People › Team › Team leave** (`/people/leave/requests`) for pending reviews and upcoming absences. Filter by status and dates. **Who is away** defaults to the next seven days and includes only booked and approved leave with a counted date in the range. Open a linked review in Workflow or follow the dates to the Leave record. Rejection requires a reason. Approval reasons follow the company rule.
+
+**+ Leave** uses `people.leave.request.book_for` to book immediately for another working employee, including one without a login. The manager is recorded as the person who booked it. This is an independent manager action even when employee submissions need approval. The picker, preview and write use the reviewer's team. The write locks the employment and rejects the manager's own employee identity. Direct bookings notify other eligible reviewers within reach.
+
+Booking, request and cancellation events recheck `people.leave.self.view`; Workflow decisions recheck `people.leave.requests.approve` for the selected company; rule changes recheck `people.leave.approval.manage`. The facade checks again during the write. Self-service reads resolve the account's current employee link; an unlinked account sees the unavailable state on My leave. Request retry keys and pending confirmations live only in the server's mounted page state. A confirmation never takes its target from the confirmation payload.
 
 For a fresh disposable database, run `BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin leave-pages`. It installs the Platform fixture and creates linked employments, day and hour leave types, opening balances, a Leave approval rule and a pending request through the owning services. Sign in as `manager@example.test` to book, request or cancel leave and as `admin@example.test` to decide independently or turn approval off in `/workflow/approval-rules`. `contractor@example.test` sees a company without leave types; `staff@example.test` has self-service access without an employee link; `viewer@example.test` cannot open either page. All accounts use the Platform walkthrough password. This fixture is separate from the default walkthrough, which deliberately unlinks an account while proving the facade.
 
-The common record read re-resolves the signed-in employee for owner history and otherwise permits reviewers to read pending requests within their reach only. A forged request id cannot expose another employee’s decided or cancelled leave. Booking, submission and cancellation use `people.leave.request.submit` and `.cancel` (plus `.send` for pre-upgrade unlinked pending requests), and decisions, rule publication/withdrawal, recalls and exception reviews use Workflow’s `people.leave.request.decide`, `.rules`, `.recall` and `.review` from both the pages and AI Connect. Their supplied-transaction writes keep the company lock, employment proof, independent approval, balance checks, ledger entries and request history together. An identical request-key replay returns the saved request without creating another record or audit change.
+The common record read re-resolves the signed-in employee for owner history and otherwise requires `people.leave.requests.approve` and current Workforce team reach at every status. This lets a reviewer find the same decided record they could already read through Workflow. Booking, submission and cancellation use `people.leave.request.submit` and `.cancel` (plus `.send` for pre-upgrade unlinked pending requests), and decisions, rule publication/withdrawal, recalls and exception reviews use Workflow’s `people.leave.request.decide`, `.rules`, `.recall` and `.review` from both the pages and AI Connect. Their supplied-transaction writes keep the company lock, employment proof, independent approval, balance checks, ledger entries and request history together. An identical request-key replay returns the saved request without creating another record or audit change.
 
 ## Public API
 
@@ -61,7 +65,7 @@ cross-tenant records are indistinguishable (`NotFound`).
   stores its leave year.
 - **Request rules.** `people.leave.working_weekdays` (ISO weekday numbers,
   default Monday to Friday) and `people.leave.request_backdate_days` (default
-  30, 0 to 366) hold the rules requests count dates by. All three
+  30, 0 to 366) set the fallback weekdays and the backdating limit. All three
   settings are editable under Administration › System › Settings by an
   account holding `people.leave.policies.manage`.
 - **Types.** A company's types have a unique lowercase code (1 to 40
@@ -76,17 +80,36 @@ cross-tenant records are indistinguishable (`NotFound`).
   carried into the next leave year; without one the type does not carry
   forward. Entitlement and cap are 0 to 9999.99 in hundredths of the unit.
 - **Ledger.** Entries are append-only, enforced by a database trigger;
-  corrections are new entries. `grant_entitlements` gives every current
-  workforce employee each active type's entitlement from the version in force
-  on the first day of the leave year, once per employee, type and year, and
-  records the policy version; it skips, and counts as `closed`, an employee and
-  type whose year is already carried forward. `record_entry` writes `opening`
+  corrections are new entries. Use the policy in force on the first day
+  of the leave year, falling back to the last day only if the first day has
+  no policy. Keep the version on the grant. Existing entitlements and
+  opening entries prevent duplicate grants. Carried years count as closed.
+  For employees joining during the year, multiply the annual entitlement
+  by the remaining months including the joining month, divided by twelve.
+  Round to the nearest half day or hundredth of an hour, with ties up. `record_entry` writes `opening`
   and `adjustment` entries, idempotent by company, source and key; a
   conflicting replay is refused, and so are the module's own sources `policy`,
   `request` and `carry_forward`. Quantities are in the type's unit with two
   decimals (`rust_decimal`, bound to `numeric`). `balances` sums entries per
   type and also reports the quantity `pending` requests reserve and the
   `available` balance after that reservation.
+
+## Automatic grants and holiday changes
+
+Base Schedule runs `people/leave.maintenance` hourly for each tenant.
+It fills missing grants for the current leave year and, from 60 days before
+the next year, the following year. The same calculation supplies available
+balances immediately and writes a missing grant on the first booking or
+submission for a type in either year. Reading a balance never posts an entry.
+
+Use the company default Work calendar when present. Otherwise use the
+configured weekdays minus People calendar exceptions. A Work calendar
+change queues a recount as `leave-calendar`. The hourly run also catches
+changes to the default calendar and fallback settings. Under the company
+lock, release only active non-working dates from today onward. Reduce pending
+reservations or credit booked and approved leave in the append-only ledger.
+Keep the original dates and inactive slots for history and retries. A date
+becoming a working day does not silently add a charge or reclaim a slot.
 
 ## Authorization and writes
 
@@ -128,7 +151,8 @@ prior pending or decided requests, links applications to Base Workflow
 (`approval_request`, `approval_pending`, `approval_round`,
 `legacy_review_required`, `decided_by_name`), adds `booked` for direct
 bookings when no rule is published, and guards direct booking vs independent
-decisions in PostgreSQL. Dates are bound and read as text (`$n::text::date`,
+decisions in PostgreSQL. `people-leave-005-calendar` allows a zero remaining
+charge after a recount and indexes active dates. Dates are bound and read as text (`$n::text::date`,
 `to_char`), since the workspace's `tokio-postgres` has no date feature.
 
 ## Walkthrough
@@ -153,7 +177,7 @@ Each read answers what its page shows, with the same checks. The shared rules ar
 | Page | Read | Permission |
 | --- | --- | --- |
 | My leave | `people.leave.my.get` | `people.leave.self.view` |
-| Leave approvals | `people.leave.request.list` | `people.leave.requests.approve` |
+| Team leave | `people.leave.request.list` | `people.leave.requests.approve` |
 | Leave policies | `people.leave.policy.get` | `people.leave.policies.manage` |
 
 ## Reviewed entry operation
@@ -170,13 +194,13 @@ The PL5 block in `fixtures/walkthrough/src/entry_operation.rs` uses the real ope
 
 For example, a morning request reserves `0.50` days. An afternoon request on that date can reserve the other half. A full-day or hour request cannot take a slot already held by either request. Pending, booked and approved requests hold their slots; rejection and cancellation release them. Booking or requesting over those dates returns `OverlappingRequest`: another pending, booked or approved leave request already covers these dates.
 
-Call `submit_request` with `NewRequest::new(type_id, date, request_key)`. The default covers one full date. Set `ends_on` for a longer range, `day_part` to `am` or `pm` for half a date, or `day_part` to `hours` with `hours` for an hour-based type. Only configured working weekdays outside Reference Data calendar exceptions count. A range contains at most 366 dates and stays within one leave year. Hours are above zero and at most 24, with at most two decimals. Reasons and decision notes contain at most 500 characters. Keys contain 1 to 160 bytes.
+Call `submit_request` with `NewRequest::new(type_id, date, request_key)`. The default covers one full date. Set `ends_on` for a longer range, `day_part` to `am` or `pm` for half a date, or `day_part` to `hours` with `hours` for an hour-based type. The calendar rules above apply to preview and submission. A range contains at most 366 dates and stays within one leave year. Hours are above zero and at most 24, with at most two decimals. Reasons and decision notes contain at most 500 characters. Keys contain 1 to 160 bytes.
 
 **Pending requests reserve their quantity.** When no company rule is published for `people.leave.request`, `submit_request` books the leave immediately (`status = "booked"`), records the signed-in person's display name (`decided_by_name`) and writes one negative `taken` entry. When a rule is published, `submit_request` saves `status = "pending"` and opens a Base Workflow request (`approval_request`). If the type requires balance cover, the ledger less other pending reservations must cover booking, submission and approval. An identical key replay returns the saved request, even after it is booked or decided. Changed facts under that employee's key return `RequestKeyConflict`.
 
 Final Workflow approval writes one negative `taken` entry and records the reviewer's display name. The requester and any account linked to the subject employee's Person cannot approve or reject it. Rejection requires a reason. Withdrawing a company rule turns off approval for future requests while keeping pending Workflow requests and pre-upgrade pending requests (`legacy_review_required`) under independent review. An employee can cancel a pending Workflow request when this account opened it, which recalls the waiting round. A pending request with no Workflow round cancels locally. `NotCancellable` refuses a pending round this account did not open. Booked and approved leave can be cancelled strictly before its start, which writes a positive `cancelled` entry. Every transition appends a request event. All request, slot, event, Workflow and ledger changes commit together and each has audit evidence.
 
-Self-service resolves the signed-in account on every call and uses `Workforce::lock_self_employee` inside the Leave transaction before touching request rows. An impersonated session cannot book, send, cancel or decide leave (`Unauthorized`). Unlinked accounts return `NotLinked`. Revoked grants refuse the next call. No caller supplies the requester or subject employee.
+Self-service resolves the signed-in account on every call and uses `Workforce::lock_self_employee` inside the Leave transaction before touching request rows. An impersonated session cannot book, send, cancel or decide leave (`Unauthorized`). Unlinked accounts return `NotLinked`. Revoked grants refuse the next call. Only the manager operation takes a subject employee.
 
 Other typed refusals include `InvalidRequest`, `SpansLeaveYears`, `TooFarBack`, `NoWorkingDays`, `OverlappingRequest`, `InsufficientBalance`, `YearClosed`, `NoteRequired`, `NotPending`, `SelfApproval`, `NotCancellable`, `EmployeeUnavailable`, `LeaveTypeUnavailable` and `Unavailable`.
 
@@ -188,7 +212,7 @@ For example, a closing balance of `8.00` with a cap of `3.00` creates a `3.00` c
 
 Every processed employee and type receives a `carried_forward` entry, including zero. Its key makes repeats harmless. That row closes the source year and every earlier year to grants, new requests, approvals, cancellations of booked or approved leave, and manual entries. The result counts `carried`, `existing`, `pending` and `previous_year_open`. Supported source years are 1900 to 9997; a year that has not ended returns `YearNotEnded`.
 
-The worker ID is `people-leave/carry-forward`. Its arguments are exactly `company_id` and `from_year`; unknown keys are refused. It runs with five attempts as the operator who queued it. Base Queue re-proves that identity and grant on every attempt. The worker also checks company access and active status inside its lease-fenced business transaction. Stale workforce reads retry; a revoked grant or year still open cancels. No system principal or schedule is contributed.
+The worker ID is `people-leave/carry-forward`. Its arguments are exactly `company_id` and `from_year`; unknown keys are refused. It runs with five attempts as the operator who queued it. Base Queue re-proves that identity and grant on every attempt. The worker also checks company access and active status inside its lease-fenced business transaction. Stale workforce reads retry; a revoked grant or year still open cancels. Carry-forward remains an operator action.
 
 The PL2 walkthrough block is `fixtures/walkthrough/src/leave_requests.rs`. It covers request replay, half-day and hour slots, calendar rules, cover, concurrent submissions, decisions, cancellations, Payroll discovery, ordered carry-forward, skip replacement, caps, expiry and revoked permission.
 
@@ -207,7 +231,7 @@ Use a private loopback port you own. The development production seeds configure 
 
 Open People › Settings › Leave policies to set a company's leave year, request rules, types and entitlement versions. The company chooser offers active companies you may manage and retains an already-selected pending or suspended company while still authorized; its selection stays in the address so reload and Back restore it. If the selected company becomes unavailable while the page is open, the chooser asks you to select an available company.
 
-Add a leave type, then add its first policy version. Each version shows its effective dates, yearly entitlement and optional carry-forward cap. The type, policy-version and skipped-balance lists use the shared FlexTable and ListColumns for column selection, arrangement and compact rows. They keep Bilimbi's row order and do not add sorting or pagination.
+Add a leave type, then add its first policy version. The start defaults to the first day of this leave year. In **Balances**, search by employee name or number and choose **Adjust** to record a signed correction or an opening balance through `people.leave.entry.record`. Each version shows its effective dates, yearly entitlement and optional carry-forward cap. The type, policy-version and skipped-balance lists use the shared FlexTable and ListColumns for column selection, arrangement and compact rows. They keep Bilimbi's row order and do not add sorting or pagination.
 
 Grant entitlements for a leave year, or queue carry-forward from an ended year. Confirmations keep the company, year and action on the server; Cancel and Escape change nothing. Archive and Restore also ask for confirmation. The carry-forward section shows the previous year's carried count and the latest skips, oldest year first, naming the pending or earlier year to resolve. When more than 200 balances were skipped, the notice shows both the displayed and full counts. Refresh the page after the worker runs to see its result.
 

@@ -51,7 +51,15 @@ impl Leave {
                 Some(request.employee_id),
             )
             .await?;
-        let recipients: Vec<_> = accounts.into_iter().map(|(id, _)| id).collect();
+        let mut recipients = Vec::new();
+        for (id, _) in accounts {
+            if self
+                .reaches(tx.sql(), scope, company, id, request.employee_id)
+                .await?
+            {
+                recipients.push(id);
+            }
+        }
         if recipients.is_empty() {
             return Ok(());
         }
@@ -59,7 +67,7 @@ impl Leave {
             .current_employee(tx.sql(), scope, company, request.employee_id)
             .await?;
         let title = format!(
-            "{} booked leave",
+            "Leave booked for {}",
             employee.display_name.chars().take(220).collect::<String>()
         );
         let notice = bilibi_notifications::Notice::new(title)

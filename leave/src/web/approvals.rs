@@ -337,7 +337,14 @@ impl Approvals {
             &filters["status"],
             bilibi_ui::choices(&[
                 ("Pending and upcoming", "open"),
-                ("Who is away", "away"),
+                (
+                    if filters["from"].is_empty() && filters["to"].is_empty() {
+                        "Who is away in the next 7 days"
+                    } else {
+                        "Who is away"
+                    },
+                    "away",
+                ),
                 ("Pending", "pending"),
                 ("Booked", "booked"),
                 ("Approved", "approved"),

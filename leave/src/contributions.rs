@@ -1,9 +1,5 @@
-//! What Leave adds to the shared catalogs (Bilimbi
-//! `Bilimbi.People.Leave.Contributions`): the module descriptor with its
-//! four migrations and facade service, the four capabilities under the
-//! `people` Authz domain (and the verb `approve`, which Base does not
-//! declare), and the three company settings. The menu leaves land with their
-//! pages (PL3, PL4).
+//! Leave contributes its schema, services, capabilities, settings and pages.
+//! See maintenance for the grant schedule and work calendar subscriber.
 use crate::{Leave, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
@@ -14,7 +10,7 @@ use std::sync::Arc;
 
 /// Sees and requests one's own leave (`/people/leave/my`).
 pub const SELF_VIEW: &str = "people.leave.self.view";
-/// Sees a company's pending requests and decides them through Workflow (`/people/leave/requests`).
+/// Reviews and books leave within the manager's team (`/people/leave/requests`).
 pub const REQUESTS_APPROVE: &str = "people.leave.requests.approve";
 /// Publishes or turns off a company's leave approval rule (`/workflow/approval-rules`).
 pub const APPROVAL_MANAGE: &str = "people.leave.approval.manage";
@@ -69,6 +65,7 @@ inventory::submit! {
             factory: |services| {
                 let facade = Arc::new(Leave {
                     calendars: services.get(bilibi_work_calendar::SERVICE)?,
+                    authentication: services.get("base/tenancy.authentication")?,
                     notices: services.get("base/notifications.sink")?,
                     workflow: services.get(bilibi_workflow::SERVICE)?,
                     directory: services.get("base/principal_directory.directory")?,
@@ -78,7 +75,7 @@ inventory::submit! {
                     reference_data: services.get(bilibi_people_reference_data::SERVICE)?,
                     queue: services.get("base/queue.store")?,
                 });
-                crate::approval::bind(facade.clone(), services.get("base/tenancy.authentication")?)?;
+                crate::approval::bind(facade.clone())?;
                 crate::agent::bind(facade.clone())?;
                 Ok(facade)
             },
