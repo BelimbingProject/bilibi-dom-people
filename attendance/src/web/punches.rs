@@ -12,9 +12,9 @@ use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ActionLink, Alert, BackLink, Button, ButtonVariant, Choice, CreateDialog, EmptyState,
-    Field, FilterToolbar, FlashMap, Form, Html, IconButton, InputKind, ModalWidth, StatusKind,
-    ToolbarControl,
+    params, ActionLink, Alert, BackLink, Button, ButtonVariant, Card, Choice, Combobox,
+    CreateDialog, EmptyState, Field, FlashMap, Form, Html, IconButton, InputKind, ModalWidth,
+    StatusKind,
 };
 use jiff::{
     civil::{Date, Time},
@@ -30,8 +30,6 @@ use std::{
 mod dialog;
 
 const FIELDS: &str = "punch";
-/// The most employees the chooser lists before typing narrows them.
-const EMPLOYEE_CHOICES: usize = 50;
 
 #[derive(Template)]
 #[template(path = "punches.html")]
@@ -60,8 +58,6 @@ pub(super) struct Punches {
     return_to: Option<String>,
     companies: Vec<CompanySummary>,
     employees: BTreeMap<i64, String>,
-    /// What is typed in the employee chooser.
-    employee_query: String,
     day: Option<PunchDay>,
     can_review_requests: bool,
     dialog: Option<Action>,
@@ -90,7 +86,6 @@ impl Punches {
             return_to: None,
             companies: vec![],
             employees: BTreeMap::new(),
-            employee_query: String::new(),
             day: None,
             can_review_requests: false,
             dialog: None,
@@ -283,7 +278,6 @@ impl Punches {
                         return Ok(());
                     }
                 }
-                self.employee_query = form.get("employee_id_search").cloned().unwrap_or_default();
                 if let Some(employee) = form.get("employee_id") {
                     self.employee_id = params::positive_id(Some(employee));
                 }
@@ -318,55 +312,60 @@ impl Punches {
     }
 
     fn chooser(&self) -> Result<Html> {
-        let mut controls = vec![];
+        let mut fields = Html::EMPTY;
         if self.companies.len() > 1 {
-            controls.push(ToolbarControl::select(
-                "punches-company",
-                "company_id",
-                "Company",
-                &self
-                    .company_id
-                    .map_or_else(String::new, |id| id.to_string()),
-                self.companies
-                    .iter()
-                    .map(|c| Choice::new(c.name.clone(), c.id.to_string()))
-                    .collect(),
-            ));
+            let mut company = Field::in_form("filters", "company_id")
+                .id("punches-company")
+                .label("Company")
+                .kind(InputKind::Select)
+                .value(
+                    self.company_id
+                        .map_or_else(String::new, |id| id.to_string()),
+                )
+                .options(
+                    self.companies
+                        .iter()
+                        .map(|c| Choice::new(c.name.clone(), c.id.to_string()))
+                        .collect(),
+                );
+            company.wrapper_class = "mb-0".into();
+            fields.push(&render(&company)?);
         }
-        let picked = self
-            .employee_id
-            .and_then(|id| self.employees.get_key_value(&id))
-            .map_or_else(
-                || Choice::new("Employee", ""),
-                |(id, label)| Choice::new(label.clone(), id.to_string()),
-            );
-        let typed = self.employee_query.trim().to_lowercase();
-        let mut found = self
+        let mut employees = self
             .employees
             .iter()
-            .filter(|(_, label)| label.to_lowercase().contains(&typed))
+            .map(|(id, label)| Choice::new(label.clone(), id.to_string()))
             .collect::<Vec<_>>();
-        found.sort_by_key(|(_, label)| label.to_lowercase());
-        controls.push(ToolbarControl::combobox(
-            "punches-employee",
-            "employee_id",
-            "Employee",
-            &picked,
-            "",
-            &self.employee_query,
-            found
-                .into_iter()
-                .take(EMPLOYEE_CHOICES)
-                .map(|(id, label)| Choice::new(label.clone(), id.to_string()))
-                .collect(),
-        ));
-        controls.push(ToolbarControl::date(
-            "punches-date",
-            "date",
-            "Date",
-            &self.date.map_or_else(String::new, |d| d.to_string()),
-        ));
-        render(&FilterToolbar::new("punches-filters", controls))
+        employees.sort_by_key(|choice| choice.label.to_lowercase());
+        let mut employee = Combobox::new("punches-employee", "filters[employee_id]")
+            .label("Employee")
+            .placeholder("Choose an employee")
+            .value(
+                self.employee_id
+                    .map_or_else(String::new, |id| id.to_string()),
+            )
+            .options(employees);
+        employee.wrapper_class = "mb-0".into();
+        fields.push(&render(&employee)?);
+        let mut date = Field::in_form("filters", "date")
+            .id("punches-date")
+            .label("Date")
+            .kind(InputKind::Date)
+            .value(self.date.map_or_else(String::new, |d| d.to_string()));
+        date.wrapper_class = "mb-0".into();
+        fields.push(&render(&date)?);
+        let form = render(&Form {
+            id: "punches-filters",
+            event: "filters",
+            change: true,
+            body: render(&ChooserGrid { body: fields })?,
+            ..Form::default()
+        })?;
+        render(&Card {
+            id: "punches-chooser-card",
+            body: form,
+            ..Card::default()
+        })
     }
 
     fn notices(&self) -> Result<Html> {
@@ -405,7 +404,8 @@ impl Punches {
         }
         for request in &day.requests {
             let mut body = Html::text(&format!(
-                "They asked for a {} at {}. ",
+                "{} asked for a {} at {}. ",
+                day.employee_name,
                 crate::breaks::punch_label(request.event_type.as_str()).to_lowercase(),
                 self.clock_time(&request.proposed_at),
             ));
@@ -467,17 +467,31 @@ impl Punches {
 
     fn table(&self) -> Result<Html> {
         let Some(day) = &self.day else {
-            return render(
-                &EmptyState::missing(
-                    if self.companies.is_empty() {
-                        "You cannot correct punches in any company."
-                    } else {
-                        "Choose an employee."
-                    },
-                    "",
+            let empty = if self.companies.is_empty() {
+                EmptyState::missing("You cannot correct punches in any company.", "")
+            } else if self.employees.is_empty() {
+                let mut state = EmptyState::missing(
+                    "No employees yet",
+                    "Add an employee to view or correct punches.",
+                );
+                state.action = render(&Button {
+                    id: "punches-open-employees",
+                    href: "/people/employees",
+                    body: Html::text("Open Employees"),
+                    ..Button::default()
+                })?;
+                state
+            } else {
+                EmptyState::missing(
+                    "Choose an employee",
+                    "Pick an employee above to view or correct their punches.",
                 )
-                .id("punches-empty"),
-            );
+            };
+            return render(&Card {
+                id: "punches-empty-card",
+                body: render(&empty.id("punches-empty"))?,
+                ..Card::default()
+            });
         };
         let writable = self.writable();
         let mut rows = Vec::with_capacity(day.punches.len());
@@ -550,12 +564,19 @@ impl Punches {
             }
             rows.push(item);
         }
-        self.table.render_with_actions(
-            "Punches",
-            rows,
-            writable,
-            EmptyState::missing("No punches on this day.", "").id("punches-none"),
-        )
+        let mut empty = EmptyState::missing("No punches on this day.", "").id("punches-none");
+        if writable {
+            empty.action = render(&Button {
+                id: "punches-empty-add",
+                button_type: "button",
+                event: "open_add",
+                variant: ButtonVariant::Primary,
+                body: Html::text("Add punch"),
+                ..Button::default()
+            })?;
+        }
+        self.table
+            .render_with_actions("Punches", rows, writable, empty)
     }
 
     pub(super) fn render(&self) -> Result<String> {
@@ -587,6 +608,15 @@ impl Punches {
         .render()
         .map_err(|_| Error::Internal)
     }
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">{{ body }}</div>"#,
+    ext = "html"
+)]
+struct ChooserGrid {
+    body: Html,
 }
 
 #[derive(Template)]
