@@ -252,6 +252,8 @@ pub struct Document {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct RunOutput {
+    #[serde(skip)]
+    pub(crate) preview: Option<crate::replay::Preview>,
     pub run: Run,
     pub contributions: Vec<Contribution>,
     pub calculation: Option<Calculation>,

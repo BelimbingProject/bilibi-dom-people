@@ -108,12 +108,41 @@ impl Table {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FloorAnswer {
+    pub employee_id: i64,
+    pub choice: FloorChoice,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Floors {
+    pub questions: BTreeMap<i64, (Decimal, Decimal)>,
+    pub answers: BTreeMap<i64, FloorChoice>,
+}
+
+impl Floors {
+    pub fn complete(&self) -> bool {
+        self.questions.keys().eq(self.answers.keys())
+    }
+
+    pub fn selections(&self) -> Vec<FloorAnswer> {
+        self.answers
+            .iter()
+            .map(|(&employee_id, &choice)| FloorAnswer {
+                employee_id,
+                choice,
+            })
+            .collect()
+    }
+}
+
 pub(super) fn apply(
     data: &Value,
     places: bilibi_currency::Places,
     lines: &mut Vec<Value>,
     totals: &mut BTreeMap<i64, [Decimal; 3]>,
-    finishing: bool,
+    floors: &mut Floors,
 ) -> Result<()> {
     let frozen: Frozen = store::decode(data.clone())?;
     if frozen.minor_units != places.get() {
@@ -157,10 +186,19 @@ pub(super) fn apply(
             .filter(|floor| floor.scheme == *code)
         {
             let minimum = Decimal::new(floor.monthly_minor, places.get());
-            match frozen.epf_floor_choices.get(&employee) {
-                Some(FloorChoice::Monthly) => wages.max(minimum),
-                None if finishing && wages < minimum => return Err(PayrollError::EpfMinimumBasis),
-                _ => wages,
+            // A choice made at setup is final. Only ask for uncovered shortfalls.
+            let choice = frozen.epf_floor_choices.get(&employee).or_else(|| {
+                if wages < minimum {
+                    floors.questions.insert(employee, (wages, minimum));
+                    floors.answers.get(&employee)
+                } else {
+                    None
+                }
+            });
+            if matches!(choice, Some(FloorChoice::Monthly)) {
+                wages.max(minimum)
+            } else {
+                wages
             }
         } else {
             wages

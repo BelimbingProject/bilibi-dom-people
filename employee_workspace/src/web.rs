@@ -424,7 +424,7 @@ impl Employees {
         self.affiliations.clear();
         self.form.clear();
         self.errors.clear();
-        self.form.insert("status".into(), "pending".into());
+        self.form.insert("status".into(), "active".into());
         Ok(())
     }
     async fn select_person(

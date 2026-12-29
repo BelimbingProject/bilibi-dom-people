@@ -153,7 +153,7 @@ impl Table {
                         if (id == "payroll-run-totals"
                             && matches!(*key, "earning" | "deduction" | "net" | "employer"))
                             || matches!(id, "payroll-run-contributions" | "payroll-run-results")
-                                && matches!(*key, "units" | "rate" | "amount")
+                                && matches!(*key, "units" | "rate" | "amount" | "wages")
                         {
                             column.right()
                         } else {
@@ -187,19 +187,32 @@ impl Table {
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table = match self.columns.id.as_str() {
-            "payroll-run-contributions" => table
-                .phone_table()
-                .phone_columns(&["employee", "date", "item", "units"]),
+            "payroll-run-contributions" => table.phone_table().phone_columns(&[
+                "employee",
+                "item",
+                "amount",
+                "units",
+                "rate",
+                "direction",
+                "date",
+            ]),
             "payroll-run-results" => table.phone_table().phone_columns(&[
                 "employee",
                 "item",
-                "units",
                 "direction",
                 "amount",
+                "wages",
             ]),
-            "payroll-run-totals" => table.phone_table(),
+            "payroll-run-totals" => table.phone_table().phone_columns(&[
+                "employee",
+                "net",
+                "earning",
+                "deduction",
+                "employer",
+            ]),
             _ => table,
         };
+        table.actions = table.rows.iter().any(|r| !r.actions.is_empty());
         table.event = &self.event;
         table.caption = caption;
         table.zoom = self.columns.zoom;

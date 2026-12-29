@@ -9,35 +9,45 @@
 {% call ui::header() %}Payroll runs{% endcall %}
 {% if has_companies %}
 {% call forms::form(id="runs-company", event="select_company", change=true) %}
-{% call forms::input(field=company) %}{% endcall %}
+{% call forms::combobox(combo=company) %}{% endcall %}
 {% endcall %}
 {% endif %}
 {% if available %}
 <div class="space-y-4">
 {% call ui::card(id="payroll-runs") %}
-<p class="text-sm text-ink-muted">Create and permanently lock setup in {% call ui::action_link(id="runs-setup-link", icon="", title="Payroll setup", href=setup_url) %}Payroll setup{% endcall %} before calculating.</p>
-{{ chooser }}{{ runs }}
+{% call ui::action_link(id="runs-setup-link", icon="", title="Payroll setup", href=setup_url) %}Payroll setup{% endcall %}
+{% if selected %}{{ chooser }}{% else %}{{ runs }}{% endif %}
 {% endcall %}
 {% if selected %}
 {% call ui::card(id="selected-run") %}
 {% call ui::section_heading(id="selected-run-heading", title=run_title) %}{% endcall %}
 {{ facts }}{{ decision }}
-{% if unlocked %}<p class="text-sm text-ink-muted">Setup must be locked before calculation.</p>{% endif %}
 {% if read_only %}
-{% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Read-only payroll access", "Ask whoever runs payroll to enter contributions and calculate.").id("payroll-read-only")) %}{% endcall %}
+{% call lists::empty_state(e=bilibi_ui::EmptyState::missing("Read-only payroll access", "").id("payroll-read-only")) %}{% endcall %}
 {% endif %}
-{% call ui::section_heading(id="run-contributions", title="Contributions") %}{% endcall %}
-{{ contributions }}{{ actions }}{{ intake }}
-{% if calculated %}
+{% if has_lines %}
 <div id="payroll-result" class="mt-4 space-y-2">
-{% call ui::section_heading(id="run-results", title="Frozen results") %}{% endcall %}
-<p class="break-all text-xs text-ink-muted">Replay digest: {{ digest }}</p>
-{{ results }}{{ totals }}
-{{ report }}
+{% call ui::section_heading(id="run-totals", title="Employee totals") %}{% endcall %}
+{{ totals }}
+{{ epf }}
+{% call ui::section_heading(id="run-contributions", title="Pay lines") %}{% endcall %}
+{{ contributions }}
+{% if has_shares %}
+{% call ui::section_heading(id="run-results", title="Statutory contributions") %}{% endcall %}
+{{ results }}
+{% endif %}
+{% if !net.is_empty() %}
+{% call ui::section_heading(id="run-net", title=net) %}{% endcall %}
+{% endif %}
 </div>
 {% endif %}
+{% if !missing.is_empty() %}<p id="missing-pay" class="text-sm">{{ missing }}</p>{% endif %}
+{{ actions }}{{ intake }}
+{% if approved %}
 {% call ui::section_heading(id="run-documents", title="Documents") %}{% endcall %}
+{{ report }}
 {{ documents }}
+{% endif %}
 {% endcall %}
 {% endif %}
 </div>
