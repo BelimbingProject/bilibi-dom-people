@@ -105,7 +105,8 @@ fn mixed_overlap(days: &[(PayDay, TimeSource)]) -> Option<(i64, &str)> {
 
 impl Payroll {
     /// Who a time refusal is about, labelled as the run's employee picker is.
-    /// A selection holds up to 100 people, so name three and count the rest.
+    /// A selection holds up to 100 people, so beyond four name three and count
+    /// the rest.
     async fn time_names(
         &self,
         client: &(impl GenericClient + Sync),
@@ -113,17 +114,15 @@ impl Payroll {
         company: i64,
         ids: &[i64],
     ) -> Result<String> {
-        let shown = &ids[..ids.len().min(3)];
+        let shown = if ids.len() > 4 { &ids[..3] } else { ids };
         let labels = self
             .workforce
             .employment_labels(client, scope, company, shown)
             .await?;
         let mut names: Vec<_> = labels.into_values().map(|(label, _)| label).collect();
         names.sort();
-        match ids.len() - shown.len() {
-            0 => {}
-            1 => names.push("1 other".into()),
-            more => names.push(format!("{more} others")),
+        if shown.len() < ids.len() {
+            names.push(format!("{} others", ids.len() - shown.len()));
         }
         let last = names.pop().ok_or(PayrollError::EmployeeNotFound)?;
         Ok(if names.is_empty() {
