@@ -130,6 +130,12 @@ impl Payroll {
         let input = reviewed_input(run, original, mapping)?;
         let date = input.on_date.to_string();
         input::text(&input.source_key, "source_key", 120)?;
+        if crate::time_pay::is_time_key(&input.source_key) {
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "source_key",
+                "Choose a reference outside the attendance import.",
+            )]));
+        }
         input::text(&input.evidence, "evidence", 500)?;
         if !matches!(
             input.direction.as_str(),
@@ -188,17 +194,6 @@ impl Payroll {
                         .map_or(&period.ends_on, |to| to.min(&period.ends_on)),
                     item.name
                 ),
-            )]));
-        }
-        if crate::time_pay::daily_time_evidence(
-            &input.source_key,
-            &input.evidence,
-            input.employee_id,
-            &date,
-        ) {
-            return Err(PayrollError::Invalid(vec![FieldError::new(
-                "source_key",
-                "Choose a reference outside the attendance import.",
             )]));
         }
         let rates = replay::frozen_rates(&run.snapshot)?;

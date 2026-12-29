@@ -58,9 +58,18 @@ pub(crate) fn run_dates(run: &Run) -> Result<(Date, Date)> {
     ))
 }
 
-pub(crate) fn daily_time_evidence(key: &str, evidence: &str, employee: i64, date: &str) -> bool {
-    matches!(evidence, "Attendance · daily" | "Published shift · daily")
-        && key == format!("time:{employee}:{date}")
+fn time_key(employee: i64, date: impl std::fmt::Display) -> String {
+    format!("time:{employee}:{date}")
+}
+
+// References are unique company-wide. A manual line for a different employee
+// or date can still take the key needed by a later import.
+pub(super) fn is_time_key(key: &str) -> bool {
+    let Some((employee, date)) = key.strip_prefix("time:").and_then(|s| s.split_once(':')) else {
+        return false;
+    };
+    matches!((employee.parse::<i64>(), date.parse::<Date>()),
+        (Ok(id), Ok(day)) if id > 0 && key == time_key(id, day))
 }
 
 // Attendance checks each source separately. An overnight punch and a shift
@@ -143,10 +152,12 @@ impl Payroll {
         }
         let (source, alternate, hourly) = sources(&input.basis)?;
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
-        let item = items
+        let selected = items
             .iter()
             .find(|i| i.id == input.item_id)
             .ok_or_else(|| problem("Choose a pay item from this run."))?;
+        // The run freezes one currency and setup forbids overlapping versions of a code.
+        let versions: Vec<_> = items.iter().filter(|i| i.code == selected.code).collect();
         let mut overrides = BTreeSet::new();
         for choice in &input.alternate_days {
             if !missing.contains(&choice.employee_id)
@@ -183,7 +194,7 @@ impl Payroll {
         let places = self.places(client, scope, &run.currency).await?;
         let keys: Vec<_> = days
             .iter()
-            .map(|(d, _)| format!("time:{}:{}", d.employee_id, d.on_date))
+            .map(|(d, _)| time_key(d.employee_id, &d.on_date))
             .collect();
         let prior = store::time_contributions(client, scope, company, &keys, ids).await?;
         let by_key: BTreeMap<_, _> = prior
@@ -218,14 +229,17 @@ impl Payroll {
                     }
                 })
             })?;
-            if !input::covers(
-                &item.effective_from,
-                item.effective_to.as_deref(),
-                date,
-                Some(date),
-            ) {
-                return Err(problem(&format!("Choose a pay item that covers {date}.")));
-            }
+            let item = versions
+                .iter()
+                .find(|item| {
+                    input::covers(
+                        &item.effective_from,
+                        item.effective_to.as_deref(),
+                        date,
+                        Some(date),
+                    )
+                })
+                .ok_or_else(|| problem(&format!("Choose a pay item that covers {date}.")))?;
             let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
             let units = if hourly {
                 if minutes == 0 {
@@ -308,7 +322,7 @@ impl Payroll {
         let expected = replay::digest(&json!([
             company,
             run.id,
-            item.id,
+            selected.id,
             input.basis,
             input.alternate_days,
             lines,
@@ -323,7 +337,7 @@ impl Payroll {
             .check(amount)
             .map_err(|_| PayrollError::DecimalRange)?;
         Ok(TimePlan {
-            preview: json!({"company_id":company,"run_id":run.id,"item":item.code,
+            preview: json!({"company_id":company,"run_id":run.id,"item":selected.code,
             "basis":input.basis,"currency":run.currency,"amount":amount.to_string(),
             "days":lines.len(),"lines":lines,"expected":expected}),
             additions,

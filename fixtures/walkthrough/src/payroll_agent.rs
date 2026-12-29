@@ -157,7 +157,7 @@ async fn run(url: &str) -> Result<()> {
         .await
         .map_err(fail)?;
 
-    // Payroll setup: a country, one currency, one item and one pay window.
+    // The basic pay item changes between the two clocked days in January.
     let payroll = services.get::<Payroll>(bilibi_people_payroll::SERVICE)?;
     payroll
         .put_settings(&mut db, &manager, crate::COMPANY, "proof", &["MYR".into()])
@@ -177,19 +177,41 @@ async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(fail)?;
+    let basic = NewItem {
+        code: "basic".into(),
+        name: "Basic pay".into(),
+        classification_id: classification.id,
+        currency: "MYR".into(),
+        amount: Decimal::new(40, 0),
+        effective_from: date(2026, 1, 1),
+        effective_to: Some(date(2026, 1, 10)),
+    };
+    let earlier = payroll
+        .create_item(&mut db, &manager, crate::COMPANY, &basic)
+        .await
+        .map_err(fail)?;
+    let short = payroll
+        .create_item(
+            &mut db,
+            &manager,
+            crate::COMPANY,
+            &NewItem {
+                code: "short".into(),
+                ..basic.clone()
+            },
+        )
+        .await
+        .map_err(fail)?;
     let item = payroll
         .create_item(
             &mut db,
             &manager,
             crate::COMPANY,
             &NewItem {
-                code: "basic".into(),
-                name: "Basic pay".into(),
-                classification_id: classification.id,
-                currency: "MYR".into(),
                 amount: Decimal::new(100, 0),
-                effective_from: date(2026, 1, 1),
+                effective_from: date(2026, 1, 11),
                 effective_to: None,
+                ..basic
             },
         )
         .await
@@ -220,7 +242,7 @@ async fn run(url: &str) -> Result<()> {
                 employee_id: employee.id,
                 item_id: item.id,
                 rate: Decimal::new(50, 0),
-                effective_from: date(2026, 1, 1),
+                effective_from: date(2026, 1, 11),
                 effective_to: None,
             },
         )
@@ -393,6 +415,22 @@ async fn run(url: &str) -> Result<()> {
             "direction": "earning",
         }),
     )];
+    // Even unrelated evidence on the 15th cannot reserve the 10th for manual pay.
+    let mut manual = intake[0].input.clone();
+    manual["source_key"] = json!(format!("time:{}:2026-01-10", employee.id));
+    let reserved = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op("people.payroll.run.intake", manual)],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        reserved["valid"] == false
+            && reserved["results"][0]["error"]["fields"]["source_key"][0].is_string(),
+        "a manual line must leave imported time references free",
+    )?;
     let intake_plan = plans
         .preview(&mut db, &authority, &intake)
         .await
@@ -490,7 +528,7 @@ async fn run(url: &str) -> Result<()> {
         Ok(args)
     };
     clock_day(&mut db, 10).await?;
-    let first = check_card(&mut db, "50.00").await?;
+    let first = check_card(&mut db, "40.00").await?;
     clock_day(&mut db, 11).await?;
     let stale = call(&mut db, "commit", first).await?;
     check(
@@ -504,12 +542,42 @@ async fn run(url: &str) -> Result<()> {
             .is_err(),
         "committing without a reviewed revision must be refused",
     )?;
-    let current = check_card(&mut db, "100.00").await?;
+    let mut partial = time[0].input.clone();
+    partial["item_id"] = json!(short.id);
+    let gap = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op("people.payroll.run.add_time", partial)],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        gap["valid"] == false
+            && gap["results"][0]["error"]["fields"]["time"][0]
+                == "Choose a pay item that covers 2026-01-11.",
+        "a different code with the same name must not fill a missing day",
+    )?;
+    let current = check_card(&mut db, "90.00").await?;
     let added = call(&mut db, "commit", current).await?;
     let saved = &added["structuredContent"]["results"][0]["result"]["result"];
     check(
-        saved["amount"] == "100.00" && saved.get("expected").is_none(),
+        saved["amount"] == "90.00" && saved.get("expected").is_none(),
         "the checked card should save both days",
+    )?;
+    let mut replay = time[0].input.clone();
+    replay["item_id"] = json!(earlier.id);
+    let repeated = plans
+        .preview(
+            &mut db,
+            &authority,
+            &[op("people.payroll.run.add_time", replay)],
+        )
+        .await
+        .map_err(fail)?;
+    check(
+        repeated["results"][0]["preview"]["result"]["days"] == 0,
+        "choosing the other version must recognise both paid days",
     )?;
     check(
         matches!(
@@ -525,7 +593,7 @@ async fn run(url: &str) -> Result<()> {
     let rule = &preview["results"][0]["preview"]["result"];
     check(
         rule["requires_approval"] == false
-            && rule["net"] == "175.00"
+            && rule["net"] == "165.00"
             && rule.get("expected").is_none(),
         "no published payroll rule",
     )?;
@@ -546,13 +614,21 @@ async fn run(url: &str) -> Result<()> {
     let calculation = output
         .calculation
         .ok_or_else(|| fail("expected a calculation"))?;
-    let line = &calculation.snapshot["result"]["lines"][0];
+    let lines = &calculation.snapshot["result"]["lines"];
+    check(
+        lines[1]["item_id"] == earlier.id
+            && lines[1]["amount"] == "40.00"
+            && lines[2]["item_id"] == item.id
+            && lines[2]["amount"] == "50.00",
+        "time must use the first item rate and then the second version's employee rate",
+    )?;
+    let line = &lines[0];
     check(
         line["rate"] == "50.000000" && line["amount"] == "75.00",
         format!("expected the employee rate to price the line, got {line}"),
     )?;
     check(
-        calculation.snapshot["result"]["totals"][0]["net"] == "175.00",
+        calculation.snapshot["result"]["totals"][0]["net"] == "165.00",
         "two clocked days plus the direct earning",
     )?;
     let capability = bilibi_people_attendance::TIME_VIEW;
