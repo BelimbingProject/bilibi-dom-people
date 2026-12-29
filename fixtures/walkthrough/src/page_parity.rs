@@ -20,7 +20,7 @@ const PAGE: &str = "people/skills.action-policy-pages";
 const RESOURCE: &str = "https://bilibi.localhost/mcp";
 const CALLBACK: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 
-struct AgentAuthority<'a> {
+pub(super) struct AgentAuthority<'a> {
     access: &'a AgentAccess,
     claims: AgentClaims,
 }
@@ -119,12 +119,28 @@ async fn browser_write(
         .await
 }
 
-async fn agent_grant<'a>(
+pub(super) async fn agent_grant<'a>(
     db: &mut bilibi_database::Db,
     access: &'a AgentAccess,
     browser: &Scope,
-    client_id: &str,
-) -> Result<AgentAuthority<'a>> {
+) -> Result<(AgentAuthority<'a>, Scope)> {
+    let client = access
+        .register_client(
+            db,
+            &ClientRegistration {
+                client_name: Some("People parity walkthrough".into()),
+                redirect_uris: vec![CALLBACK.into()],
+                token_endpoint_auth_method: None,
+                grant_types: None,
+                response_types: None,
+                scope: None,
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let client_id = client["client_id"]
+        .as_str()
+        .ok_or_else(|| fail("no OAuth client ID"))?;
     let verifier = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
@@ -162,7 +178,11 @@ async fn agent_grant<'a>(
         .authenticate(db, &tokens.access_token, Some(RESOURCE))
         .await
         .map_err(fail)?;
-    Ok(AgentAuthority { access, claims })
+    let scope = access
+        .seal(db, &claims, "people-page-parity", None)
+        .await
+        .map_err(fail)?;
+    Ok((AgentAuthority { access, claims }, scope))
 }
 
 async fn agent_write(
@@ -218,25 +238,8 @@ pub(super) async fn run(
     let grants = services.get::<Grants>("base/authz.grants")?;
     let access = services.get::<AgentAccess>("core/agent.grants")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
-    let client = access
-        .register_client(
-            db,
-            &ClientRegistration {
-                client_name: Some("People parity walkthrough".into()),
-                redirect_uris: vec![CALLBACK.into()],
-                token_endpoint_auth_method: None,
-                grant_types: None,
-                response_types: None,
-                scope: None,
-            },
-        )
-        .await
-        .map_err(fail)?;
-    let client_id = client["client_id"]
-        .as_str()
-        .ok_or_else(|| fail("no OAuth client ID"))?;
     let (scope, token) = session(db, &users, "manager@example.test").await?;
-    let agent = agent_grant(db, &access, &scope, client_id).await?;
+    let (agent, _) = agent_grant(db, &access, &scope).await?;
     let original = due_days(&skills, db, &scope).await?;
     let browser_before = history(db).await?;
     browser_write(db, services, &scope, &token, 21)

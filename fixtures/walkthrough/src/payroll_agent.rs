@@ -7,8 +7,9 @@
 //!
 //! Runs against a fresh disposable database with its own Platform fixture.
 use bilibi_agent_api::{
-    plans::{PlanAuthority, PlanIdentity, PlannedOperation, Plans},
-    Registry,
+    mcp,
+    plans::{CommitReview, PlanAuthority, PlanIdentity, PlannedOperation, Plans},
+    Registry, Reviews,
 };
 use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, Result};
@@ -73,6 +74,22 @@ fn op(key: &str, input: Value) -> PlannedOperation {
     }
 }
 
+// Send the exact same operations. Only the request key travels back from the preview.
+pub(super) async fn save_plan(
+    db: &mut bilibi_database::Db,
+    plans: &Plans,
+    scope: &Scope,
+    authority: &dyn PlanAuthority,
+    ops: &[PlannedOperation],
+    plan: &Value,
+) -> bilibi_agent_api::Result<Value> {
+    let key = plan["request_key"].as_str().ok_or(Error::Invalid)?;
+    plans
+        .commit_with_review_for_door(db, scope, authority, ops, CommitReview::Standard, key)
+        .await
+        .map_err(bilibi_agent_api::DoorError::into_error)
+}
+
 async fn run(url: &str) -> Result<()> {
     bilibi_base::link();
     bilibi_core::link();
@@ -90,9 +107,8 @@ async fn run(url: &str) -> Result<()> {
     crate::provide_database(&mut services, &pool)?;
     services.provide("bootstrap.composition", Arc::new(bilibi_web::composition()))?;
     services.install(&modules)?;
-    services
-        .get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?
-        .set_enforced(false);
+    let step_up = services.get::<bilibi_base::step_up::StepUp>(bilibi_base::step_up::SERVICE)?;
+    step_up.set_enforced(false);
 
     let grants = services.get::<Grants>("base/authz.grants")?;
     grants.reconcile(&mut db).await?;
@@ -101,6 +117,10 @@ async fn run(url: &str) -> Result<()> {
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
 
+    {
+        let client = bilibi_walkthrough_fixture::checking().await?;
+        crate::seat_administrator(&mut db, &services, &client).await?;
+    }
     let (admin, _) = login(&mut db, &users, "admin@example.test").await?;
     let role = {
         let client = db.get().await?;
@@ -235,21 +255,25 @@ async fn run(url: &str) -> Result<()> {
     )?;
 
     // 2. run.create plan shows what will be frozen; an unknown period is refused.
-    let mut create = [op(
+    let access = services.get::<bilibi_agent::AgentAccess>("core/agent.grants")?;
+    let (agent, scope) = crate::page_parity::agent_grant(&mut db, &access, &manager).await?;
+    let create = [op(
         "people.payroll.run.create",
         json!({"company_id": crate::COMPANY, "period_id": period.id, "currency": "MYR"}),
     )];
     let plan = plans
-        .preview(&mut db, &authority, &create)
+        .preview_for_door(&mut db, &agent, &create)
         .await
         .map_err(fail)?;
     let preview = &plan["results"][0]["preview"]["result"];
     check(
         plan["valid"] == true
+            && plan["operations"] == json!(create)
+            && preview.get("expected").is_none()
             && preview["country"] == "proof"
             && preview["currency"] == "MYR"
             && preview["period"]["code"] == "2026-01",
-        format!("expected a meaningful run.create preview, got {plan}"),
+        "expected the selected period in run.create",
     )?;
     let unknown_period = plans
         .preview(
@@ -267,11 +291,8 @@ async fn run(url: &str) -> Result<()> {
         format!("expected an unknown period to fail the plan, got {unknown_period}"),
     )?;
 
-    create[0].input["expected"] = preview["expected"].clone();
-
     // 3. The commit reports created metadata and the new run's id.
-    let committed = plans
-        .commit(&mut db, &manager, &authority, &create)
+    let committed = save_plan(&mut db, &plans, &scope, &agent, &create, &plan)
         .await
         .map_err(fail)?;
     let run_id = committed["results"][0]["result"]["result"]["id"]
@@ -341,23 +362,20 @@ async fn run(url: &str) -> Result<()> {
         unknown["valid"] == false,
         format!("expected an unknown run_id to fail the plan, got {unknown}"),
     )?;
-    // ... and a real run shows its lock state, which calculate needs.
-    let locked = plans
-        .preview(
-            &mut db,
-            &authority,
-            &[op(
-                "people.payroll.run.calculate",
-                json!({"company_id": crate::COMPANY, "run_id": run_id}),
-            )],
-        )
+    // An unlocked run cannot be finished, even with valid input.
+    let finish = [op(
+        "people.payroll.run.calculate",
+        json!({"company_id":crate::COMPANY,"run_id":run_id}),
+    )];
+    let unlocked = plans
+        .preview(&mut db, &authority, &finish)
         .await
         .map_err(fail)?;
     check(
-        locked["valid"] == true
-            && locked["results"][0]["preview"]["result"]["run"]["locked"] == false
-            && locked["results"][0]["preview"]["result"]["run"]["currency"] == "MYR",
-        format!("expected the run's lock state in the preview, got {locked}"),
+        unlocked["valid"] == false
+            && unlocked["results"][0]["error"]["fields"]["payroll"][0]
+                == "Lock setup before you finish this run.",
+        format!("expected a lock instruction, got {unlocked}"),
     )?;
 
     // 6. Payroll create previews carry the saved row and created metadata.
@@ -400,17 +418,52 @@ async fn run(url: &str) -> Result<()> {
     // reviewed amount before it can become an immutable contribution.
     use bilibi_people_attendance::{Attendance, ClockInput, EventType};
     let attendance = services.get::<Attendance>(bilibi_people_attendance::SERVICE)?;
-    let mut time = [op(
+    let time = [op(
         "people.payroll.run.add_time",
         json!({"company_id":crate::COMPANY,"run_id":run_id,
         "employee_ids":[employee.id],"item_id":item.id,"basis":"clock_days"}),
     )];
-    for day in [10, 11] {
+    let before_time = plans
+        .preview_for_door(&mut db, &agent, &finish)
+        .await
+        .map_err(fail)?;
+    check(
+        before_time["results"][0]["preview"]["result"]["net"] == "75.00",
+        "net before time",
+    )?;
+    let reviews = services.get::<Reviews>("base/agent_api.reviews")?;
+    let session = || mcp::Session {
+        scope: &scope,
+        authority: &agent,
+        step_up: &step_up,
+        reviews: &reviews,
+        chat: None,
+    };
+    let card = bilibi_agent_api::open_review(
+        &mut db,
+        &registry,
+        &plans,
+        &session(),
+        json!({"key":time[0].key,"entries":[time[0].input]}),
+    )
+    .await
+    .map_err(|error| fail(error.into_error()))?;
+    check(
+        card["operation"]["input"]["properties"]
+            .get("expected")
+            .is_none(),
+        "the time revision must not be editable",
+    )?;
+    let batch = json!({"review_id":card["review_id"],"review_rows":[0],"operations":time});
+    let call = async |db: &mut bilibi_database::Db, name: &str, args: Value| {
+        mcp::card_call(db, &registry, &plans, session(), name, args).await
+    };
+    let clock_day = async |db: &mut bilibi_database::Db, day: i32| -> Result<()> {
         for (hour, event) in [(9, EventType::In), (17, EventType::Out)] {
             let at = format!("2026-01-{day}T{hour:02}:00:00Z");
             attendance
                 .record_clock(
-                    &mut db,
+                    db,
                     &manager,
                     crate::COMPANY,
                     employee.id,
@@ -419,31 +472,31 @@ async fn run(url: &str) -> Result<()> {
                 .await
                 .map_err(fail)?;
         }
-        if day == 10 {
-            let plan = plans
-                .preview(&mut db, &authority, &time)
-                .await
-                .map_err(fail)?;
-            let pay = &plan["results"][0]["preview"]["result"];
-            check(
-                pay["amount"] == "50.00",
-                format!("expected one day at the employee rate, got {plan}"),
-            )?;
-            time[0].input["expected"] = pay["expected"].clone();
-        }
-    }
+        Ok(())
+    };
+    let check_card = async |db: &mut bilibi_database::Db, amount: &str| -> Result<Value> {
+        let plan = call(db, "plan", batch.clone()).await?;
+        let checked = &plan["structuredContent"];
+        let pay = &checked["results"][0]["preview"]["result"];
+        check(
+            checked["valid"] == true
+                && pay["amount"] == amount
+                && pay.get("expected").is_none()
+                && checked["submission"]["check"].is_string(),
+            "expected a checked amount on the card",
+        )?;
+        let mut args = batch.clone();
+        args["review_check"] = checked["submission"]["check"].clone();
+        Ok(args)
+    };
+    clock_day(&mut db, 10).await?;
+    let first = check_card(&mut db, "50.00").await?;
+    clock_day(&mut db, 11).await?;
+    let stale = call(&mut db, "commit", first).await?;
     check(
-        plans
-            .commit(&mut db, &manager, &authority, &time)
-            .await
-            .is_err(),
-        "a stale amount must not be accepted",
+        stale["isError"] == true && stale["structuredContent"]["error"] == "plan_rejected",
+        "a stale card must not add a second day",
     )?;
-    time[0]
-        .input
-        .as_object_mut()
-        .ok_or(Error::Invalid)?
-        .remove("expected");
     check(
         plans
             .commit(&mut db, &manager, &authority, &time)
@@ -451,43 +504,32 @@ async fn run(url: &str) -> Result<()> {
             .is_err(),
         "committing without a reviewed revision must be refused",
     )?;
-    let current = plans
-        .preview(&mut db, &authority, &time)
-        .await
-        .map_err(fail)?;
-    let pay = &current["results"][0]["preview"]["result"];
-    check(pay["amount"] == "100.00", "two days at the employee rate")?;
-    time[0].input["expected"] = pay["expected"].clone();
-    plans
-        .commit(&mut db, &manager, &authority, &time)
-        .await
-        .map_err(fail)?;
-    let mut finish = [op(
-        "people.payroll.run.calculate",
-        json!({"company_id":crate::COMPANY,"run_id":run_id}),
-    )];
+    let current = check_card(&mut db, "100.00").await?;
+    let added = call(&mut db, "commit", current).await?;
+    let saved = &added["structuredContent"]["results"][0]["result"]["result"];
+    check(
+        saved["amount"] == "100.00" && saved.get("expected").is_none(),
+        "the checked card should save both days",
+    )?;
+    check(
+        matches!(
+            save_plan(&mut db, &plans, &scope, &agent, &finish, &before_time).await,
+            Err(bilibi_agent_api::Error::PlanRejected(_))
+        ),
+        "the original finish plan must refuse the changed net pay",
+    )?;
     let preview = plans
-        .preview(&mut db, &authority, &finish)
+        .preview_for_door(&mut db, &agent, &finish)
         .await
         .map_err(fail)?;
     let rule = &preview["results"][0]["preview"]["result"];
     check(
         rule["requires_approval"] == false
             && rule["net"] == "175.00"
-            && rule["expected"].is_string(),
+            && rule.get("expected").is_none(),
         "no published payroll rule",
     )?;
-    finish[0].input["expected"] = json!("unreviewed");
-    check(
-        plans
-            .commit(&mut db, &manager, &authority, &finish)
-            .await
-            .is_err(),
-        "unreviewed calculation refused",
-    )?;
-    finish[0].input["expected"] = rule["expected"].clone();
-    plans
-        .commit(&mut db, &manager, &authority, &finish)
+    save_plan(&mut db, &plans, &scope, &agent, &finish, &preview)
         .await
         .map_err(fail)?;
     let output = payroll

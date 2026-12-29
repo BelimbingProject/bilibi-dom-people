@@ -369,6 +369,9 @@ impl WriteHandler for PayrollWrite {
     fn requires_single_owner_plan(&self) -> bool {
         true
     }
+    fn review_binding(&self) -> Option<&'static str> {
+        matches!(self.action, "freeze" | "calculate" | "add_time").then_some("expected")
+    }
     fn creates(&self) -> Option<CreatedRecord> {
         let kind = match self.action {
             "settings" | "lock" | "add_time" => return None,
@@ -614,17 +617,21 @@ impl WriteHandler for PayrollWrite {
                         planned["changed"] = json!(previous.is_none());
                     }
 
-                    if self.action == "calculate" && run.locked_at.is_some() {
+                    if self.action == "calculate" {
+                        let input = parse::<CalculateInput>(value)?;
                         let review = payroll
                             .review_finish(
                                 client.transaction().ok_or(Error::Internal)?,
                                 scope,
                                 company_id,
                                 run.id,
-                                &parse::<CalculateInput>(value)?.epf_choices,
+                                &input.epf_choices,
                             )
                             .await
                             .map_err(refusal)?;
+                        if input.expected.is_some_and(|e| e != review.expected) {
+                            return Err(refusal(PayrollError::RuleChanged));
+                        }
                         planned["totals"] = review.result["totals"].clone();
                         planned["employees"] = review.employees;
                         planned["expected"] = json!(review.expected);

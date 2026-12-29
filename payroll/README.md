@@ -88,11 +88,11 @@ In **Payroll runs**, select an uncalculated run and open **Pay from attendance o
 - **Published shifts by hour** and **Published shifts by day** use shift entries from the published roster. Publish any outstanding roster changes before reviewing pay. Resolve overlapping shifts before importing by hour.
 - Daily pay counts one unit per local day. Hourly pay multiplies the rate by the [payable whole minutes](../attendance/README.md#time-for-payroll), divides by 60 and rounds once per day to currency precision. The page shows hours and minutes. Stored contribution units keep decimal hours to six places. Employee rates override the item rate on the dates they cover. Hours use the regular rate throughout.
 
-Importing time from the run page or through `people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. AI Connect commits require the preview's `expected` revision. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
+Importing time from the run page or through `people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
 
 A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
 
-Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total, per-day lines with source record IDs and minutes, and the revision.
+Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total and per-day lines with source record IDs and minutes.
 
 ## Accept contributions and calculate
 
@@ -182,7 +182,9 @@ Document provenance and audit evidence remain after the bytes expire or are purg
 
 ## Agent operations
 
-AI Connect uses the same calculation operation as the payroll pages. On a locked run ready to finish or submit, the `people.payroll.run.calculate` preview shows total net pay as `net` in the run currency and tells you whether the run requires approval. Commit with the preview's `expected`. A change to the calculation, published rule or submission revision requires another preview. See the [AI Connect payroll guide](guide.md) for the Workflow operations.
+AI Connect keeps the reviewed revision for `people.payroll.run.create`, `people.payroll.run.freeze`, `people.payroll.run.add_time` and `people.payroll.run.calculate`. For a text review, send the unchanged operations with the plan’s `request_key`. A card saves the entries it checked. Review again if the contribution schedule, time, pay, approval rule or submission revision changes.
+
+AI Connect uses the same calculation operation as the payroll pages. On a locked run ready to finish or submit, the `people.payroll.run.calculate` preview shows total net pay as `net` in the run currency and tells you whether the run requires approval. See the [AI Connect payroll guide](guide.md) for the Workflow operations.
 
 ## What AI Connect reads
 
@@ -226,4 +228,4 @@ Locking the setup and calculating pay each require confirmation. Before finishin
 
 Pay lines show their rates and amounts before locking or finishing. The page uses the same frozen rates, currency rounding and statutory rules as the final calculation. The warning lists anyone eligible for work during the period with no positive earnings, including an employee with only deductions. It does not prevent a partial run. An unanswered EPF choice withholds that employee's deductions, employer contribution and net pay, and the overall net pay. The run can finish once all choices have answers. The run page offers [report and payslip generation](#generate-and-download-documents) through the same operations as AI Connect. Read-only access keeps the results and downloads visible and explains who can accept contributions and calculate.
 
-The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, direct completion, withdrawal during review and rejection, and report/payslip downloads. The `people-agent` walkthrough exercises the time import's preview and commit path.
+The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, direct completion, withdrawal during review and rejection, and report/payslip downloads. The `people-agent` walkthrough checks unchanged saves and changes to time, net pay and contribution elections between preview and commit.

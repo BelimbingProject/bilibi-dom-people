@@ -249,11 +249,15 @@ impl Payroll {
         if input.expected.is_none() {
             return Err(problem("Review the amount before adding time."));
         }
-        let plan = self.time_plan(tx.sql(), scope, input).await?;
+        let mut plan = self.time_plan(tx.sql(), scope, input).await?;
         for data in plan.additions {
             let _: Contribution =
                 store::insert(tx, scope, input.company_id, Kind::Contribution, data).await?;
         }
+        plan.preview
+            .as_object_mut()
+            .ok_or(Error::Internal)?
+            .remove("expected");
         Ok(plan.preview)
     }
 }

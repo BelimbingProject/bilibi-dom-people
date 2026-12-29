@@ -262,39 +262,51 @@ pub(super) async fn verify(
             )
             .await
             .map_err(fail)?;
+        let freeze = [PlannedOperation {
+            key: "people.payroll.run.freeze".into(),
+            input: json!({"company_id":COMPANY,"period_id":period.id,"currency":"MYR"}),
+        }];
         if month == 12 {
             let stale = payroll
                 .preview_freeze(db, manager, COMPANY, period.id, "MYR")
                 .await
                 .map_err(fail)?;
-            let mut create = [PlannedOperation {
-                key: "people.payroll.run.create".into(),
-                input: json!({"company_id":COMPANY,"period_id":period.id,"currency":"MYR"}),
-            }];
-            let preview = plans.preview(db, authority, &create).await.map_err(fail)?;
-            create[0].input["expected"] =
-                preview["results"][0]["preview"]["result"]["expected"].clone();
-            if !create[0].input["expected"].is_string() {
+            let preview = plans
+                .preview_for_door(db, authority, &freeze)
+                .await
+                .map_err(fail)?;
+            if preview["valid"] != true {
                 return Err(fail("missing schedule review"));
             }
             plans.commit(
                 db, manager, authority,
                 &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":"opt_out","setting":"participation","effective_on":"2026-08-20"})),
             ).await.map_err(fail)?;
-            if plans.preview(db, authority, &create).await.map_err(fail)?["valid"] != false
-                || !matches!(
-                    payroll.freeze_setup(db, manager, stale).await,
-                    Err(bilibi_people_payroll::PayrollError::ScheduleChanged)
-                )
-            {
+            if !matches!(
+                crate::payroll_agent::save_plan(db, &plans, manager, authority, &freeze, &preview)
+                    .await,
+                Err(bilibi_agent_api::Error::PlanRejected(_))
+            ) || !matches!(
+                payroll.freeze_setup(db, manager, stale).await,
+                Err(bilibi_people_payroll::PayrollError::ScheduleChanged)
+            ) {
                 return Err(fail(
                     "the reviewed schedule survived an employee election change",
                 ));
             }
         }
-        let run = crate::payroll::freeze(&payroll, db, manager, COMPANY, period.id, "MYR")
+        let preview = plans
+            .preview_for_door(db, authority, &freeze)
             .await
             .map_err(fail)?;
+        let saved =
+            crate::payroll_agent::save_plan(db, &plans, manager, authority, &freeze, &preview)
+                .await
+                .map_err(fail)?;
+        let id = saved["results"][0]["result"]["result"]["id"]
+            .as_i64()
+            .ok_or(Error::Invalid)?;
+        let run = payroll.run(db, manager, COMPANY, id).await.map_err(fail)?;
         let public = run.snapshot["schedule"].as_object().ok_or(Error::Invalid)?;
         if public
             .keys()
@@ -477,29 +489,16 @@ pub(super) async fn verify(
             }
             calculate["epf_choices"] = json!([{"employee_id":employee_id,"choice":"monthly"}]);
         }
+        let finish = [PlannedOperation {
+            key: "people.payroll.run.calculate".into(),
+            input: calculate,
+        }];
         let preview = plans
-            .preview(
-                db,
-                authority,
-                &[PlannedOperation {
-                    key: "people.payroll.run.calculate".into(),
-                    input: calculate.clone(),
-                }],
-            )
+            .preview_for_door(db, authority, &finish)
             .await
             .map_err(fail)?;
         if month == 19 {
-            calculate["expected"] = preview["results"][0]["preview"]["result"]["expected"].clone();
-            plans
-                .commit(
-                    db,
-                    manager,
-                    authority,
-                    &[PlannedOperation {
-                        key: "people.payroll.run.calculate".into(),
-                        input: calculate,
-                    }],
-                )
+            crate::payroll_agent::save_plan(db, &plans, manager, authority, &finish, &preview)
                 .await
                 .map_err(fail)?;
         }
