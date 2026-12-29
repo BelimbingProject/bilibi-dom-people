@@ -327,6 +327,10 @@ impl MyAttendance {
             return Ok(true);
         };
         match kind {
+            "adjustment_time" => {
+                self.read_adjustment(payload)?;
+                return Ok(false);
+            }
             "clock" => {
                 let Some(r) = &self.records else {
                     self.error("Self clocking is unavailable for this account.");
@@ -413,8 +417,7 @@ impl MyAttendance {
                 }
             }
             "request_adjustment" => {
-                self.form = params::form_values_checked(payload, "adjustment", params::FIELD_LIMIT)
-                    .map_err(bilibi_database::Error::refused)?;
+                self.read_adjustment(payload)?;
                 let Some(event_type) = self
                     .form
                     .get("event_type")
@@ -426,7 +429,11 @@ impl MyAttendance {
                 let new = NewAdjustment {
                     request_key: self.request_key.clone(),
                     event_type,
-                    local_at: self.form.get("local_at").cloned().unwrap_or_default(),
+                    local_at: format!(
+                        "{}{}",
+                        self.form.get("local_at").map_or("", String::as_str),
+                        self.form.get("offset").map_or("", String::as_str)
+                    ),
                     reason: self.form.get("reason").cloned().unwrap_or_default(),
                 };
                 match self
@@ -500,12 +507,23 @@ impl MyAttendance {
         }
         Ok(true)
     }
+    fn read_adjustment(&mut self, payload: &Value) -> Result<()> {
+        let mut form = params::form_values_checked(payload, "adjustment", params::FIELD_LIMIT)
+            .map_err(bilibi_database::Error::refused)?;
+        if form.get("local_at") != self.form.get("local_at") {
+            form.remove("offset");
+        }
+        self.form = form;
+        Ok(())
+    }
     fn refused(&mut self, e: AttendanceError, fallback: &str) -> Result<()> {
         let message = match e {
             AttendanceError::Failed(e) => return Err(e),
             AttendanceError::Unauthorized => permission_refusal(),
             AttendanceError::NotLinked => e.to_string(),
-            AttendanceError::InvalidTime
+            AttendanceError::RepeatedTime
+            | AttendanceError::SkippedTime
+            | AttendanceError::InvalidTime
             | AttendanceError::FutureTime
             | AttendanceError::OutsideWindow
             | AttendanceError::DuplicateRequest

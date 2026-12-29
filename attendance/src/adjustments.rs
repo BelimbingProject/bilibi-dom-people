@@ -8,7 +8,11 @@ use crate::{
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::{Channel, Scope};
 use bilibi_workflow::ApprovalOutcome;
-use jiff::{civil::DateTime, Timestamp};
+use jiff::{
+    fmt::temporal::Pieces,
+    tz::{AmbiguousOffset, TimeZone},
+    Timestamp,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -116,6 +120,42 @@ pub(crate) async fn update_request(
         })
         .await?;
     decode(saved)
+}
+
+pub(crate) enum PunchTime {
+    Unique(Timestamp),
+    Repeated([Timestamp; 2]),
+}
+
+/// An offset selects an occurrence only if it belongs to the attendance
+/// zone at this wall time. It cannot move a punch into a different day.
+pub(crate) fn punch_time(text: &str, zone: &TimeZone) -> Result<PunchTime> {
+    let parts = Pieces::parse(text).map_err(|_| Refusal::InvalidTime)?;
+    let local = parts
+        .date()
+        .to_datetime(parts.time().ok_or(Refusal::InvalidTime)?);
+    let at = zone.to_ambiguous_timestamp(local);
+    if matches!(at.offset(), AmbiguousOffset::Gap { .. }) {
+        return Err(Refusal::SkippedTime);
+    }
+    if let Some(offset) = parts.to_numeric_offset() {
+        let chosen = offset
+            .to_timestamp(local)
+            .map_err(|_| Refusal::InvalidTime)?;
+        if zone.to_offset(chosen) != offset {
+            return Err(Refusal::InvalidTime);
+        }
+        return Ok(PunchTime::Unique(chosen));
+    }
+    if matches!(at.offset(), AmbiguousOffset::Fold { .. }) {
+        return Ok(PunchTime::Repeated([
+            at.earlier().map_err(|_| Refusal::InvalidTime)?,
+            at.later().map_err(|_| Refusal::InvalidTime)?,
+        ]));
+    }
+    at.unambiguous()
+        .map(PunchTime::Unique)
+        .map_err(|_| Refusal::InvalidTime)
 }
 
 const SELF_CLOCK_DEDUP_SECONDS: i64 = 10;
@@ -277,18 +317,11 @@ impl Attendance {
     ) -> Result<(Timestamp, jiff::civil::Date, rules::Rules, String)> {
         let company = access::current_company(&self.workforce, client, scope, company_id).await?;
         let rules = rules::read(client, &self.settings, scope, &company).await?;
-        let text = if new.local_at.len() == 16 {
-            format!("{}:00", new.local_at)
-        } else {
-            new.local_at.clone()
+        let tz = TimeZone::get(&rules.timezone).map_err(|_| Refusal::InvalidTime)?;
+        let at = match punch_time(&new.local_at, &tz)? {
+            PunchTime::Unique(at) => at,
+            PunchTime::Repeated(_) => return Err(Refusal::RepeatedTime),
         };
-        let local: DateTime = text.parse().map_err(|_| Refusal::InvalidTime)?;
-        let tz = jiff::tz::TimeZone::get(&rules.timezone).map_err(|_| Refusal::InvalidTime)?;
-        let at = tz
-            .to_ambiguous_zoned(local)
-            .unambiguous()
-            .map_err(|_| Refusal::InvalidTime)?
-            .timestamp();
         let at = Timestamp::from_second(at.as_second()).map_err(|_| Refusal::InvalidTime)?;
         let today = Timestamp::now().to_zoned(tz.clone()).date();
         let date = at.to_zoned(tz).date();

@@ -177,7 +177,7 @@ Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a s
 
 ## Missing-punch requests and self-clocking
 
-`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It refuses impersonation, resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks `people.attendance.self.view`. The local time must exist unambiguously in the company's attendance timezone, fall within its adjustment window (today counts) and be at or before now. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
+`submit_adjustment(scope, company, &NewAdjustment)` takes a page-minted `request_key`, an `In` or `Out` event, a local date/time string and a reason. It refuses impersonation, resolves and locks the signed-in employee through Workforce's `lock_self_employee`, then rechecks `people.attendance.self.view`. The local time must exist in the attendance time zone, fall within the adjustment window (today counts) and be at or before now. For a repeated time, My attendance offers the first and second occurrences with their UTC offsets. Supply the matching offset in `local_at` through AI Connect. A skipped time cannot identify a punch. A reason is required and limited to 500 characters; a request key is 1 to 160 bytes.
 
 For an unmatched break, pass `BreakIn` or `BreakOut` to the same operation. Migration `people-attendance-008-break-corrections` admits both values and keeps existing decisions and clock facts.
 

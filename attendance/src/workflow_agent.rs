@@ -725,7 +725,7 @@ inventory::submit! {
             summary: "Clock in or out for yourself.",
             keywords: &["attendance", "clock", "clock-in", "clock-out"],
             capability: SELF_VIEW,
-            body: "Use people.attendance.self.clock to clock in or out for yourself. Send the company, punch type and a fresh event key. Reuse that key only when retrying the same punch. If the company requires a clocking location, send your current coordinates as decimal strings. For a missed punch, use people.attendance.adjustment.submit.",
+            body: "Use people.attendance.self.clock to clock in or out for yourself. Send the company, punch type and a fresh event key. Reuse that key only when retrying the same punch. If the company requires a clocking location, send your current coordinates as decimal strings. For a missed punch, use people.attendance.adjustment.submit with local_at in the attendance time zone. If the time occurs twice, include the chosen UTC offset.",
         }],
     })
 }
