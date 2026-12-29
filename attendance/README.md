@@ -147,6 +147,8 @@ The boundary acts as the named identity `people-time-clock`, which holds only `p
 
 `migrations/007-worked-minutes.sql` corrects existing day summaries from their ordered punches. It preserves shift length decisions made when the punches were recorded and leaves clock facts and payroll entries untouched.
 
+`migrations/010-split-shift-days.sql` marks a split-shift exception ready for review when every shift is complete and within the company's maximum at upgrade, so [hours into pay](../payroll/README.md#pay-for-hours-or-days) accepts it. Earlier versions measured such a day from its first clock-in to its last clock-out. A day with one shift keeps its exception.
+
 ## Walkthrough
 
 Run these on the same disposable database, with `BILIBI_SETTINGS_KEY` set for the third:
