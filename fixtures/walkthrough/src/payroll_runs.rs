@@ -3,7 +3,7 @@ use bilibi_authz::grants::Grants;
 use bilibi_database::{Error, MutationBoundary, Result};
 use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
-use bilibi_people_attendance::{Attendance, NewAllowanceRule, RuleChanges};
+use bilibi_people_attendance::{Attendance, NewAllowanceRule, RosterValue, RuleChanges};
 use bilibi_people_claims::{Claims, NewCategory, NewClaimType};
 use bilibi_people_leave::{Leave, NewLeaveType};
 use bilibi_people_payroll::{
@@ -729,6 +729,14 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "rejection is final and withholds document generation",
         html.contains("Independent rejection") && !html.contains("data-event=\"generate_report\""),
     )?;
+    // Refusals name people as the run's employee picker does.
+    let who = workforce
+        .employment_labels(&**db.get().await?, &manager, 1, &[employee])
+        .await
+        .map_err(|_| Error::Internal)?
+        .remove(&employee)
+        .ok_or(Error::NotFound)?
+        .0;
     for (id, date, daily_total) in [
         (run_ids[4], "2040-05-31", "24.70"),
         (run_ids[5], "2040-06-01", "37.05"),
@@ -745,8 +753,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         let refused = send(db, &mut *time, &manager, add.clone()).await?;
         prove(
             "overlapping published shifts prevent hourly pay across either period boundary",
-            refused.contains(&format!("Check the overlapping published shift on {date}"))
-                && !refused.contains("payroll-time-confirm"),
+            refused.contains(&format!(
+                "Check the overlapping published shift for {who} on {date}"
+            )) && !refused.contains("payroll-time-confirm"),
         )?;
         add["time[basis]"] = json!("roster_days");
         let daily = send(db, &mut *time, &manager, add).await?;
@@ -769,6 +778,18 @@ pub(super) async fn run(url: &str) -> Result<()> {
                 ..Default::default()
             },
         )
+        .await
+        .map_err(|_| Error::Internal)?;
+    // A published shift keeps the time zone it was published in, so July's last
+    // night is published after the move: 22:00 in Chicago runs into August's
+    // UTC punches. The Rest draft behind it is published later.
+    let july_end = date(2040, 7, 31);
+    attendance
+        .publish_roster(db, &manager, 1, july_end, july_end)
+        .await
+        .map_err(|_| Error::Internal)?;
+    attendance
+        .plan_roster_entry(db, &manager, 1, employee, july_end, RosterValue::Rest)
         .await
         .map_err(|_| Error::Internal)?;
     let july = run_ids[6];
@@ -798,7 +819,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         .publish_roster(db, &manager, 1, date(2040, 7, 31), date(2040, 8, 1))
         .await
         .map_err(|_| Error::Internal)?;
-    let refused = "Time for 2040-08-01 overlaps time already added to payroll.";
+    let refused = format!("Time for {who} on 2040-08-01 overlaps time already added to payroll.");
     let clock_commit = send(
         db,
         &mut *august_page,
@@ -808,12 +829,12 @@ pub(super) async fn run(url: &str) -> Result<()> {
     .await?;
     prove(
         "a pending clock review cannot pay time added from the July roster",
-        clock_commit.contains(refused),
+        clock_commit.contains(&refused),
     )?;
     let roster_review = send(db, &mut *august_page, &manager, add).await?;
     prove(
         "republishing the roster cannot release hours already added to payroll",
-        roster_review.contains(refused)
+        roster_review.contains(&refused)
             && !roster_review.contains("payroll-time-confirm")
             && must(payroll.run_output(db, &manager, 1, august).await)?
                 .contributions
@@ -886,7 +907,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             let refused = send(db, &mut *time, &manager, json!({"type":"add_time","time[employee_ids][]":["",employee.to_string()],"time[item_id]":item.id.to_string(),"time[basis]":basis})).await?;
             prove(
                 "overlaps across either period boundary prevent clock pay",
-                refused.contains(&format!("Check the punches on {date}"))
+                refused.contains(&format!("Check the punches for {who} on {date}"))
                     && !refused.contains("payroll-time-confirm"),
             )?;
         }

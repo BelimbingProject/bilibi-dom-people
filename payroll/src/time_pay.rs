@@ -74,7 +74,7 @@ pub(super) fn is_time_key(key: &str) -> bool {
 
 // Attendance checks each source separately. An overnight punch and a shift
 // on the following date can still cover the same time in this very import.
-fn check_mixed_spans(days: &[(PayDay, TimeSource)]) -> Result<()> {
+fn mixed_overlap(days: &[(PayDay, TimeSource)]) -> Option<(i64, &str)> {
     let mut spans = vec![];
     for (day, source) in days {
         for &(start, end) in &day.spans {
@@ -94,18 +94,44 @@ fn check_mixed_spans(days: &[(PayDay, TimeSource)]) -> Result<()> {
             .get(&(employee, !clock))
             .is_some_and(|last| *last > start)
         {
-            return Err(problem(&format!(
-                "Choose different hours for {date} because the shift and punches overlap."
-            )));
+            return Some((employee, date));
         }
         ends.entry((employee, clock))
             .and_modify(|last| *last = (*last).max(end))
             .or_insert(end);
     }
-    Ok(())
+    None
 }
 
 impl Payroll {
+    /// Who a time refusal is about, labelled as the run's employee picker is.
+    /// A selection holds up to 100 people, so beyond four name three and count
+    /// the rest.
+    async fn time_names(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        ids: &[i64],
+    ) -> Result<String> {
+        let shown = if ids.len() > 4 { &ids[..3] } else { ids };
+        let labels = self
+            .workforce
+            .employment_labels(client, scope, company, shown)
+            .await?;
+        let mut names: Vec<_> = labels.into_values().map(|(label, _)| label).collect();
+        names.sort();
+        if shown.len() < ids.len() {
+            names.push(format!("{} others", ids.len() - shown.len()));
+        }
+        let last = names.pop().ok_or(PayrollError::EmployeeNotFound)?;
+        Ok(if names.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", names.join(", "))
+        })
+    }
+
     pub(crate) async fn time_days(
         &self,
         client: &(impl GenericClient + Sync),
@@ -182,13 +208,23 @@ impl Payroll {
                     days.push((day, alternate));
                 }
             }
-            if let Some((_, date)) = overrides.first() {
-                return Err(problem(&format!("Choose another source for {date}.")));
+            if let Some((employee, date)) = overrides.first() {
+                let who = self
+                    .time_names(client, scope, company, &[*employee])
+                    .await?;
+                return Err(problem(&format!(
+                    "Choose another source for {who} on {date}."
+                )));
             }
             days.sort_by(|(a, _), (b, _)| {
                 (a.employee_id, &a.on_date).cmp(&(b.employee_id, &b.on_date))
             });
-            check_mixed_spans(&days)?;
+            if let Some((employee, date)) = mixed_overlap(&days) {
+                let who = self.time_names(client, scope, company, &[employee]).await?;
+                return Err(problem(&format!(
+                    "Choose different hours for {who} on {date} because the shift and punches overlap."
+                )));
+            }
         }
         let rates = replay::frozen_rates(&run.snapshot)?;
         let places = self.places(client, scope, &run.currency).await?;
@@ -218,19 +254,22 @@ impl Payroll {
         for ((day, source), key) in days.into_iter().zip(keys) {
             missing.remove(&day.employee_id);
             let date = &day.on_date;
-            let minutes = day.minutes.ok_or_else(|| {
-                problem(&match source {
-                    TimeSource::Clock => format!("Check the punches on {date} before adding time."),
-                    TimeSource::Roster { .. } if day.spans.is_empty() => format!(
-                        "Use punches or change the shift skipped by the clock change on {date}."
-                    ),
-                    TimeSource::Roster { .. } => {
-                        format!(
-                            "Check the overlapping published shift on {date} before adding time."
-                        )
+            let Some(minutes) = day.minutes else {
+                let who = self
+                    .time_names(client, scope, company, &[day.employee_id])
+                    .await?;
+                return Err(problem(&match source {
+                    TimeSource::Clock => {
+                        format!("Check the punches for {who} on {date} before adding time.")
                     }
-                })
-            })?;
+                    TimeSource::Roster { .. } if day.spans.is_empty() => format!(
+                        "Use punches or change the shift skipped by the clock change for {who} on {date}."
+                    ),
+                    TimeSource::Roster { .. } => format!(
+                        "Check the overlapping published shift for {who} on {date} before adding time."
+                    ),
+                }));
+            };
             let item = versions
                 .iter()
                 .find(|item| {
@@ -245,8 +284,11 @@ impl Payroll {
             let rate = replay::frozen_rate(&rates, item, day.employee_id, date);
             let units = if hourly {
                 if minutes == 0 {
+                    let who = self
+                        .time_names(client, scope, company, &[day.employee_id])
+                        .await?;
                     return Err(problem(&format!(
-                        "Check the time on {date} before adding hourly pay."
+                        "Check the time for {who} on {date} before adding hourly pay."
                     )));
                 }
                 // money-rounding: These are hours in numeric(20,6). Pay uses exact minutes and currency places.
@@ -282,8 +324,11 @@ impl Payroll {
                         .as_ref()
                         .is_some_and(|spans| *spans != day.spans)
                 {
+                    let who = self
+                        .time_names(client, scope, company, &[day.employee_id])
+                        .await?;
                     return Err(problem(&format!(
-                        "Time for {date} is already in run #{} with different details.",
+                        "Time for {who} on {date} is already in run #{} with different details.",
                         old.run_id
                     )));
                 }
@@ -296,8 +341,11 @@ impl Payroll {
                         .any(|&(paid_start, paid_end)| start < paid_end && paid_start < end)
                 })
             }) {
+                let who = self
+                    .time_names(client, scope, company, &[day.employee_id])
+                    .await?;
                 return Err(problem(&format!(
-                    "Time for {date} overlaps time already added to payroll."
+                    "Time for {who} on {date} overlaps time already added to payroll."
                 )));
             }
             amount = replay::add(amount, paid)?;
@@ -310,13 +358,11 @@ impl Payroll {
             );
         }
         if !missing.is_empty() {
-            return Err(problem(match source {
-                TimeSource::Clock => {
-                    "Check that each selected employee clocked in during this period."
-                }
-                TimeSource::Roster { .. } => {
-                    "Publish shifts for each selected employee in this period."
-                }
+            let missing: Vec<_> = missing.into_iter().collect();
+            let who = self.time_names(client, scope, company, &missing).await?;
+            return Err(problem(&match source {
+                TimeSource::Clock => format!("Check that {who} clocked in during this period."),
+                TimeSource::Roster { .. } => format!("Publish shifts for {who} in this period."),
             }));
         }
         self.check_intake_settlement(client, scope, company, &run, &additions)
