@@ -3,6 +3,7 @@
 mod approvals;
 pub(crate) mod my;
 mod my_view;
+mod punches;
 mod rosters;
 
 use crate::{Attendance, AttendanceError};
@@ -64,6 +65,7 @@ impl Page<Scope, Error> for Pages {
         match operation {
             "rosters" => Some("Rosters"),
             "approvals" => Some("Attendance approvals"),
+            "punches" => Some("Punches"),
             _ => None,
         }
     }
@@ -81,6 +83,11 @@ impl Page<Scope, Error> for Pages {
                     page.load(request.db, scope, true).await?;
                     page.render()?
                 }
+                "punches" => {
+                    let mut page = punches::Punches::new(self.0.clone(), request.query)?;
+                    page.load(request.db, scope).await?;
+                    page.render()?
+                }
                 _ => return Err(Error::NotFound),
             };
             Ok(PageBody {
@@ -95,6 +102,7 @@ impl Page<Scope, Error> for Pages {
             let page: Box<dyn LiveState<Scope, Error>> = match request.operation {
                 "rosters" => Box::new(rosters::Rosters::new(self.0.clone(), request.query)?),
                 "approvals" => Box::new(approvals::Approvals::new(self.0.clone(), request.query)?),
+                "punches" => Box::new(punches::Punches::new(self.0.clone(), request.query)?),
                 _ => return Ok(None),
             };
             Ok(Some(page))
@@ -139,6 +147,8 @@ struct Table {
     columns: ListColumns,
     list: ListState,
     event: &'static str,
+    /// The columns a phone card keeps, in order; none leaves the shared choice.
+    phone: &'static [&'static str],
 }
 impl Table {
     fn new(id: &str, event: &'static str, labels: &[(&str, &str)]) -> Result<Self> {
@@ -162,7 +172,12 @@ impl Table {
             )
             .map_err(|_| Error::Internal)?,
             event,
+            phone: &[],
         })
+    }
+    fn phone(mut self, specs: &'static [&'static str]) -> Self {
+        self.phone = specs;
+        self
     }
     fn load<T>(&mut self, rows: &[T], key: impl Fn(&T) -> String) {
         self.columns.load(rows, key);
@@ -186,6 +201,7 @@ impl Table {
     ) -> Result<Html> {
         let none = rows.is_empty();
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
+            .phone_columns(self.phone)
             .sorted(self.list.sort_by.as_deref(), self.list.sort_dir);
         table.event = self.event;
         table.caption = caption;

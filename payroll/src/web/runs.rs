@@ -9,6 +9,14 @@ use rust_decimal::Decimal;
 
 pub(crate) const PAGES: &str = "people/payroll.run_pages";
 const MANAGE_REFUSED_ACTION: &str = "change this company's payroll runs";
+const RUNS_PATH: &str = "/people/payroll/runs";
+
+/// A day payroll cannot pay until its punches are corrected.
+struct PunchFix {
+    message: String,
+    employee_id: i64,
+    date: String,
+}
 pub(crate) struct Runs(Arc<Core>);
 impl Runs {
     pub(crate) fn new(
@@ -84,6 +92,8 @@ struct RunState {
     policy: Option<i64>,
     can_time: bool,
     time_options: Html,
+    can_correct: bool,
+    punch_fix: Option<PunchFix>,
     employees: std::collections::BTreeMap<i64, String>,
     flash: Flash,
     drafts: HashMap<String, Draft>,
@@ -148,8 +158,10 @@ impl RunState {
         ] {
             tables.insert(key, Table::new(&format!("payroll-run-{key}"), &columns)?);
         }
-        Ok(Self {
+        let mut state = Self {
             core,
+            can_correct: false,
+            punch_fix: None,
             company_id: params::positive_id(query.get("company_id").map(String::as_str)),
             run_id: params::positive_id(query.get("run_id").map(String::as_str)),
             companies: vec![],
@@ -165,7 +177,9 @@ impl RunState {
             drafts: HashMap::new(),
             tables,
             pending: None,
-        })
+        };
+        state.restore_time(query);
+        Ok(state)
     }
     async fn load(&mut self, db: &mut Db, scope: &Scope) -> Result<()> {
         let c = db.get().await?;
@@ -182,6 +196,7 @@ impl RunState {
         self.output = None;
         self.can_manage = false;
         self.can_time = false;
+        self.can_correct = false;
         self.employees.clear();
         self.policy = None;
         if let Some(company) = self
@@ -207,6 +222,11 @@ impl RunState {
                             .payroll
                             .allowed(db, scope, company, bilibi_people_attendance::TIME_VIEW)
                             .await;
+                    self.can_correct = self
+                        .core
+                        .payroll
+                        .allowed(db, scope, company, bilibi_people_attendance::PUNCHES_MANAGE)
+                        .await;
                     self.answers = output
                         .preview
                         .as_ref()
@@ -291,6 +311,19 @@ impl RunState {
             .error(&bilibi_ui::forbidden(MANAGE_REFUSED_ACTION));
         None
     }
+    /// The query that reopens the page as it stands, time choices included,
+    /// so correcting a punch elsewhere loses nothing chosen here.
+    fn address(&self) -> HashMap<String, String> {
+        let mut query = HashMap::new();
+        if let Some(id) = self.company_id {
+            query.insert("company_id".into(), id.to_string());
+        }
+        if let Some(id) = self.run_id {
+            query.insert("run_id".into(), id.to_string());
+        }
+        self.time_query(&mut query);
+        query
+    }
     fn outcome(&mut self, event: &str, result: crate::Result<()>) {
         match result {
             Ok(()) => {
@@ -322,6 +355,18 @@ impl RunState {
             Err(PayrollError::Unauthorized) => self
                 .flash
                 .error(&bilibi_ui::forbidden(MANAGE_REFUSED_ACTION)),
+            // Shown beside the form with the way to fix it, not as a passing notice.
+            Err(PayrollError::Punches {
+                message,
+                employee_id,
+                date,
+            }) => {
+                self.punch_fix = Some(PunchFix {
+                    message,
+                    employee_id,
+                    date,
+                })
+            }
             Err(PayrollError::Failed(_) | PayrollError::ArtifactFailed(_)) => self
                 .flash
                 .error("Payroll action could not be completed. Try again."),
@@ -336,6 +381,12 @@ impl RunState {
         payload: &Value,
     ) -> Result<()> {
         let event = text(payload, "type");
+        if matches!(
+            event.as_str(),
+            "time_choices" | "add_time" | "confirm_action" | "select_company" | "select_run"
+        ) {
+            self.punch_fix = None;
+        }
         match event.as_str() {
             "clear-flash" => {
                 self.flash.dismiss(payload);
@@ -699,19 +750,15 @@ impl LiveState<Scope, Error> for RunState {
                         params::positive_id(query.get("company_id").map(String::as_str));
                     self.run_id = params::positive_id(query.get("run_id").map(String::as_str));
                     self.pending = None;
+                    self.punch_fix = None;
                     self.answers.clear();
                     self.drafts.clear();
+                    self.restore_time(query);
                 }
                 LiveInput::Refresh => {}
             }
             self.load(request.db, request.scope).await?;
-            let mut query = HashMap::new();
-            if let Some(id) = self.company_id {
-                query.insert("company_id".into(), id.to_string());
-            }
-            if let Some(id) = self.run_id {
-                query.insert("run_id".into(), id.to_string());
-            }
+            let query = self.address();
             Ok(LiveBody {
                 html: self.render()?,
                 notice: self.flash.0.clone().filter(|(kind, text)| {

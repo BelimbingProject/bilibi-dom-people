@@ -34,6 +34,8 @@ mod clock_door;
 mod contributions;
 mod locations;
 mod pay_time;
+mod punches;
+mod punches_agent;
 mod rosters;
 mod rules;
 mod settings_agent;
@@ -56,11 +58,14 @@ pub use clock_door::{
 };
 pub use contributions::{
     ADJUSTMENTS_APPROVE, ADJUSTMENT_WINDOW_KEY, ALLOWANCES_MANAGE, APPROVAL_MANAGE, CAPABILITIES,
-    CLOCKS_MANAGE, CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, ROSTER_MANAGE, RULES_MANAGE,
-    RULE_KEYS, SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY, TIME_VIEW,
+    CLOCKS_MANAGE, CLOCK_RECORD, LOCATION_REQUIRED_KEY, MAX_SHIFT_KEY, PUNCHES_MANAGE,
+    ROSTER_MANAGE, RULES_MANAGE, RULE_KEYS, SELF_CLOCK_KEY, SELF_VIEW, TIMEZONE_KEY, TIME_VIEW,
 };
 pub use locations::{ClockingLocation, NewClockingLocation, MAX_RADIUS_METERS};
 pub use pay_time::{PayDay, TimeSource};
+pub use punches::{
+    PendingPunch, Punch, PunchCorrection, PunchDay, PunchNote, PunchProblem, Rostered, PUNCHES_PATH,
+};
 pub use rosters::{
     PublishedShift, Roster, RosterEmployee, RosterEntry, RosterValue, MAX_ROSTER_DAYS,
     MAX_ROSTER_EMPLOYEES, SELF_ROSTER_DAYS,
@@ -173,6 +178,16 @@ pub enum AttendanceError {
     InvalidEndDate,
     #[error("Time clocks cannot be set up until the settings encryption key is configured.")]
     SecretsUnavailable,
+    #[error("Someone else has to change your own punches.")]
+    OwnPunches,
+    #[error("That punch has already changed. Check the day again.")]
+    PunchChanged,
+    #[error("That punch is already there.")]
+    PunchRecorded,
+    #[error("Enter a time on that day, or early the next day for a night shift.")]
+    PunchOutsideDay,
+    #[error("They did not work here on that date.")]
+    NotEmployed,
     /// A database or capture failure; never a refusal.
     #[error(transparent)]
     Failed(Error),

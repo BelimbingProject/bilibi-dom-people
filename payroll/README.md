@@ -62,7 +62,7 @@ A Workforce company read must be current before sources can be read or setup fro
 | `people.payroll.approval.manage` | Publish or withdraw a company’s payroll approval rule |
 | `people.payroll.attendance-mappings.manage` | Read and add Attendance mappings |
 
-The **Payroll** and Tenant Owner roles hold the four operating permissions and `people.attendance.time.view`. Only Tenant Owner also gets approval rule management by default. Staff holds none of these payroll keys, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
+The **Payroll** and Tenant Owner roles hold the four operating permissions, `people.attendance.time.view` and `people.attendance.punches.manage`. Only Tenant Owner also gets approval rule management by default. Staff holds none of these payroll keys, because pay is other people's private record. A person without a payroll key sees no payroll menu, and every payroll page, document and agent operation refuses them.
 
 **To let someone run payroll, give them the Payroll role** on their page under Administration › Users. It works on its own or beside Staff. The person also needs a desk in the company.
 
@@ -86,7 +86,7 @@ In **Payroll runs**, select an uncalculated run and open **Pay from attendance o
 
 **Pay for** sets the default for the period. To mix sources, select dates under **Use punches instead** or **Use published shifts instead**. The list compares both durations for each employee and date with an alternative. A selection replaces the default for that day or adds the day if the default has no entry. Other dates use only the default. Select **Review pay** to check who, which sources, the pay item, the quantity and the total before choosing **Add permanently**.
 
-- **Clocked hours** and **Clocked days** use complete attendance days. Resolve incomplete or overlapping clock records before importing.
+- **Clocked hours** and **Clocked days** use complete attendance days. A day that cannot be paid names the employee and date and, with `people.attendance.punches.manage`, links to [that day's punches](../attendance/README.md#correcting-punches). The link back reopens the run with the same choices.
 - **Published shifts by hour** and **Published shifts by day** use shift entries from the published roster. Publish any outstanding roster changes before reviewing pay. Resolve overlapping shifts before importing by hour.
 - Daily pay counts one unit per local day. Hourly pay multiplies the rate by the [payable whole minutes](../attendance/README.md#time-for-payroll), divides by 60 and rounds once per day to currency precision. The page shows hours and minutes. Stored contribution units keep decimal hours to six places. Employee rates override the item rate on the dates they cover. Hours use the regular rate throughout.
 

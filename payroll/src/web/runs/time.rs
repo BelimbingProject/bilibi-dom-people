@@ -1,7 +1,7 @@
 //! Select the people and the rate once. Attendance supplies every date and quantity.
 use super::*;
 use crate::time_pay::{sources, AlternateDay};
-use bilibi_ui::{Attrs, Combobox, MultiSelect};
+use bilibi_ui::{ActionLink, Alert, Attrs, Combobox, MultiSelect};
 use serde_json::json;
 
 fn employee_ids(draft: &Draft) -> Vec<i64> {
@@ -48,7 +48,80 @@ fn exceptions(draft: &Draft) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
+/// Where the page's address keeps each time choice.
+const KEPT: [(&str, &str); 3] = [
+    ("time_employees", "employee_ids"),
+    ("time_basis", "basis"),
+    ("time_item", "item_id"),
+];
+
 impl RunState {
+    pub(super) fn restore_time(&mut self, query: &HashMap<String, String>) {
+        if !query.contains_key("time_employees") {
+            return;
+        }
+        let mut draft = Draft::default();
+        for (param, field) in KEPT {
+            if let Some(value) = query.get(param) {
+                draft.values.insert(field.into(), value.clone());
+            }
+        }
+        self.drafts.insert("add_time".into(), draft);
+    }
+
+    pub(super) fn time_query(&self, query: &mut HashMap<String, String>) {
+        let Some(draft) = self.drafts.get("add_time") else {
+            return;
+        };
+        if draft.get("employee_ids").is_empty() {
+            return;
+        }
+        for (param, field) in KEPT {
+            let value = draft.get(field);
+            if !value.is_empty() {
+                query.insert(param.into(), value.into());
+            }
+        }
+    }
+
+    /// The refusal beside the form, with the day to correct.
+    fn punch_alert(&self) -> Result<Html> {
+        let (Some(fix), Some(company)) = (&self.punch_fix, self.company_id) else {
+            return Ok(Html::EMPTY);
+        };
+        let mut body = Html::text(&fix.message);
+        body.push(&Html::text(" "));
+        if self.can_correct {
+            let href = bilibi_ui::params::address(
+                bilibi_people_attendance::PUNCHES_PATH,
+                &HashMap::from([
+                    ("company_id".into(), company.to_string()),
+                    ("employee_id".into(), fix.employee_id.to_string()),
+                    ("date".into(), fix.date.clone()),
+                    (
+                        "return_to".into(),
+                        bilibi_ui::params::address(RUNS_PATH, &self.address()),
+                    ),
+                ]),
+            );
+            body.push(&render(&ActionLink {
+                href: &href,
+                body: Html::text("Open punches"),
+                ..ActionLink::default()
+            })?);
+        } else {
+            body.push(&Html::text(
+                "Ask your administrator for permission to correct punches.",
+            ));
+        }
+        Ok(render(&Alert {
+            id: "payroll-punch-fix",
+            kind: StatusKind::Error,
+            body,
+            ..Alert::default()
+        })?)
+    }
+
     pub(super) async fn day_options(&self, db: &Db, scope: &Scope) -> crate::Result<Html> {
         let (Some(draft), Some(company), Some(output)) = (
             self.drafts.get("add_time"),
@@ -181,6 +254,7 @@ impl RunState {
         fields.push(&render(&pay_item)?);
         let mut body = render(&RunFields { fields })?;
         body.push(&self.time_options);
+        body.push(&self.punch_alert()?);
         Form {
             id: "time-pay",
             event: "time_choices",
