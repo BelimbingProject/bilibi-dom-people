@@ -208,6 +208,9 @@ impl Payroll {
             let minutes = day.minutes.ok_or_else(|| {
                 problem(&match source {
                     TimeSource::Clock => format!("Check the punches on {date} before adding time."),
+                    TimeSource::Roster { .. } if day.spans.is_empty() => format!(
+                        "Use punches or change the shift skipped by the clock change on {date}."
+                    ),
                     TimeSource::Roster { .. } => {
                         format!(
                             "Check the overlapping published shift on {date} before adding time."
