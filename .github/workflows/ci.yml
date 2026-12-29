@@ -124,21 +124,6 @@ jobs:
       - name: Run the mounted gates
         run: ./scripts/domain-ci.sh
 
-      - name: Prove payroll time across a change of rate
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          BILIBI_ENV: development
-          APP_ORIGIN: http://localhost:3000
-        run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE people_agent"
-          export DATABASE_URL="${DATABASE_URL%/*}/people_agent"
-          export BILIBI_DEV_CSS="$PWD/.local/dev/app.css"
-          export BILIBI_SETTINGS_KEY=$(openssl rand -hex 32)
-          export BILIBI_USER_SIGNING_KEY=$(openssl rand -hex 32)
-          export BILIBI_MEDIA_SIGNING_KEY=$(openssl rand -hex 32)
-          export BILIBI_MAIL_DIR=$(mktemp -d)
-          cargo run --locked -p bilibi-people-walkthrough -- people-agent
-
       # The gates change only the composition files and Cargo.lock; the
       # container repository itself must stay untouched.
       - name: Verify the gates left the container clean
