@@ -114,12 +114,12 @@ impl RunState {
                 "Ask your administrator for permission to correct punches.",
             ));
         }
-        Ok(render(&Alert {
+        render(&Alert {
             id: "payroll-punch-fix",
             kind: StatusKind::Error,
             body,
             ..Alert::default()
-        })?)
+        })
     }
 
     pub(super) async fn day_options(&self, db: &Db, scope: &Scope) -> crate::Result<Html> {
