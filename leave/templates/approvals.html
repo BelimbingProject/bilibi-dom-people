@@ -1,10 +1,15 @@
-{# Bilimbi Leave approvals queue links to the common leave record. #}
 {% import "components.html" as ui %}
 {% import "feedback.html" as feedback %}
+{% import "dialog.html" as dialog %}
 <div data-shared-ui>
 {% call feedback::flash_group(messages=flash) %}{% endcall %}
 {% call ui::page(id="leave-approvals",variant=bilibi_ui::PageVariant::List) %}
-{% call ui::header() %}Leave approvals{% endcall %}
-{{ filters }}{{ table }}
+{% call ui::header(actions=actions) %}Team leave{% endcall %}
+{{ filters }}{{ table }}{{ pagination }}
+{% if !editor.as_str().is_empty() %}
+{% call dialog::modal(id="team-leave",title="Book leave",cancel_event="close_booking",close_icon=true,owns_flash=true,messages=flash) %}
+{{ editor }}
+{% endcall %}
+{% endif %}
 {% endcall %}
 </div>

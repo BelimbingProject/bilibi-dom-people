@@ -91,7 +91,7 @@ pub(super) const RUN: Operation = Operation {
         schema["required"] = json!(["run_id"]);
         schema
     },
-    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount appear once calculated), statutory [{employee_id, statutory_code, wages, direction, amount}], totals [{employee_id, employee, earning, deduction, net, employer}], decision, approval_request, documents and next."),
+    output: || page::returns("id, company_id, period_id, period_code, starts_on, ends_on, pay_on, country, currency, locked, snapshot (frozen period, items, classifications, mappings, attendance_mappings, unmapped_sources), contributions [{id, employee_id, employee, item_id, item_code, source_key, evidence, on_date, units, direction, rate, amount}] with contribution_count (page and page_size apply to contributions; rate and amount include draft pay), statutory [{employee_id, statutory_code, wages, direction, amount}], totals [{employee_id, employee, earning, deduction, net, employer}], missing_pay, epf_required, decision, approval_request, documents and next."),
     handler: Handler::Read(&RUN_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -284,7 +284,10 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
             }
         }
         let (company, output) = found.ok_or(bilibi_agent_api::Error::NotFound)?;
-        let names = employees(payroll, db, scope, company.id).await?;
+        let names = payroll
+            .run_names(db, scope, company.id, &output)
+            .await
+            .map_err(refusal)?;
         let mut head = vec![run_plan(&output.run)];
         page::of_company(&mut head, &company);
         let mut answer = head.remove(0);
@@ -308,8 +311,19 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
         }
         let mut statutory = vec![];
         let mut totals = vec![];
-        if let Some(calculation) = &output.calculation {
-            let result = &calculation.snapshot["result"];
+        if let Some(preview) = &output.preview {
+            let mut missing: Vec<_> = output
+                .missing_pay(&names)
+                .into_iter()
+                .map(|(id, name)| json!({"employee_id":id,"employee":name}))
+                .collect();
+            let mut questions: Vec<_> = preview.floors.questions.iter().map(|(id,(wages,minimum))| json!({"employee_id":id,"employee":names.get(id),"wages":wages.to_string(),"minimum":minimum.to_string()})).collect();
+            page::keep(&mut missing, input, &["employee_id"]);
+            page::keep(&mut questions, input, &["employee_id"]);
+            answer["missing_pay"] = json!(missing);
+            answer["epf_required"] = json!(questions);
+        }
+        if let Some(result) = output.pay() {
             statutory = result["lines"]
                 .as_array()
                 .into_iter()
@@ -338,6 +352,11 @@ fn run<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFutur
                 }
             }
             totals = result["totals"].as_array().cloned().unwrap_or_default();
+            for rows in [&mut totals, &mut statutory] {
+                rows.retain(|row| {
+                    !output.pending_epf(row["employee_id"].as_i64().unwrap_or_default())
+                });
+            }
         }
         let mut documents = page::rows(&output.documents);
         for rows in [
@@ -391,13 +410,15 @@ async fn next(
         {
             next.push("people.payroll.run.add_time");
         }
-        if run.locked_at.is_none() {
+        if output.calculation.is_none() {
             next.extend([
                 "people.payroll.run.intake",
                 "people.payroll.run.intake_mapped",
                 "people.payroll.run.intake_attendance",
-                "people.payroll.run.lock",
             ]);
+        }
+        if run.locked_at.is_none() {
+            next.push("people.payroll.run.lock");
         } else if output.decision.is_none()
             && !output
                 .calculation

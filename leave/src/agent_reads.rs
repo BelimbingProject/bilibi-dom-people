@@ -31,6 +31,7 @@ pub(super) const MY: Operation = Operation {
     capability: SELF_VIEW,
     input: || page::input(json!({
         "status": page::one_of(&REQUEST_STATUSES),
+        "on": page::date("Show balances for the leave year containing this date."),
         "leave_type_id": page::id("Only this leave type."),
     })),
     output: || page::returns("company_id, requires_approval, leave_year and its dates, balances [{leave_type: {id, code, name, unit, paid, balance_required, status}, available, balance, pending, taken, entitlement, ...}], requests [{id, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, status, reason, decision_note, decided_by_name, approval_request, approval_pending, next}] (latest 50), entries and approvers (names of people who can approve leave requests when approval is on). people.leave.request.submit books leave directly when requires_approval is false, or submits to Workflow when true."),
@@ -40,8 +41,8 @@ pub(super) const MY: Operation = Operation {
 };
 pub(super) const WAITING: Operation = Operation {
     key: "people.leave.request.list",
-    title: "Leave requests waiting for approval",
-    summary: "Pending leave requests across companies you approve for, earliest start first.",
+    title: "Team leave",
+    summary: "List team leave by status and date, starting with pending requests.",
     keywords: &[
         "leave",
         "request",
@@ -55,6 +56,7 @@ pub(super) const WAITING: Operation = Operation {
     capability: REQUESTS_APPROVE,
     input: || {
         page::paged_input(json!({
+            "status": page::one_of(&["pending","booked","approved","rejected","cancelled","away"]),
             "employee_id": page::id("Only this employee."),
             "leave_type_id": page::id("Only this leave type."),
             "from": page::date("Only leave ending on or after this day."),
@@ -63,7 +65,7 @@ pub(super) const WAITING: Operation = Operation {
         }))
     },
     output: || {
-        page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, approval_request, approval, next}. When next offers people.leave.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats and reason_required for that decision. Earliest starts_on first across companies. Covers the 200 earliest-starting pending requests of each company.")
+        page::returns_rows("Requests: {id, company_id, company, employee_id, employee_name, leave_type_id, leave_type, starts_on, ends_on, day_part, quantity, unit, reason, status, approval_request, approval, next}. When next offers people.leave.request.decide, approval supplies request, version, subject_version, routing_version, stage, seat, seats and reason_required for that decision. Earliest starts_on first across companies. Covers the 200 earliest-starting matching requests of each company.")
     },
     handler: Handler::Read(&WAITING_READ),
     channels: Channels::Every,
@@ -102,7 +104,14 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
         let id = company.id();
         let read = async {
             Ok::<_, crate::LeaveError>((
-                leave.self_summary(db, scope, id, None).await?,
+                leave
+                    .self_summary(
+                        db,
+                        scope,
+                        id,
+                        input["on"].as_str().and_then(|v| v.parse().ok()),
+                    )
+                    .await?,
                 leave.self_requests(db, scope, id).await?,
                 leave.today(db, scope, id).await?,
                 leave.list_types(db, scope, id).await?,
@@ -170,8 +179,18 @@ fn waiting<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationF
         let leave = facade()?;
         let mut all = Vec::new();
         for company in page::companies(db, scope, input, REQUESTS_APPROVE).await? {
-            let requests = leave
-                .pending_requests(db, scope, company.id)
+            let (requests, _) = leave
+                .team_requests(
+                    db,
+                    scope,
+                    company.id,
+                    &crate::request_reads::TeamQuery {
+                        status: input["status"].as_str().unwrap_or("pending"),
+                        from: input["from"].as_str().and_then(|v| v.parse().ok()),
+                        to: input["to"].as_str().and_then(|v| v.parse().ok()),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .map_err(refusal)?;
             if requests.is_empty() {

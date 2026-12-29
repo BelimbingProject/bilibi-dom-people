@@ -47,21 +47,21 @@ pub enum PayrollError {
     UnknownCurrency,
     #[error("Check required fields, date ranges and unique codes.")]
     Invalid(Vec<FieldError>),
-    #[error("Payroll action refused: :intake_unavailable")]
+    #[error("This run has closed for pay lines.")]
     IntakeUnavailable,
-    #[error("Payroll action refused: :replay_conflict")]
+    #[error("Choose a different reference for this pay line.")]
     ReplayConflict,
-    #[error("Payroll action refused: :source_not_mapped")]
+    #[error("Choose a Leave or Claims source mapped to a pay item on this date.")]
     SourceNotMapped,
-    #[error("Payroll action refused: :allowance_not_mapped")]
+    #[error("Choose an attendance rule mapped to a pay item on this date.")]
     AllowanceNotMapped,
-    #[error("Payroll action refused: :direction_conflict")]
+    #[error("Choose Earning for an attendance allowance.")]
     DirectionConflict,
-    #[error("Lock the run before finishing payroll.")]
+    #[error("Lock setup before you finish this run.")]
     RunNotLocked,
     #[error("Add a contribution before finishing payroll.")]
     NoContributions,
-    #[error("Payroll action refused: :employee_not_found")]
+    #[error("Choose an employee who works for this company.")]
     EmployeeNotFound,
     #[error("Review the pay amounts and approval rule again.")]
     RuleChanged,
@@ -77,11 +77,9 @@ pub enum PayrollError {
         "The approved components exceed the event limit of 100 components or 64 KiB. Use fewer pay items or directions in one run."
     )]
     ApprovalTooLarge,
-    #[error(
-        "EPF wages are below the monthly minimum and no applicable basis was recorded before freezing this run."
-    )]
+    #[error("Choose the EPF wages for each employee below the monthly minimum.")]
     EpfMinimumBasis,
-    #[error("Payroll action refused: :invalid_document")]
+    #[error("Choose a finished run and an employee in its totals.")]
     InvalidDocument,
     #[error("To make documents, set up file storage and how long to keep them.")]
     ArtifactPolicy,

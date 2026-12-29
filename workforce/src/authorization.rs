@@ -546,6 +546,35 @@ impl Workforce {
         exclude_user: Option<i64>,
         exclude_employee: Option<i64>,
     ) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for (_, name) in self
+            .approver_accounts(
+                client,
+                scope,
+                company_id,
+                capability,
+                exclude_user,
+                exclude_employee,
+            )
+            .await?
+        {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The same ranked candidates, with stable account IDs for in-app notices.
+    pub async fn approver_accounts(
+        &self,
+        client: &(impl GenericClient + Sync),
+        scope: &Scope,
+        company_id: i64,
+        capability: &str,
+        exclude_user: Option<i64>,
+        exclude_employee: Option<i64>,
+    ) -> Result<Vec<(i64, String)>> {
         const LIVE_BATCH: usize = 100;
         const ALL_DESKS_LIMIT: usize = 10;
         const SUPERVISOR_SCAN_LIMIT: usize = 100;
@@ -816,13 +845,10 @@ impl Workforce {
             }
         }
         ranked.sort();
-        let mut out = Vec::with_capacity(ranked.len());
-        for (_, _, _, _, name) in ranked {
-            if !out.contains(&name) {
-                out.push(name);
-            }
-        }
-        Ok(out)
+        Ok(ranked
+            .into_iter()
+            .map(|(_, _, _, uid, name)| (uid, name))
+            .collect())
     }
 
     /// The Core Person behind an employment row of `(tenant, company_id)`, at

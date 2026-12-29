@@ -1,6 +1,7 @@
 //! Bilimbi Leave.Web.MyLive and Leave.Web.ApprovalsLive. The facade owns
 //! identity and writes; mounted pages keep only drafts and confirmation intent.
 mod approvals;
+mod booking;
 mod my;
 mod record;
 
@@ -33,7 +34,7 @@ impl Page<Scope, Error> for Pages {
     fn title(&self, operation: &str) -> Option<&'static str> {
         match operation {
             "my" => Some("My leave"),
-            "requests" => Some("Leave approvals"),
+            "requests" => Some("Team leave"),
             "record" => Some("Leave request"),
             _ => None,
         }
@@ -293,7 +294,7 @@ fn type_name(types: &[crate::LeaveType], id: i64) -> &str {
         .find(|t| t.id == id)
         .map_or("Leave", |t| &t.name)
 }
-fn render_date(date: jiff::civil::Date) -> String {
+pub(super) fn render_date(date: jiff::civil::Date) -> String {
     bilibi_datetime::DisplayContext::anonymous().render_date(date)
 }
 pub(crate) fn dates(request: &crate::Request) -> String {

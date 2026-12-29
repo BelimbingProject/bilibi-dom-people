@@ -150,24 +150,45 @@ impl Payroll {
             )]));
         }
         if input.employee_id <= 0 {
-            return Err(PayrollError::IntakeUnavailable);
+            return Err(PayrollError::EmployeeNotFound);
         }
         let items: Vec<Item> = store::decode(run.snapshot["items"].clone())?;
         let period: Period = store::decode(run.snapshot["period"].clone())?;
         let item = items
             .iter()
             .find(|i| i.id == input.item_id)
-            .ok_or(PayrollError::IntakeUnavailable)?;
-        if date < period.starts_on
-            || date > period.ends_on
-            || !input::covers(
-                &item.effective_from,
-                item.effective_to.as_deref(),
-                &date,
-                Some(&date),
-            )
-        {
-            return Err(PayrollError::IntakeUnavailable);
+            .ok_or_else(|| {
+                PayrollError::Invalid(vec![FieldError::new(
+                    "item_id",
+                    "Choose a pay item in this run.",
+                )])
+            })?;
+        if date < period.starts_on || date > period.ends_on {
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "on_date",
+                format!(
+                    "Choose a date from {} to {}.",
+                    period.starts_on, period.ends_on
+                ),
+            )]));
+        }
+        if !input::covers(
+            &item.effective_from,
+            item.effective_to.as_deref(),
+            &date,
+            Some(&date),
+        ) {
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "on_date",
+                format!(
+                    "Choose a date from {} to {} for {}.",
+                    item.effective_from.as_str().max(&period.starts_on),
+                    item.effective_to
+                        .as_ref()
+                        .map_or(&period.ends_on, |to| to.min(&period.ends_on)),
+                    item.name
+                ),
+            )]));
         }
         if crate::time_pay::daily_time_evidence(
             &input.source_key,
@@ -175,7 +196,10 @@ impl Payroll {
             input.employee_id,
             &date,
         ) {
-            return Err(PayrollError::IntakeUnavailable);
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "source_key",
+                "Choose a reference outside the attendance import.",
+            )]));
         }
         let rates = replay::frozen_rates(&run.snapshot)?;
         let rate = replay::frozen_rate(&rates, item, input.employee_id, &date);
@@ -211,7 +235,24 @@ impl Payroll {
             .await?
             .contains_key(&input.employee_id)
         {
-            return Err(PayrollError::IntakeUnavailable);
+            let person = match self
+                .workforce
+                .directory_employee(c, scope, company, input.employee_id)
+                .await
+            {
+                Ok(read) => read.value.ok_or(PayrollError::EmployeeNotFound)?,
+                Err(bilibi_people_workforce::WorkforceError::NotFound) => {
+                    return Err(PayrollError::EmployeeNotFound)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            return Err(PayrollError::Invalid(vec![FieldError::new(
+                "employee_id",
+                format!(
+                    "Check the employment dates and status for {} ({}) on {date}.",
+                    person.employee.display_name, person.status
+                ),
+            )]));
         }
         let data = contribution_values(run_id, &input);
         self.check_intake_settlement(c, scope, company, run, std::slice::from_ref(&data))

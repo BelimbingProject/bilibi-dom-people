@@ -83,6 +83,11 @@ impl PdfOwner for DocumentOwner {
                 .frozen(client, scope, company, reference, employee)
                 .await
                 .map_err(artifact_error)?;
+            if let Some(identity) = &frozen.identity {
+                return frozen.named_pdf(identity, employee);
+            }
+            // Existing calculations have no historical names. Preserve their
+            // original rendering rather than substitute today's identities.
             let mut blocks = vec![
                 pdf::Block::Text(format!("Currency: {}", frozen.currency)),
                 pdf::Block::Text(format!("Calculation: {}", frozen.digest)),
@@ -197,10 +202,139 @@ struct FrozenResult {
     lines: Vec<Line>,
     totals: Vec<Total>,
 }
+struct Identity {
+    company: String,
+    employees: std::collections::BTreeMap<i64, (String, String)>,
+    period: crate::Period,
+    items: std::collections::BTreeMap<i64, String>,
+}
 struct Frozen {
+    identity: Option<Identity>,
     currency: String,
     digest: String,
     result: FrozenResult,
+}
+impl Frozen {
+    fn named_pdf(
+        &self,
+        identity: &Identity,
+        employee: Option<i64>,
+    ) -> artifacts::Result<pdf::Document> {
+        let name = |id: i64| {
+            identity
+                .employees
+                .get(&id)
+                .map(|(label, _)| label.clone())
+                .ok_or(artifacts::Error::InvalidDocument)
+        };
+        let period = &identity.period;
+        let title = if employee.is_some() {
+            "Payslip"
+        } else {
+            "Payroll report"
+        };
+        let mut blocks = vec![pdf::Block::Text(identity.company.clone())];
+        if let Some(id) = employee {
+            blocks.push(pdf::Block::Text(name(id)?));
+        }
+        blocks.push(pdf::Block::Text(format!(
+            "Period {}   {} to {}   Pay date {}",
+            period.code, period.starts_on, period.ends_on, period.pay_on
+        )));
+        let places = self
+            .result
+            .totals
+            .first()
+            .and_then(|t| replay::decimal(&t.net).ok())
+            .ok_or(artifacts::Error::InvalidDocument)?
+            .scale();
+        let shown = |s: &str| {
+            replay::decimal(s)
+                .map(|d| bilibi_locale::money_in_full(d, places))
+                .map_err(|_| artifacts::Error::InvalidDocument)
+        };
+        let mut rows = Vec::new();
+        for line in &self.result.lines {
+            let (item, detail) =
+                if let (Some(code), Some(wages)) = (&line.statutory_code, &line.wages) {
+                    (code.clone(), format!("Wages {}", shown(wages)?))
+                } else {
+                    let item = line
+                        .item_id
+                        .and_then(|id| identity.items.get(&id))
+                        .ok_or(artifacts::Error::InvalidDocument)?;
+                    let rate = shown(
+                        line.rate
+                            .as_deref()
+                            .ok_or(artifacts::Error::InvalidDocument)?,
+                    )?;
+                    let units = match line.hourly_minutes {
+                        Some(m) => format!("({m} min / 60)"),
+                        None => replay::decimal(
+                            line.units
+                                .as_deref()
+                                .ok_or(artifacts::Error::InvalidDocument)?,
+                        )
+                        .map_err(|_| artifacts::Error::InvalidDocument)?
+                        .normalize()
+                        .to_string(),
+                    };
+                    (item.clone(), format!("{units} x {rate}"))
+                };
+            let kind = match line.direction.as_str() {
+                "earning" => "Earning",
+                "deduction" => "Deduction",
+                "employer" => "Employer",
+                _ => return Err(artifacts::Error::InvalidDocument),
+            };
+            let mut cells = vec![
+                item,
+                kind.into(),
+                detail,
+                format!("{:>14}", shown(&line.amount)?),
+            ];
+            if employee.is_none() {
+                cells.insert(0, name(line.employee_id)?);
+            }
+            rows.push(cells);
+        }
+        let mut headers = vec![
+            "Pay item".into(),
+            "Type".into(),
+            "Calculation".into(),
+            format!("Amount ({})", self.currency),
+        ];
+        if employee.is_none() {
+            headers.insert(0, "Employee".into());
+        }
+        blocks.push(pdf::Block::Table { headers, rows });
+        let mut headers = vec![
+            "Earnings".into(),
+            "Deductions".into(),
+            "Employer".into(),
+            "Net pay".into(),
+        ];
+        if employee.is_none() {
+            headers.insert(0, "Employee".into());
+        }
+        let mut rows = Vec::new();
+        for t in &self.result.totals {
+            let mut cells = Vec::new();
+            if employee.is_none() {
+                cells.push(name(t.employee_id)?);
+            }
+            for amount in [&t.earning, &t.deduction, &t.employer, &t.net] {
+                cells.push(format!("{:>14}", shown(amount)?));
+            }
+            rows.push(cells);
+        }
+        blocks.push(pdf::Block::Table { headers, rows });
+        Ok(pdf::Document {
+            title: title.into(),
+            metadata: pdf::Metadata::default(),
+            blocks,
+        })
+    }
 }
 impl DocumentOwner {
     /// Read the frozen result and its final outcome in one snapshot.
@@ -216,7 +350,7 @@ impl DocumentOwner {
         self.authorize(client, scope, company, Operation::Read, Some(reference))
             .await?;
         let run = reference_run(reference).ok_or(PayrollError::NotFound)?;
-        let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome IN ('approved','finished')", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
+        let row = client.query_opt("SELECT r.currency,c.digest,c.snapshot->'result',c.snapshot->'company',c.snapshot->'employees',r.snapshot->'period',r.snapshot->'items' FROM people_payroll_setup_snapshots r JOIN people_payroll_calculations c ON c.tenant_id=r.tenant_id AND c.company_id=r.company_id AND c.run_id=r.id JOIN people_payroll_decisions d ON d.tenant_id=r.tenant_id AND d.company_id=r.company_id AND d.run_id=r.id WHERE r.tenant_id=$1 AND r.company_id=$2 AND r.id=$3 AND d.outcome IN ('approved','finished')", &[&scope.tenant(), &company.get(), &run]).await?.ok_or(PayrollError::NotFound)?;
         let mut result: FrozenResult =
             serde_json::from_value(row.get(2)).map_err(|_| PayrollError::InvalidDocument)?;
         match (reference.kind.as_str(), employee) {
@@ -227,7 +361,19 @@ impl DocumentOwner {
             }
             _ => return Err(PayrollError::InvalidDocument),
         }
+        let identity = if let Some(company) = row.get::<_, Option<Value>>(3) {
+            let items: Vec<crate::Item> = store::decode(row.get(6))?;
+            Some(Identity {
+                company: store::decode(company)?,
+                employees: store::decode(row.get(4))?,
+                period: store::decode(row.get(5))?,
+                items: items.into_iter().map(|item| (item.id, item.name)).collect(),
+            })
+        } else {
+            None
+        };
         Ok(Frozen {
+            identity,
             currency: row.get(0),
             digest: row.get(1),
             result,

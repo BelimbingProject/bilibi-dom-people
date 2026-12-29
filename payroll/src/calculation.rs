@@ -1,5 +1,6 @@
 //! Bilimbi Payroll.calculate, run_output and Workflow submission.
 use crate::{
+    assessment::FloorAnswer,
     replay,
     store::{self, Kind},
     *,
@@ -12,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 pub(super) struct FinishReview {
     pub expected: String,
+    pub answers: Vec<FloorAnswer>,
+    pub result: Value,
+    pub employees: Value,
     pub net: String,
     pub places: u32,
     pub scheduled: BTreeMap<String, [Decimal; 2]>,
@@ -42,6 +46,47 @@ enum Completion<'a> {
     Rejected(&'a str),
 }
 
+impl RunOutput {
+    pub(crate) fn pay(&self) -> Option<&Value> {
+        self.calculation
+            .as_ref()
+            .map(|c| &c.snapshot["result"])
+            .or_else(|| self.preview.as_ref().map(|p| &p.result))
+    }
+
+    pub(crate) fn pending_epf(&self, employee: i64) -> bool {
+        self.preview.as_ref().is_some_and(|p| {
+            p.floors.questions.contains_key(&employee) && !p.floors.answers.contains_key(&employee)
+        })
+    }
+
+    pub(crate) fn missing_pay<'a>(
+        &self,
+        employees: &'a BTreeMap<i64, String>,
+    ) -> Vec<(i64, &'a str)> {
+        let Some(preview) = &self.preview else {
+            return vec![];
+        };
+        let paid = preview.result["totals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row["earning"]
+                    .as_str()
+                    .and_then(|s| replay::decimal(s).ok())
+                    .is_some_and(|v| v > Decimal::ZERO)
+            })
+            .filter_map(|row| row["employee_id"].as_i64())
+            .collect::<std::collections::BTreeSet<_>>();
+        employees
+            .iter()
+            .filter(|(id, _)| !paid.contains(*id))
+            .map(|(&id, name)| (id, name.as_str()))
+            .collect()
+    }
+}
+
 impl Payroll {
     // Preview uses the same rates, rounding and ordered input snapshot as the
     // write. A changed contribution or company rule invalidates confirmation.
@@ -51,6 +96,7 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         run_id: i64,
+        answers: &[FloorAnswer],
     ) -> Result<FinishReview> {
         self.authorize(sql, scope, company, VIEW).await?;
         // Display projections omit private elections. Only replay the stored run.
@@ -64,12 +110,16 @@ impl Payroll {
                 .await?
             {
                 Some(calc) => {
+                    if !answers.is_empty() {
+                        return Err(PayrollError::RuleChanged);
+                    }
                     Self::require_legacy_policy(&calc, policy)?;
                     (calc.snapshot, calc.digest, calc.approval_round)
                 }
                 None => {
-                    let (snapshot, digest) =
-                        self.calculate_snapshot(sql, scope, company, &run).await?;
+                    let (snapshot, digest) = self
+                        .calculate_snapshot(sql, scope, company, &run, answers)
+                        .await?;
                     (snapshot, digest, 1)
                 }
             };
@@ -92,6 +142,9 @@ impl Payroll {
             }
         }
         Ok(FinishReview {
+            answers: answers.to_vec(),
+            result: snapshot["result"].clone(),
+            employees: snapshot["employees"].clone(),
             places: replay::decimal(&net)?.scale(),
             scheduled,
             net,
@@ -105,6 +158,7 @@ impl Payroll {
         scope: &Scope,
         company: i64,
         run: &Run,
+        answers: &[FloorAnswer],
     ) -> Result<(Value, String)> {
         let inputs: Vec<Contribution> =
             store::for_run(sql, scope, company, Kind::Contribution, run.id).await?;
@@ -112,8 +166,34 @@ impl Payroll {
             return Err(PayrollError::NoContributions);
         }
         let places = self.places(sql, scope, &run.currency).await?;
-        let result = replay::calculate(run, &inputs, places, true)?;
-        let snapshot = json!({"setup":run.snapshot,"contributions":inputs,"result":result});
+        let review = replay::calculate(run, &inputs, places, answers)?;
+        if !review.floors.complete() {
+            return Err(PayrollError::EpfMinimumBasis);
+        }
+        let mut setup = run.snapshot.clone();
+        for answer in answers {
+            setup["schedule"]["epf_floor_choices"][answer.employee_id.to_string()] =
+                json!(answer.choice);
+        }
+        // Names belong to the calculation, never to the settlement event.
+        let ids = inputs
+            .iter()
+            .map(|i| i.employee_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let employees = self
+            .workforce
+            .employment_labels(sql, scope, company, &ids)
+            .await?;
+        let employer = self
+            .workforce
+            .company(sql, scope, company)
+            .await?
+            .value
+            .ok_or(PayrollError::NotFound)?;
+        let snapshot = json!({"setup":setup,"contributions":inputs,"result":review.result,
+            "company":employer.name,"employees":employees});
         let digest = replay::digest(&snapshot);
         Ok((snapshot, digest))
     }
@@ -141,7 +221,7 @@ impl Payroll {
         }
         inputs.sort_by(|a, b| a.source_key.cmp(&b.source_key));
         let places = self.places(sql, scope, &run.currency).await?;
-        let result = replay::calculate(run, &inputs, places, false)?;
+        let result = replay::calculate(run, &inputs, places, &[])?.result;
         approved_payload(company, run, &result)?;
         Ok(())
     }
@@ -160,7 +240,7 @@ impl Payroll {
             .begin(c, scope.mutation_context("people.payroll.calculate"))
             .await?;
         let mut calculation = match self
-            .calculate_in(&mut tx, scope, company, run_id, None)
+            .calculate_in(&mut tx, scope, company, run_id, None, &[])
             .await?
         {
             Applied::Wrote(calculation) => {
@@ -182,6 +262,7 @@ impl Payroll {
         company: i64,
         run_id: i64,
         expected: Option<&str>,
+        answers: &[FloorAnswer],
     ) -> Result<Applied<Calculation>> {
         self.guard(tx, scope, company, MANAGE).await?;
         let run = store::run_for_update(tx.sql(), scope, company, run_id).await?;
@@ -199,6 +280,9 @@ impl Payroll {
             {
                 return Ok(Applied::Unchanged(previous));
             }
+            if !answers.is_empty() {
+                return Err(PayrollError::RuleChanged);
+            }
             approved_payload(company, &run, &previous.snapshot["result"])?;
             // A pre-upgrade calculation or a recalled request still needs submission.
             return self
@@ -206,7 +290,7 @@ impl Payroll {
                 .await;
         }
         let (snapshot, digest) = self
-            .calculate_snapshot(tx.sql(), scope, company, &run)
+            .calculate_snapshot(tx.sql(), scope, company, &run, answers)
             .await?;
         approved_payload(company, &run, &snapshot["result"])?;
         // Entries precede Calculation: the database stage trigger closes intake
@@ -235,6 +319,68 @@ impl Payroll {
         company: i64,
         run_id: i64,
     ) -> Result<RunOutput> {
+        self.review_output(db, scope, company, run_id, &[]).await
+    }
+
+    // A finished run already knows who it paid. Only drafts need the whole
+    // eligible roster, including staff who worked part of the period.
+    pub(super) async fn run_names(
+        &self,
+        db: &Db,
+        scope: &Scope,
+        company: i64,
+        output: &RunOutput,
+    ) -> Result<BTreeMap<i64, String>> {
+        if let Some(calc) = &output.calculation {
+            if let Some(employees) = calc.snapshot.get("employees") {
+                let labels: BTreeMap<i64, (String, String)> = store::decode(employees.clone())?;
+                return Ok(labels
+                    .into_iter()
+                    .map(|(id, (label, _))| (id, label))
+                    .collect());
+            }
+            let ids = output
+                .contributions
+                .iter()
+                .map(|c| c.employee_id)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let labels = self
+                .workforce
+                .employment_labels(
+                    &**db.get().await.map_err(Error::from)?,
+                    scope,
+                    company,
+                    &ids,
+                )
+                .await?;
+            return Ok(labels
+                .into_iter()
+                .map(|(id, (label, _))| (id, label))
+                .collect());
+        }
+        let dates = crate::time_pay::run_dates(&output.run)?;
+        Ok(self
+            .workforce
+            .working_labels(
+                &**db.get().await.map_err(Error::from)?,
+                scope,
+                company,
+                dates,
+                None,
+            )
+            .await?)
+    }
+
+    pub(super) async fn review_output(
+        &self,
+        db: &mut Db,
+        scope: &Scope,
+        company: i64,
+        run_id: i64,
+        answers: &[FloorAnswer],
+    ) -> Result<RunOutput> {
         let c = db.get_mut().await.map_err(Error::from)?;
         // Authorization refreshes account metadata, so prove access before
         // opening the read-only snapshot used for the output records.
@@ -250,6 +396,7 @@ impl Payroll {
             .await?
             .ok_or(PayrollError::NotFound)?;
         let mut output = RunOutput {
+            preview: None,
             run,
             contributions: store::for_run(&tx, scope, company, Kind::Contribution, run_id).await?,
             calculation: store::one_for_run(&tx, scope, company, Kind::Calculation, run_id).await?,
@@ -257,6 +404,15 @@ impl Payroll {
             documents: store::for_run(&tx, scope, company, Kind::Document, run_id).await?,
             entries: store::for_run(&tx, scope, company, Kind::Entry, run_id).await?,
         };
+        if output.calculation.is_none() {
+            let places = self.places(&tx, scope, &output.run.currency).await?;
+            let mut pay = replay::calculate(&output.run, &output.contributions, places, answers)?;
+            // Discard stale answers after a new line removes a shortfall.
+            pay.floors
+                .answers
+                .retain(|id, _| pay.floors.questions.contains_key(id));
+            output.preview = Some(pay);
+        }
         tx.commit().await?;
         crate::schedule::project_snapshot(&mut output.run.snapshot);
         if let Some(calculation) = &mut output.calculation {

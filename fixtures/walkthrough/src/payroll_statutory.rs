@@ -215,8 +215,8 @@ pub(super) async fn verify(
         } else {
             date(2027, month - 12, 1)
         };
-        if matches!(month, 2 | 19) {
-            let choice = if month == 19 { "monthly" } else { "actual" };
+        if month == 2 {
+            let choice = "actual";
             plans.commit(
                 db, manager, authority,
                 &change(json!({"company_id":COMPANY,"employee_id":employee_id,"choice":choice,"setting":"epf_floor","effective_on":start.to_string()})),
@@ -458,17 +458,51 @@ pub(super) async fn verify(
             }
         }
         let input = json!({"company_id":COMPANY,"run_id":run.id});
+        let mut calculate = input.clone();
+        if month == 19 {
+            let draft = registry
+                .read(db, manager, "people.payroll.run.get", &input)
+                .await
+                .map_err(fail)?;
+            if draft["result"]["epf_required"][0]["employee_id"] != employee_id
+                || draft["result"]["totals"] != json!([])
+                || !matches!(
+                    payroll.calculate(db, manager, COMPANY, run.id).await,
+                    Err(bilibi_people_payroll::PayrollError::EpfMinimumBasis)
+                )
+            {
+                return Err(fail(
+                    "missing choice must identify employee and leave the run open",
+                ));
+            }
+            calculate["epf_choices"] = json!([{"employee_id":employee_id,"choice":"monthly"}]);
+        }
         let preview = plans
             .preview(
                 db,
                 authority,
                 &[PlannedOperation {
                     key: "people.payroll.run.calculate".into(),
-                    input: input.clone(),
+                    input: calculate.clone(),
                 }],
             )
             .await
             .map_err(fail)?;
+        if month == 19 {
+            calculate["expected"] = preview["results"][0]["preview"]["result"]["expected"].clone();
+            plans
+                .commit(
+                    db,
+                    manager,
+                    authority,
+                    &[PlannedOperation {
+                        key: "people.payroll.run.calculate".into(),
+                        input: calculate,
+                    }],
+                )
+                .await
+                .map_err(fail)?;
+        }
         let calc = payroll
             .calculate(db, manager, COMPANY, run.id)
             .await
@@ -646,12 +680,15 @@ pub(super) async fn verify(
                 let text = text.replace([',', '\u{202f}', '\u{a0}'], "");
                 let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 for line in [
-                    "EPF / deduction on 3250.00: 359.00",
-                    "EPF / employer on 3250.00: 424.00",
-                    "SOCSO / deduction on 3400.00: 16.75",
-                    "SOCSO / employer on 3400.00: 58.65",
-                    "EIS / deduction on 3400.00: 6.70",
-                    "EIS / employer on 3400.00: 6.70",
+                    "Wages 3250.00",
+                    "359.00",
+                    "424.00",
+                    "Wages 3400.00",
+                    "16.75",
+                    "58.65",
+                    "6.70",
+                    "Net pay",
+                    "Pay date",
                 ] {
                     if !text.contains(line) {
                         return Err(fail(format!("missing payslip line {line}: {text}")));

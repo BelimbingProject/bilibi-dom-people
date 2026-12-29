@@ -97,6 +97,8 @@ pub(crate) struct PayslipInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CalculateInput {
+    #[serde(default)]
+    pub(crate) epf_choices: Vec<crate::assessment::FloorAnswer>,
     pub(crate) company_id: i64,
     pub(crate) run_id: i64,
     pub(crate) expected: Option<String>,
@@ -241,6 +243,7 @@ pub(crate) fn payslip_schema() -> Value {
 }
 pub(crate) fn calculate_schema() -> Value {
     let mut schema = run_schema();
+    schema["properties"]["epf_choices"] = json!({"type":"array","description":"One answer per employee listed in epf_required by people.payroll.run.get.","items":{"type":"object","required":["employee_id","choice"],"properties":{"employee_id":{"type":"integer","minimum":1},"choice":{"type":"string","enum":["monthly","actual"]}}}});
     schema["properties"]["expected"] = json!({"type":"string","maxLength":64,"description":"Copy expected from the preview to finish the run."});
     schema
 }

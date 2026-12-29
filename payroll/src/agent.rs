@@ -497,7 +497,7 @@ impl WriteHandler for PayrollWrite {
                 }
                 "calculate" => {
                     let input = parse::<CalculateInput>(value)?;
-                    json!({"run_id":input.run_id})
+                    json!({"run_id":input.run_id,"epf_choices":input.epf_choices})
                 }
                 "intake" => {
                     let input = parse::<IntakeInput>(value)?;
@@ -621,6 +621,7 @@ impl WriteHandler for PayrollWrite {
                                 scope,
                                 company_id,
                                 run.id,
+                                &parse::<CalculateInput>(value)?.epf_choices,
                             )
                             .await
                             .map_err(refusal)?;
@@ -630,6 +631,8 @@ impl WriteHandler for PayrollWrite {
                         {
                             return Err(refusal(PayrollError::RuleChanged));
                         }
+                        planned["totals"] = review.result["totals"].clone();
+                        planned["employees"] = review.employees;
                         planned["expected"] = json!(review.expected);
                         planned["requires_approval"] = json!(review.requires_approval);
                         planned["net"] = json!(review.net);
@@ -796,7 +799,14 @@ impl WriteHandler for PayrollWrite {
                         .expected
                         .ok_or_else(|| refusal(PayrollError::RuleChanged))?;
                     let row = payroll
-                        .calculate_in(tx, scope, input.company_id, input.run_id, Some(&expected))
+                        .calculate_in(
+                            tx,
+                            scope,
+                            input.company_id,
+                            input.run_id,
+                            Some(&expected),
+                            &input.epf_choices,
+                        )
                         .await
                         .map_err(refusal)?;
                     let (mut row, receipt) = saved(row, |row| row.id);

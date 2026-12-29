@@ -27,10 +27,33 @@ impl Download<Scope, Error> for DocumentDownload {
                 .read_document(request.db, request.scope, company, id)
                 .await
                 .map_err(|_| Error::NotFound)?;
+            let mut filename = format!("payroll-{}.pdf", document.metadata.id);
+            if document.metadata.reference.kind == "payslip" {
+                let c = request.db.get().await?;
+                if let Some(row) = c
+                    .query_opt(
+                        "SELECT c.snapshot #>> '{setup,period,ends_on}',
+                            c.snapshot->'employees'->(d.employee_id::text)->>1
+                       FROM people_payroll_documents d
+                       JOIN people_payroll_calculations c USING (tenant_id,company_id,run_id)
+                      WHERE d.tenant_id=$1 AND d.company_id=$2 AND d.artifact_id=$3::text::uuid
+                        AND d.kind='payslip'",
+                        &[&request.scope.tenant(), &company, &id],
+                    )
+                    .await?
+                {
+                    if let (Some(end), Some(number)) = (
+                        row.get::<_, Option<String>>(0),
+                        row.get::<_, Option<String>>(1),
+                    ) {
+                        filename = format!("payslip-{end}-{number}.pdf");
+                    }
+                }
+            }
             Ok(FileBody::attachment(
                 document.bytes,
                 "application/pdf",
-                &format!("payroll-{}.pdf", document.metadata.id),
+                &filename,
             ))
         })
     }

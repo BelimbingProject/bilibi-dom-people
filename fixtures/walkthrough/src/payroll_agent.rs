@@ -353,7 +353,7 @@ async fn run(url: &str) -> Result<()> {
     check(
         unlocked["valid"] == false
             && unlocked["results"][0]["error"]["fields"]["payroll"][0]
-                == "Lock the run before finishing payroll.",
+                == "Lock setup before you finish this run.",
         format!("expected a lock instruction, got {unlocked}"),
     )?;
 

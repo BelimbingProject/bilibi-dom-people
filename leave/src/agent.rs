@@ -142,6 +142,7 @@ inventory::submit! { Contribution::new(DEFINITIONS, "people/leave.agent", Proven
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestInput {
+    employee_id: Option<i64>,
     company_id: i64,
     request_id: Option<i64>,
     leave_type_id: Option<i64>,
@@ -153,6 +154,14 @@ struct RequestInput {
     request_key: Option<String>,
 }
 impl RequestInput {
+    fn subject(&self, action: &str) -> bilibi_agent_api::Result<Option<i64>> {
+        match (action, self.employee_id) {
+            ("book_for", Some(id)) if id > 0 => Ok(Some(id)),
+            ("book_for", _) | (_, Some(_)) => Err(Error::Invalid.into()),
+            _ => Ok(None),
+        }
+    }
+
     fn new_request(&self) -> bilibi_agent_api::Result<crate::NewRequest> {
         crate::requests::normalize(&crate::NewRequest {
             leave_type_id: self.leave_type_id.ok_or(Error::Invalid)?,
@@ -202,11 +211,16 @@ impl WriteHandler for RequestWrite {
         Box::pin(async move {
             let input: RequestInput =
                 serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
+            let employee = input.subject(self.0)?;
             bilibi_people_workforce::authorization::authorize_company_proof(
                 client,
                 scope,
                 input.company_id,
-                crate::SELF_VIEW,
+                if employee.is_some() {
+                    crate::REQUESTS_APPROVE
+                } else {
+                    crate::SELF_VIEW
+                },
             )
             .await
             .map_err(LeaveError::from)
@@ -219,18 +233,45 @@ impl WriteHandler for RequestWrite {
                 .await
                 .map_err(refusal)?
                 != 0;
-            let record = if self.0 == "submit" {
+            let record = if matches!(self.0, "submit" | "book_for") {
                 let request = input.new_request()?;
-                let summary = leave
-                    .self_summary_on(connection, scope, input.company_id, None)
+                let subject = if let Some(id) = employee {
+                    leave
+                        .check_team_employee(tx, scope, input.company_id, id)
+                        .await
+                        .map_err(refusal)?;
+                    let person = leave
+                        .current_employee(tx, scope, input.company_id, id)
+                        .await
+                        .map_err(refusal)?;
+                    Some(format!(
+                        "{} ({})",
+                        person.display_name, person.employee_number
+                    ))
+                } else {
+                    leave
+                        .workforce
+                        .authorize_self(tx, scope, input.company_id, crate::SELF_VIEW)
+                        .await
+                        .map_err(LeaveError::from)
+                        .map_err(refusal)?;
+                    None
+                };
+                let company = leave
+                    .current_company(tx, scope, input.company_id)
+                    .await
+                    .map_err(refusal)?;
+                let rules = leave
+                    .read_rules(tx, scope, &company)
                     .await
                     .map_err(refusal)?;
                 json!({
-                    "leave_year": summary.leave_year,
+                    "employee":subject,
+                    "leave_year": rules.leave_year(request.starts_on),
                     "leave_type_id": request.leave_type_id,
                     "starts_on": request.starts_on.to_string(),
                     "ends_on": request.ends_on.to_string(),
-                    "requires_approval": requires_approval,
+                    "requires_approval": employee.is_none() && requires_approval,
                 })
             } else {
                 let row = leave
@@ -265,9 +306,10 @@ impl WriteHandler for RequestWrite {
             let input: RequestInput =
                 serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
             let leave = facade()?;
-            if self.0 == "submit" {
+            let employee = input.subject(self.0)?;
+            if matches!(self.0, "submit" | "book_for") {
                 let submitted = leave
-                    .submit_request_in(tx, scope, input.company_id, &input.new_request()?)
+                    .submit_request_in(tx, scope, input.company_id, employee, &input.new_request()?)
                     .await
                     .map_err(refusal)?;
                 let mut result = json!(submitted.request);
@@ -301,18 +343,32 @@ impl WriteHandler for RequestWrite {
         })
     }
 }
-fn request_schema(submit: bool) -> Value {
-    json!({"type":"object","required":if submit{vec!["company_id","leave_type_id","starts_on","ends_on","request_key"]}else{vec!["company_id","request_id"]},"properties":{
+fn request_schema(action: &str) -> Value {
+    let submit = matches!(action, "submit" | "book_for");
+    let mut schema = json!({"type":"object","required":if submit{vec!["company_id","leave_type_id","starts_on","ends_on","request_key"]}else{vec!["company_id","request_id"]},"properties":{
         "company_id":{"type":"integer","minimum":1},"request_id":{"type":"integer","minimum":1,"description":"From people.leave.my.get."},"leave_type_id":{"type":"integer","minimum":1,"description":"leave_type.id of an active type in people.leave.my.get."},
         "starts_on":{"type":"string","format":"date"},"ends_on":{"type":"string","format":"date"},"day_part":{"type":"string","enum":["full","am","pm","hours"]},"hours":{"type":"string"},"reason":{"type":"string","maxLength":500},"request_key":{"type":"string","maxLength":160,"description":"Any new text for this request; repeat it only to retry the same one."}
-    }})
+    }});
+    if action == "book_for" {
+        schema["properties"]["employee_id"] = json!({"type":"integer","minimum":1,"description":"Working employee on your team, other than yourself."});
+        schema["required"] = json!([
+            "company_id",
+            "employee_id",
+            "leave_type_id",
+            "starts_on",
+            "ends_on",
+            "request_key"
+        ]);
+    }
+    schema
 }
 macro_rules! request_operation { ($key:literal,$title:literal,$action:literal,$cap:ident $(, say: [$($say:literal),+])?) => {
-    Operation{key:$key,title:$title,summary:$title,keywords:&["leave","request" $(, $($say),+)?],capability:crate::$cap,input:||request_schema($action=="submit"),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&RequestWrite($action)),channels:Channels::Every,step_up:&[]}
+    Operation{key:$key,title:$title,summary:$title,keywords:&["leave","request" $(, $($say),+)?],capability:crate::$cap,input:||request_schema($action),output:||json!({"type":"object"}),handler:Handler::SafeWrite(&RequestWrite($action)),channels:Channels::Every,step_up:&[]}
 }; }
 inventory::submit! { Contribution::new(DEFINITIONS,"people/leave.request_operations",Provenance{module:MODULE,source:file!(),line:line!()},&Definitions {operations:&[
     crate::agent_reads::MY,
     request_operation!("people.leave.request.submit","Book or submit a leave request","submit",SELF_VIEW, say: ["apply for leave", "book leave", "take a day off", "book a holiday or sick leave"]),
+    request_operation!("people.leave.request.book_for","Book leave for a team member","book_for",REQUESTS_APPROVE),
     request_operation!("people.leave.request.cancel","Cancel a leave request","cancel",SELF_VIEW),
     request_operation!("people.leave.request.send","Send a pre-upgrade leave request for approval","send",SELF_VIEW),
 ],guides:&[]}) }
