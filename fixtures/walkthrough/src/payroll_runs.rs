@@ -439,7 +439,9 @@ pub(super) async fn run(url: &str) -> Result<()> {
         html.contains("contribution-form")
             && html.contains("mapped-contribution-form")
             && html.contains("attendance-contribution-form")
-            && html.contains("py5_period_1"),
+            && html.contains("py5_period_1")
+            && html.contains("PY5-001")
+            && html.contains("has no pay in this run"),
     )?;
     send(db, &mut *page, &manager, json!({"type":"prepare_lock"})).await?;
     prove(
@@ -467,8 +469,16 @@ pub(super) async fn run(url: &str) -> Result<()> {
     input["input[units]"] = json!("1.234567");
     let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
-        "direct contribution accepted",
-        html.contains("Payroll action completed.") && html.contains("evidence/py5/direct"),
+        "draft shows priced line and employee total before lock",
+        html.contains("Pay line added.")
+            && html.contains("evidence/py5/direct")
+            && html.contains("Employee totals")
+            && html.contains("12.345678")
+            && html.contains("15.24")
+            && !html.contains("has no pay in this run")
+            && must(payroll.run_output(db, &manager, 1, run).await)?
+                .calculation
+                .is_none(),
     )?;
     send(db, &mut *page, &manager, input.clone()).await?;
     prove(
@@ -482,7 +492,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "replay conflict is recoverable",
-        html.contains(":replay_conflict"),
+        html.contains("Choose a different reference"),
     )?;
     for (kind, id) in [("leave", leave_type.id), ("claims", claim_type.id)] {
         input["type"] = json!("intake_mapped");
@@ -492,7 +502,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         let html = send(db, &mut *page, &manager, input.clone()).await?;
         prove(
             "mapped contribution accepted",
-            html.contains("Payroll action completed."),
+            html.contains("Pay line added."),
         )?;
     }
     input["type"] = json!("intake_attendance");
@@ -502,7 +512,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = send(db, &mut *page, &manager, input.clone()).await?;
     prove(
         "allowance contribution accepted at mapped rate",
-        html.contains("Payroll action completed.")
+        html.contains("Pay line added.")
             && must(payroll.run_output(db, &manager, 1, run).await)?
                 .contributions
                 .len()
@@ -572,7 +582,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         "exact results, digest, totals and closed intake",
         html.contains("15.24")
             && !html.contains("15.241566651426")
-            && html.contains("Replay digest:")
+            && !html.contains("Replay digest:")
             && html.contains("Employee totals")
             && !html.contains("id=\"contribution-form\""),
     )?;
@@ -614,7 +624,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
     let html = send(db, &mut *page, &manager, json!({"type":"generate_report"})).await?;
     prove(
         "report generation through page",
-        html.contains("Download PDF") && html.contains("Payroll action completed."),
+        html.contains("Download PDF") && html.contains("Report ready."),
     )?;
     send(
         db,
@@ -866,7 +876,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
             payroll
                 .intake(db, &manager, 1, run_ids[5], &final_earning)
                 .await,
-            Err(bilibi_people_payroll::PayrollError::IntakeUnavailable)
+            Err(bilibi_people_payroll::PayrollError::Invalid(_))
         ),
     )?;
     for (id, date) in [(run_ids[4], "2040-05-31"), (run_ids[5], "2040-06-01")] {

@@ -65,12 +65,28 @@ pub(crate) fn line_amount(
     }
     .ok_or(PayrollError::DecimalRange)
 }
+#[derive(Clone, Debug)]
+pub(crate) struct Preview {
+    pub result: Value,
+    pub floors: crate::assessment::Floors,
+}
+
 pub(crate) fn calculate(
     run: &Run,
     inputs: &[Contribution],
     places: Places,
-    finishing: bool,
-) -> Result<Value> {
+    answers: &[crate::assessment::FloorAnswer],
+) -> Result<Preview> {
+    let mut floors = crate::assessment::Floors::default();
+    for answer in answers {
+        if floors
+            .answers
+            .insert(answer.employee_id, answer.choice)
+            .is_some()
+        {
+            return Err(PayrollError::EpfMinimumBasis);
+        }
+    }
     let items: Vec<Item> = crate::store::decode(run.snapshot["items"].clone())?;
     let rates = frozen_rates(&run.snapshot)?;
     let mut lines = Vec::new();
@@ -100,7 +116,7 @@ pub(crate) fn calculate(
         sums[index] = add(sums[index], paid)?;
     }
     if let Some(schedule) = run.snapshot.get("schedule") {
-        crate::assessment::apply(schedule, places, &mut lines, &mut totals, finishing)?;
+        crate::assessment::apply(schedule, places, &mut lines, &mut totals, &mut floors)?;
     }
     // Sums of rounded lines, written with the currency's decimals.
     let total = |sum: Decimal| {
@@ -115,7 +131,10 @@ pub(crate) fn calculate(
             Ok(json!({"employee_id":employee,"earning":total(earning)?,"deduction":total(deduction)?,"employer":total(employer)?,"net":total(add(earning,-deduction)?)?}))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({"version":VERSION,"lines":lines,"totals":totals}))
+    Ok(Preview {
+        result: json!({"version":VERSION,"lines":lines,"totals":totals}),
+        floors,
+    })
 }
 pub(crate) fn frozen_rates(snapshot: &Value) -> Result<Vec<EmployeeRate>> {
     match snapshot.get("employee_rates") {

@@ -73,6 +73,7 @@ struct RunState {
     companies: Vec<CompanySummary>,
     runs: Option<Vec<crate::Run>>,
     output: Option<RunOutput>,
+    answers: Vec<crate::assessment::FloorAnswer>,
     can_manage: bool,
     policy: Option<i64>,
     can_time: bool,
@@ -103,6 +104,8 @@ impl RunState {
                     ("date", "Date"),
                     ("direction", "Direction"),
                     ("units", "Units"),
+                    ("rate", "Rate"),
+                    ("amount", "Amount"),
                     ("evidence", "Source"),
                     ("key", "Reference"),
                 ],
@@ -113,8 +116,7 @@ impl RunState {
                     ("employee", "Employee"),
                     ("item", "Pay item"),
                     ("direction", "Direction"),
-                    ("units", "Units"),
-                    ("rate", "Rate"),
+                    ("wages", "Wages"),
                     ("amount", "Amount"),
                 ],
             ),
@@ -124,9 +126,8 @@ impl RunState {
                     ("employee", "Employee"),
                     ("earning", "Earnings"),
                     ("deduction", "Deductions"),
-                    ("net", "Net"),
+                    ("net", "Net pay"),
                     ("employer", "Employer contribution"),
-                    ("actions", "Actions"),
                 ],
             ),
             (
@@ -147,6 +148,7 @@ impl RunState {
             companies: vec![],
             runs: None,
             output: None,
+            answers: vec![],
             can_manage: false,
             can_time: false,
             employees: Default::default(),
@@ -185,7 +187,7 @@ impl RunState {
                     self.output = self
                         .core
                         .payroll
-                        .run_output(db, scope, company, run)
+                        .review_output(db, scope, company, run, &self.answers)
                         .await
                         .ok();
                 }
@@ -197,30 +199,19 @@ impl RunState {
                             .payroll
                             .allowed(db, scope, company, bilibi_people_attendance::TIME_VIEW)
                             .await;
-                    let dates =
-                        crate::time_pay::run_dates(&output.run).map_err(|_| Error::Internal)?;
-                    let ids = if self.can_time {
-                        None
-                    } else {
-                        Some(
-                            output
-                                .contributions
-                                .iter()
-                                .map(|line| line.employee_id)
-                                .collect::<std::collections::BTreeSet<_>>()
-                                .into_iter()
-                                .collect::<Vec<_>>(),
-                        )
-                    };
+                    self.answers = output
+                        .preview
+                        .as_ref()
+                        .map(|p| p.floors.selections())
+                        .unwrap_or_default();
                     self.employees = match self
                         .core
-                        .workforce
-                        .working_labels(&**db.get().await?, scope, company, dates, ids.as_deref())
+                        .payroll
+                        .run_names(db, scope, company, output)
                         .await
                     {
                         Ok(labels) => labels,
-                        Err(bilibi_people_workforce::WorkforceError::Unauthorized) => {
-                            // Payroll access does not grant access to the workforce directory.
+                        Err(PayrollError::Unauthorized) => {
                             self.can_time = false;
                             Default::default()
                         }
@@ -289,12 +280,29 @@ impl RunState {
         match result {
             Ok(()) => {
                 self.drafts.remove(event);
-                self.flash.success("Payroll action completed.");
+                self.flash.success(match event {
+                    "intake" | "intake_mapped" | "intake_attendance" => "Pay line added.",
+                    "generate_report" => "Report ready.",
+                    "generate_payslip" => "Payslip ready.",
+                    _ => "Payroll action completed.",
+                });
             }
             Err(PayrollError::Invalid(errors)) => {
+                if let Some(error) = errors.first() {
+                    self.flash.error(&bilibi_ui::error_sentence(
+                        match error.field {
+                            "employee_id" => "Employee",
+                            "on_date" => "Date",
+                            "units" => "Units",
+                            "source_key" => "Reference",
+                            "evidence" => "Source",
+                            "item_id" => "Pay item",
+                            _ => "Pay line",
+                        },
+                        &error.message,
+                    ));
+                }
                 self.drafts.entry(event.into()).or_default().errors = errors;
-                self.flash
-                    .error("Check the contribution fields and exact decimal units.");
             }
             Err(PayrollError::Unauthorized) => self
                 .flash
@@ -330,6 +338,7 @@ impl RunState {
                     self.company_id = selected;
                     self.run_id = None;
                     self.pending = None;
+                    self.answers.clear();
                     self.drafts.clear();
                 }
                 return Ok(());
@@ -344,6 +353,7 @@ impl RunState {
                 {
                     self.run_id = selected;
                     self.pending = None;
+                    self.answers.clear();
                     self.drafts.clear();
                 }
                 return Ok(());
@@ -361,6 +371,24 @@ impl RunState {
             return Ok(());
         };
         match event.as_str() {
+            "choose_epf" => {
+                self.pending = None;
+                let choices = Draft::read(payload, "epf");
+                if let Some(pay) = self.output.as_ref().and_then(|o| o.preview.as_ref()) {
+                    for id in pay.floors.questions.keys() {
+                        if let Some((_, choice)) = crate::schedule::FLOOR_CHOICES
+                            .iter()
+                            .find(|(key, _)| *key == choices.get(&id.to_string()))
+                        {
+                            self.answers.retain(|a| a.employee_id != *id);
+                            self.answers.push(crate::assessment::FloorAnswer {
+                                employee_id: *id,
+                                choice: *choice,
+                            });
+                        }
+                    }
+                }
+            }
             "add_time" => {
                 self.pending = None;
                 match self.review_time(db, scope, company, run, payload).await {
@@ -369,6 +397,7 @@ impl RunState {
                 }
             }
             "prepare_lock" | "calculate" => {
+                let displayed = self.output.as_ref().and_then(RunOutput::pay).cloned();
                 self.load(db, scope).await?;
                 let action = match event.as_str() {
                     "prepare_lock"
@@ -386,10 +415,17 @@ impl RunState {
                         let review = self
                             .core
                             .payroll
-                            .review_finish(&tx, scope, company, output.run.id)
+                            .review_finish(&tx, scope, company, output.run.id, &self.answers)
                             .await;
                         tx.commit().await?;
                         match review {
+                            Ok(quote)
+                                if displayed.as_ref().is_some_and(|pay| pay != &quote.result)
+                                    || output.pay() != Some(&quote.result) =>
+                            {
+                                self.outcome(&event, Err(PayrollError::RuleChanged));
+                                None
+                            }
                             Ok(quote) => Some(Action::Calculate(quote)),
                             Err(e) => {
                                 self.outcome(&event, Err(e));
@@ -425,7 +461,7 @@ impl RunState {
                             ),
                             Action::Calculate(review) => (
                                 "people.payroll.run.calculate",
-                                serde_json::json!({"company_id": company, "run_id": run, "expected":review.expected}),
+                                serde_json::json!({"company_id": company, "run_id": run, "expected":review.expected,"epf_choices":review.answers}),
                             ),
                         };
                         let result = self
@@ -516,7 +552,7 @@ impl RunState {
             let employee_id = draft.id("employee_id").ok_or_else(|| {
                 PayrollError::Invalid(vec![crate::FieldError::new(
                     "employee_id",
-                    "must be a positive employee ID",
+                    "Choose an employee.",
                 )])
             })?;
             let mut value = serde_json::json!({
@@ -602,7 +638,21 @@ impl RunState {
             body.push(&render(&summary)?);
         }
         for field in fields {
-            body.push(&render(&field)?);
+            if field.kind.is_select() {
+                body.push(&render(&bilibi_ui::Combobox {
+                    id: field.id,
+                    name: field.name,
+                    label: field.label,
+                    value: field.value,
+                    options: field.options,
+                    errors: field.errors,
+                    attrs: field.attrs,
+                    wrapper_class: field.wrapper_class,
+                    ..Default::default()
+                })?);
+            } else {
+                body.push(&render(&field)?);
+            }
         }
         render(&Form {
             id,
@@ -617,6 +667,7 @@ impl RunState {
 impl LiveState<Scope, Error> for RunState {
     fn update<'a>(&'a mut self, request: LiveRequest<'a, Scope>) -> LiveFuture<'a, Error> {
         Box::pin(async move {
+            let previous = self.flash.0.clone();
             match request.input {
                 LiveInput::Event(payload) => {
                     self.event(request.db, request.scope, request.credential, payload)
@@ -627,6 +678,7 @@ impl LiveState<Scope, Error> for RunState {
                         params::positive_id(query.get("company_id").map(String::as_str));
                     self.run_id = params::positive_id(query.get("run_id").map(String::as_str));
                     self.pending = None;
+                    self.answers.clear();
                     self.drafts.clear();
                 }
                 LiveInput::Refresh => {}
@@ -641,6 +693,10 @@ impl LiveState<Scope, Error> for RunState {
             }
             Ok(LiveBody {
                 html: self.render()?,
+                notice: self.flash.0.clone().filter(|(kind, text)| {
+                    matches!(kind, StatusKind::Error)
+                        && !previous.as_ref().is_some_and(|(_, old)| old == text)
+                }),
                 query,
                 ..LiveBody::default()
             })

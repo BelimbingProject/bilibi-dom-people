@@ -14,7 +14,7 @@ struct View<'a> {
     unlocked: bool,
     calculated: bool,
     approved: bool,
-    company: Field,
+    company: bilibi_ui::Combobox,
     chooser: Html,
     runs: Html,
     facts: Html,
@@ -23,7 +23,11 @@ struct View<'a> {
     actions: Html,
     results: Html,
     totals: Html,
-    digest: String,
+    net: String,
+    missing: String,
+    epf: Html,
+    has_lines: bool,
+    has_shares: bool,
     decision: Html,
     report: Html,
     documents: Html,
@@ -42,11 +46,12 @@ impl RunState {
             unlocked: false,
             calculated: false,
             approved: false,
-            company: Field::named("company_id")
-                .id("runs-company-id")
+            company: bilibi_ui::Combobox::new("runs-company-id", "company_id")
                 .label("Company")
-                .kind(InputKind::Select)
-                .wrapper_class("mb-0")
+                .attrs(bilibi_ui::Attrs {
+                    required: true,
+                    ..Default::default()
+                })
                 .value(
                     self.company_id
                         .map_or_else(String::new, |id| id.to_string()),
@@ -65,7 +70,11 @@ impl RunState {
             actions: Html::EMPTY,
             results: Html::EMPTY,
             totals: Html::EMPTY,
-            digest: String::new(),
+            net: String::new(),
+            missing: String::new(),
+            epf: Html::EMPTY,
+            has_lines: false,
+            has_shares: false,
             decision: Html::EMPTY,
             report: Html::EMPTY,
             documents: Html::EMPTY,
@@ -78,23 +87,24 @@ impl RunState {
         };
         if let Some(runs) = &self.runs {
             let company = self.company_id.unwrap_or_default();
-            let mut select = Field::named("run_id")
-                .id("runs-run-id")
+            let select = bilibi_ui::Combobox::new("runs-run-id", "run_id")
                 .label("Run")
-                .kind(InputKind::Select)
-                .wrapper_class("mb-0")
+                .attrs(bilibi_ui::Attrs {
+                    required: true,
+                    ..Default::default()
+                })
                 .value(self.run_id.map_or_else(String::new, |id| id.to_string()))
                 .options(
                     runs.iter()
                         .map(|r| {
                             Choice::new(
-                                format!("Run #{} · period {} · {}", r.id, r.period_id, r.currency),
+                                format!("{} · {}", text(&r.snapshot["period"], "code"), r.currency),
                                 r.id.to_string(),
                             )
                         })
                         .collect(),
                 );
-            select.prompt = "Choose a run".into();
+
             view.chooser = render(&Form {
                 id: "runs-chooser",
                 event: "select_run",
@@ -132,7 +142,11 @@ impl RunState {
         }
         if let Some(output) = &self.output {
             let run = &output.run;
-            view.run_title = format!("Run #{} · {}", run.id, run.currency);
+            view.run_title = format!(
+                "{} · {}",
+                text(&run.snapshot["period"], "code"),
+                run.currency
+            );
             let period = &run.snapshot["period"];
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
@@ -142,12 +156,10 @@ impl RunState {
                 .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"));
             let mut facts = vec![
                 fact("Run", format!("#{}", run.id)),
-                fact("Period", text(period, "code")),
-                fact("From", text(period, "starts_on")),
-                fact("To", text(period, "ends_on")),
-                fact("Pay on", text(period, "pay_on")),
+                fact("From", date_label(&text(period, "starts_on"))),
+                fact("To", date_label(&text(period, "ends_on"))),
+                fact("Pay on", date_label(&text(period, "pay_on"))),
                 fact("Country", run.country.clone()),
-                fact("Currency", run.currency.clone()),
                 fact("Locked", if view.unlocked { "No" } else { "Yes" }.into()),
             ];
             if let Some(schedule) = run.snapshot.get("schedule") {
@@ -157,18 +169,89 @@ impl RunState {
                 id: "payroll-run-facts",
                 items: facts,
             })?;
+            let pay = output.pay().ok_or(Error::Internal)?;
+            let lines = array(pay, "lines");
+            let amounts: std::collections::BTreeMap<_, _> = lines
+                .iter()
+                .filter_map(|line| Some((line["id"].as_i64()?, line)))
+                .collect();
+            view.has_lines = !output.contributions.is_empty();
+            let missing = output.missing_pay(&self.employees);
+            if !missing.is_empty() {
+                let names = missing
+                    .iter()
+                    .map(|(_, name)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                view.missing = if missing.len() == 1 {
+                    format!("{names} has no pay in this run.")
+                } else {
+                    format!(
+                        "{} working employees have no pay in this run: {names}.",
+                        missing.len()
+                    )
+                };
+            }
+            if let Some(preview) = &output.preview {
+                for (&id, &(wages, minimum)) in &preview.floors.questions {
+                    let selected = match preview.floors.answers.get(&id) {
+                        Some(crate::schedule::FloorChoice::Monthly) => "monthly",
+                        Some(crate::schedule::FloorChoice::Actual) => "actual",
+                        None => "",
+                    };
+                    let employee = self.employee_label(id);
+                    if self.can_manage {
+                        let options = vec![
+                            Choice::new(
+                                format!(
+                                    "Monthly minimum · {}",
+                                    bilibi_locale::money(minimum, minimum.scale())
+                                ),
+                                "monthly",
+                            ),
+                            Choice::new(
+                                format!(
+                                    "Eligible wages · {}",
+                                    bilibi_locale::money(wages, minimum.scale())
+                                ),
+                                "actual",
+                            ),
+                        ];
+                        let group = bilibi_ui::RadioGroup::in_form("epf", &id.to_string(), options)
+                            .label(format!("EPF wages for {employee}"))
+                            .value(selected);
+                        view.epf.push(&render(&Form {
+                            id: &format!("epf-{id}"),
+                            event: "choose_epf",
+                            body: render(&group)?,
+                            actions: Html::EMPTY,
+                            change: true,
+                            class: "",
+                        })?);
+                    } else {
+                        view.epf
+                            .push(&Html::text(&format!("EPF wages needed for {employee}. ")));
+                    }
+                }
+            }
             view.contributions = self.tables["contributions"].render(
-                "Contributions",
+                "Pay lines",
                 output
                     .contributions
                     .iter()
                     .map(|c| {
+                        let line = amounts.get(&c.id).copied().unwrap_or(&Value::Null);
                         row("payroll-contribution", c.id)
+                            .slot("rate", Html::text(&quantity(&scalar(line, "rate"))))
+                            .slot(
+                                "amount",
+                                Html::text(&group_decimal(&scalar(line, "amount"))),
+                            )
                             .slot("key", Html::text(&c.source_key))
                             .slot("employee", Html::text(&self.employee_label(c.employee_id)))
                             .slot("item", Html::text(&item_code(run, c.item_id)))
-                            .slot("date", Html::text(&c.on_date))
-                            .slot("direction", Html::text(&c.direction))
+                            .slot("date", Html::text(&date_label(&c.on_date)))
+                            .slot("direction", Html::text(direction(&c.direction)))
                             .slot(
                                 "units",
                                 Html::text(&display_units(
@@ -179,7 +262,7 @@ impl RunState {
                             .slot("evidence", Html::text(&c.evidence))
                     })
                     .collect(),
-                "No contributions accepted.",
+                "Add a pay line below.",
                 "no-contributions",
             )?;
             if self.can_manage && !view.calculated {
@@ -188,7 +271,10 @@ impl RunState {
                     view.actions = action("Lock setup", "prepare_lock", "", "")?;
                 }
             }
-            if let Some(policy) = self.policy {
+            if let Some(policy) = self
+                .policy
+                .filter(|_| output.preview.as_ref().is_none_or(|p| p.floors.complete()))
+            {
                 view.actions = action(
                     if policy == 0 {
                         "Finish run"
@@ -200,52 +286,45 @@ impl RunState {
                     "",
                 )?;
             }
-            if let Some(calculation) = &output.calculation {
-                view.digest = calculation.digest.clone();
-                view.results = self.tables["results"].render(
-                    "Frozen results",
-                    array(&calculation.snapshot["result"], "lines")
-                        .iter()
-                        .enumerate()
-                        .map(|(i, line)| {
-                            let mut r = row("payroll-result-line", i as i64);
-                            for (column, key) in [
-                                ("employee", "employee_id"),
-                                ("item", "item_code"),
-                                ("direction", "direction"),
-                                ("units", "units"),
-                                ("rate", "rate"),
-                                ("amount", "amount"),
-                            ] {
-                                let raw = scalar(line, key);
-                                let text = if column == "item" && line["wages"].is_string() {
-                                    format!("{raw} on {}", group_decimal(&scalar(line, "wages")))
-                                } else if matches!(column, "units" | "rate")
-                                    && line["wages"].is_string()
-                                {
-                                    String::new()
-                                } else if column == "employee" {
-                                    self.employee_label(
-                                        line["employee_id"].as_i64().unwrap_or_default(),
-                                    )
-                                } else if column == "units" {
-                                    display_units(&raw, line["hourly_minutes"].as_i64())
-                                } else if matches!(column, "rate" | "amount") {
-                                    crate::web::group_decimal(&raw)
-                                } else {
-                                    raw
-                                };
-                                r = r.slot(column, Html::text(&text));
-                            }
-                            r
-                        })
-                        .collect(),
-                    "No result lines.",
-                    "payroll-no-results",
-                )?;
+            if view.has_lines {
+                if output.preview.as_ref().is_none_or(|p| p.floors.complete()) {
+                    let net =
+                        crate::calculation::net_pay(&pay["totals"]).map_err(|_| Error::Internal)?;
+                    view.net = format!("Net pay · {} {}", run.currency, group_decimal(&net));
+                }
+                let shares = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| {
+                        line["statutory_code"].is_string()
+                            && !output.pending_epf(line["employee_id"].as_i64().unwrap_or_default())
+                    })
+                    .map(|(i, line)| {
+                        row("payroll-result-line", i as i64)
+                            .slot(
+                                "employee",
+                                Html::text(&self.employee_label(
+                                    line["employee_id"].as_i64().unwrap_or_default(),
+                                )),
+                            )
+                            .slot("item", Html::text(&text(line, "statutory_code")))
+                            .slot("direction", Html::text(direction(&text(line, "direction"))))
+                            .slot("wages", Html::text(&group_decimal(&text(line, "wages"))))
+                            .slot("amount", Html::text(&group_decimal(&text(line, "amount"))))
+                    })
+                    .collect::<Vec<_>>();
+                view.has_shares = !shares.is_empty();
+                if view.has_shares {
+                    view.results = self.tables["results"].render(
+                        "Statutory contributions",
+                        shares,
+                        "",
+                        "payroll-no-results",
+                    )?;
+                }
                 view.totals = self.tables["totals"].render(
                     "Employee totals",
-                    array(&calculation.snapshot["result"], "totals")
+                    array(pay, "totals")
                         .iter()
                         .map(|total| {
                             let employee = total["employee_id"].as_i64().unwrap_or_default();
@@ -260,21 +339,24 @@ impl RunState {
                                 let raw = scalar(total, key);
                                 let text = if column == "employee" {
                                     self.employee_label(employee)
+                                } else if column != "earning" && output.pending_epf(employee) {
+                                    if column == "net" {
+                                        "Choose EPF wages".into()
+                                    } else {
+                                        "—".into()
+                                    }
                                 } else {
                                     crate::web::group_decimal(&raw)
                                 };
                                 r = r.slot(column, Html::text(&text));
                             }
                             if view.approved && self.can_manage {
-                                r = r.slot(
-                                    "actions",
-                                    action(
-                                        "Generate payslip",
-                                        "generate_payslip",
-                                        "employee",
-                                        &employee.to_string(),
-                                    )?,
-                                );
+                                r.actions = action(
+                                    "Generate payslip",
+                                    "generate_payslip",
+                                    "employee",
+                                    &employee.to_string(),
+                                )?;
                             }
                             Ok(r)
                         })
@@ -282,6 +364,8 @@ impl RunState {
                     "No employee totals.",
                     "payroll-no-totals",
                 )?;
+            }
+            if let Some(calculation) = &output.calculation {
                 if calculation.approval_pending {
                     let request = calculation.approval_request.ok_or(Error::Internal)?;
                     view.decision = link(
@@ -315,38 +399,44 @@ impl RunState {
                     view.report = action("Generate report PDF", "generate_report", "", "")?;
                 }
             }
-            view.documents =
-                self.tables["documents"].render(
-                    "Documents",
-                    output
-                        .documents
-                        .iter()
-                        .map(|d| {
-                            Ok(row("payroll-document", d.id)
-                                .slot("kind", Html::text(&d.kind))
-                                .slot(
-                                    "employee",
-                                    Html::text(&d.employee_id.map_or_else(
-                                        || "all employees".into(),
-                                        |id| id.to_string(),
-                                    )),
-                                )
-                                .slot(
-                                    "download",
-                                    link(
-                                        &format!(
-                                            "/people/payroll/documents/{}?company_id={}",
-                                            d.artifact_id,
-                                            self.company_id.unwrap_or_default()
-                                        ),
-                                        "Download PDF",
-                                    )?,
-                                ))
-                        })
-                        .collect::<Result<_>>()?,
-                    "No documents generated.",
-                    "payroll-no-documents",
-                )?;
+            view.documents = self.tables["documents"].render(
+                "Documents",
+                output
+                    .documents
+                    .iter()
+                    .map(|d| {
+                        Ok(row("payroll-document", d.id)
+                            .slot(
+                                "kind",
+                                Html::text(if d.kind == "payslip" {
+                                    "Payslip"
+                                } else {
+                                    "Report"
+                                }),
+                            )
+                            .slot(
+                                "employee",
+                                Html::text(&d.employee_id.map_or_else(
+                                    || "All employees".into(),
+                                    |id| self.employee_label(id),
+                                )),
+                            )
+                            .slot(
+                                "download",
+                                link(
+                                    &format!(
+                                        "/people/payroll/documents/{}?company_id={}",
+                                        d.artifact_id,
+                                        self.company_id.unwrap_or_default()
+                                    ),
+                                    "Download PDF",
+                                )?,
+                            ))
+                    })
+                    .collect::<Result<_>>()?,
+                "No documents generated.",
+                "payroll-no-documents",
+            )?;
         }
         view.render().map_err(|_| Error::Internal)
     }
@@ -381,11 +471,18 @@ impl RunState {
         ] {
             let mut section = heading("", title, "")?;
             let mut fields = vec![
-                self.field(event, "input", "source_key", "Unique contribution key")
+                self.field(event, "input", "source_key", "Pay line reference")
                     .required(),
-                self.field(event, "input", "employee_id", "Employee ID")
-                    .kind(InputKind::Number)
-                    .required(),
+                self.select(
+                    event,
+                    "input",
+                    "employee_id",
+                    "Employee",
+                    self.employees
+                        .iter()
+                        .map(|(id, name)| Choice::new(name, id.to_string()))
+                        .collect(),
+                ),
             ];
             if event == "intake" {
                 fields.push(
@@ -393,10 +490,13 @@ impl RunState {
                         event,
                         "input",
                         "item_id",
-                        "Direct pay item",
+                        "Pay item",
                         array(&output.run.snapshot, "items")
                             .iter()
-                            .map(|item| Choice::new(text(item, "code"), scalar(item, "id")))
+                            .map(|item| {
+                                Choice::new(text(item, "name"), scalar(item, "id"))
+                                    .detail(text(item, "code"))
+                            })
                             .collect(),
                     ),
                 );
@@ -431,8 +531,7 @@ impl RunState {
                 self.field(event, "input", "on_date", "Contribution date")
                     .kind(InputKind::Date)
                     .required(),
-                self.field(event, "input", "units", "Exact units")
-                    .required(),
+                self.field(event, "input", "units", "Units").required(),
             ]);
             if event != "intake_attendance" {
                 fields.push(self.select(
@@ -448,11 +547,22 @@ impl RunState {
                 ));
             }
             fields.push(
-                self.field(event, "input", "evidence", "Source evidence reference")
+                self.field(event, "input", "evidence", "Source document")
                     .required(),
             );
-            section.push(&self.form(id, event, fields, "Accept contribution")?);
-            body.push(&card(&format!("{id}-section"), section)?);
+            let form = self.form(id, event, fields, "Add pay line")?;
+            if event == "intake" {
+                section.push(&form);
+                body.push(&card(&format!("{id}-section"), section)?);
+            } else {
+                body.push(&render(&bilibi_ui::Fold {
+                    id: &format!("{id}-section"),
+                    title,
+                    summary: "",
+                    body: form,
+                    open: self.drafts.contains_key(event),
+                })?);
+            }
         }
         Ok(body)
     }
@@ -509,7 +619,7 @@ fn item_code(run: &crate::Run, id: i64) -> String {
     array(&run.snapshot, "items")
         .iter()
         .find(|i| i["id"].as_i64() == Some(id))
-        .map(|i| text(i, "code"))
+        .map(|i| text(i, "name"))
         .unwrap_or_else(|| id.to_string())
 }
 fn action(label: &str, event: &str, name: &str, value: &str) -> Result<Html> {
@@ -529,11 +639,34 @@ fn link(href: &str, label: &str) -> Result<Html> {
     })
 }
 
+fn date_label(raw: &str) -> String {
+    raw.parse().map_or_else(
+        |_| raw.to_owned(),
+        |date| bilibi_datetime::DisplayContext::anonymous().render_date(date),
+    )
+}
+
+fn quantity(raw: &str) -> String {
+    Decimal::from_str_exact(raw).map_or_else(
+        |_| group_decimal(raw),
+        |d| group_decimal(&d.normalize().to_string()),
+    )
+}
+
+fn direction(value: &str) -> &str {
+    match value {
+        "earning" => "Earning",
+        "deduction" => "Deduction",
+        "employer" => "Employer",
+        other => other,
+    }
+}
+
 fn display_units(units: &str, minutes: Option<i64>) -> String {
     match minutes {
         Some(m) if m < 60 => format!("{m} min"),
         Some(m) if m % 60 == 0 => format!("{} h", m / 60),
         Some(m) => format!("{} h {} min", m / 60, m % 60),
-        None => group_decimal(units),
+        None => quantity(units),
     }
 }

@@ -291,7 +291,7 @@ pub async fn run(url: &str) -> Result<()> {
                 },
             )
             .await,
-        |e| matches!(e, Refusal::IntakeUnavailable),
+        |e| matches!(e, Refusal::EmployeeNotFound),
     )?;
     denied(
         "unfrozen item",
@@ -307,7 +307,7 @@ pub async fn run(url: &str) -> Result<()> {
                 },
             )
             .await,
-        |e| matches!(e, Refusal::IntakeUnavailable),
+        |e| matches!(e, Refusal::Invalid(_)),
     )?;
     denied(
         "date outside run",
@@ -323,7 +323,7 @@ pub async fn run(url: &str) -> Result<()> {
                 },
             )
             .await,
-        |e| matches!(e, Refusal::IntakeUnavailable),
+        |e| matches!(e, Refusal::Invalid(_)),
     )?;
     denied(
         "missing evidence",
@@ -528,7 +528,7 @@ pub async fn run(url: &str) -> Result<()> {
                 },
             )
             .await,
-        |e| matches!(e, Refusal::IntakeUnavailable),
+        |e| matches!(e, Refusal::Invalid(_)),
     )?;
     let first_request = {
         let payroll = payroll.clone();
@@ -893,7 +893,7 @@ async fn bounds_and_pages(
                 },
             )
             .await,
-        |e| matches!(e, Refusal::IntakeUnavailable),
+        |e| matches!(e, Refusal::Invalid(_)),
     )?;
     let precision = must(
         payroll
