@@ -4,7 +4,8 @@ use bilibi_database::{Error, Result};
 use bilibi_database_pool::pool;
 use bilibi_module_registry::Services;
 use bilibi_people_leave::{
-    Leave, NewEntry, NewLeaveType, NewRequest, POLICIES_MANAGE, REQUESTS_APPROVE, SELF_VIEW,
+    Leave, NewEntry, NewLeaveType, NewPolicy, NewRequest, POLICIES_MANAGE, REQUESTS_APPROVE,
+    SELF_VIEW,
 };
 use bilibi_people_workforce::{NewEmployment, Workforce};
 use bilibi_tenancy::Authentication;
@@ -140,27 +141,43 @@ pub(super) async fn run(url: &str) -> Result<()> {
             .await
             .map_err(failed)?;
         if unit == "day" {
-            // Late in December the request falls in the next leave year,
-            // which needs its own balance.
-            if future.year() != today.year() {
-                leave
-                    .record_entry(
-                        db,
-                        &manager,
-                        1,
-                        employee.id,
-                        &NewEntry {
-                            leave_type_id: kind.id,
-                            entry_type: "opening".into(),
-                            quantity: Decimal::new(2000, 2),
-                            occurred_on: future,
-                            source: "walkthrough-pl3".into(),
-                            entry_key: format!("{code}-next-year"),
-                            note: Some("PL3 balance for the request's year".into()),
-                        },
-                    )
-                    .await
-                    .map_err(failed)?;
+            // The imported opening covers this year. Next year must be
+            // bookable even before the schedule runs, without a second import.
+            let year = i32::from(today.year());
+            let annual = Decimal::new(12, 0);
+            leave
+                .add_policy(
+                    db,
+                    &manager,
+                    1,
+                    kind.id,
+                    &NewPolicy {
+                        effective_from: jiff::civil::date(today.year(), 7, 1),
+                        entitlement: annual,
+                        carry_forward_cap: None,
+                    },
+                )
+                .await
+                .map_err(failed)?;
+            let grant = leave
+                .grant_entitlements(db, &manager, 1, year)
+                .await
+                .map_err(failed)?;
+            let next = jiff::civil::date(today.year() + 1, 1, 1);
+            let preview = leave
+                .self_summary(db, &manager, 1, Some(next))
+                .await
+                .map_err(failed)?;
+            if grant.existing != 1
+                || grant.granted != 0
+                || !preview.entries.is_empty()
+                || !preview
+                    .balances
+                    .iter()
+                    .any(|b| b.leave_type.id == kind.id && b.available == annual)
+            {
+                eprintln!("An opening was granted twice or the next entitlement was missing");
+                return Err(Error::Internal);
             }
             let mut request = NewRequest::new(kind.id, future, "pl3-browser-pending");
             request.reason = Some("PL3 approval interaction".into());

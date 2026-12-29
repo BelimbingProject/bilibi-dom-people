@@ -2,9 +2,9 @@
 //! methods and the reviewed operations both call these, so the browser and
 //! AI Connect share one capability check, company lock and audit change.
 use crate::{
-    employee_ids, input, ledger, policies, target, types, GrantCounts, Leave, LeaveError,
-    NewLeaveType, NewPolicy, RequestRules, Rules, GRANT_YEARS, REQUEST_BACKDATE_DAYS_KEY,
-    WORKING_WEEKDAYS_KEY, YEAR_START_MONTH_KEY,
+    input, ledger, policies, target, types, GrantCounts, Leave, LeaveError, NewLeaveType,
+    NewPolicy, RequestRules, Rules, GRANT_YEARS, REQUEST_BACKDATE_DAYS_KEY, WORKING_WEEKDAYS_KEY,
+    YEAR_START_MONTH_KEY,
 };
 use bilibi_database::MutationTransaction;
 use bilibi_people_workforce::FieldError;
@@ -211,73 +211,13 @@ impl Leave {
         }
         self.lock_policy(tx, scope, company_id).await?;
         let company = self.current_company(tx.sql(), scope, company_id).await?;
-        let employees = self
-            .workforce
-            .employees(tx.sql(), scope, company_id)
-            .await?
-            .require_current()
-            .map_err(|not_current| LeaveError::NotCurrent(not_current.0))?;
-        let employee_ids = employee_ids(&employees)?;
-        let tenant = scope.tenant();
-        let active: Vec<_> = types::lock_all(tx.sql(), tenant, company_id)
-            .await?
-            .into_iter()
-            .filter(|leave_type| leave_type.status == "active")
-            .collect();
         let rules = self.read_rules(tx.sql(), scope, &company).await?;
-        let (first_day, _) = rules.year_range(leave_year)?;
-        let mut counts = GrantCounts::default();
-        let mut planned = Vec::new();
-        for leave_type in &active {
-            let Some(policy) =
-                policies::effective(tx.sql(), tenant, company_id, leave_type.id, first_day).await?
-            else {
-                continue;
-            };
-            for &employee_id in &employee_ids {
-                let key = format!("entitlement:{}:{employee_id}:{leave_year}", leave_type.id);
-                if ledger::find(tx.sql(), tenant, company_id, ledger::GRANT_SOURCE, &key)
-                    .await?
-                    .is_some()
-                {
-                    counts.existing += 1;
-                } else if ledger::closed(
-                    tx.sql(),
-                    tenant,
-                    company_id,
-                    employee_id,
-                    leave_type.id,
-                    leave_year,
-                )
-                .await?
-                {
-                    counts.closed += 1;
-                } else {
-                    planned.push(ledger::NewRow {
-                        employee_id,
-                        leave_type_id: leave_type.id,
-                        leave_year,
-                        entry_type: "entitlement".into(),
-                        quantity: policy.entitlement,
-                        unit: leave_type.unit.clone(),
-                        policy_id: Some(policy.id),
-                        policy_version: Some(policy.version),
-                        occurred_on: first_day,
-                        source: ledger::GRANT_SOURCE.into(),
-                        entry_key: key,
-                        actor_user_id: scope.actor().user(),
-                        note: None,
-                    });
-                }
-            }
+        let plan = self
+            .plan_grants(tx.sql(), scope, company_id, leave_year, rules, None)
+            .await?;
+        if plan.rows.is_empty() {
+            return Ok(Applied::Unchanged(plan.counts));
         }
-        if planned.is_empty() {
-            return Ok(Applied::Unchanged(counts));
-        }
-        let wanted = planned.len();
-        let inserted = ledger::insert(tx, tenant, company_id, planned).await?;
-        counts.granted = inserted.len();
-        counts.existing += wanted - inserted.len();
-        Ok(Applied::Wrote(counts))
+        Ok(Applied::Wrote(plan.apply(tx, scope, company_id).await?))
     }
 }

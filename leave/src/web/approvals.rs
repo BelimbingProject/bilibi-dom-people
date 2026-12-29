@@ -1,14 +1,14 @@
-//! Bilimbi Leave approvals is a shortcut queue into Workflow decisions and the
-//! common request home.
-use super::{dates, quantity, render, row, type_name, unit, Core, Flash, Table};
-use crate::{LeaveType, PendingRequest, APPROVAL_MANAGE, REQUESTS_APPROVE};
+//! One team list for pending reviews and recorded leave.
+use super::{dates, render, row, type_name, Core, Flash, Table};
+use crate::{request_reads::TeamQuery, LeaveType, PendingRequest, REQUESTS_APPROVE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
 use bilibi_tenancy::Scope;
 use bilibi_ui::{
     page::{LiveBody, LiveFuture, LiveInput, LiveRequest, LiveState},
-    params, ActionLink, Button, Choice, EmptyState, FilterToolbar, Html, ToolbarControl,
+    params, ActionLink, Choice, CreateButton, EmptyState, Filter, FilterToolbar, Html, ListSpec,
+    ListState, PageCounts, Pagination, ToolbarControl,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -20,8 +20,10 @@ pub(super) struct Approvals {
     types: Vec<LeaveType>,
     user: i64,
     own_employee: Option<i64>,
-    can_manage_rules: bool,
-    approval_off: bool,
+    list: ListState,
+    total: u64,
+    draft: Option<super::booking::Draft>,
+    employees: Vec<Choice>,
     table: Table,
     flash: Flash,
     pub(super) workspace: bool,
@@ -36,8 +38,10 @@ impl Approvals {
             types: vec![],
             user: 0,
             own_employee: None,
-            can_manage_rules: false,
-            approval_off: false,
+            list: Self::list(query)?,
+            total: 0,
+            draft: None,
+            employees: vec![],
             table: Table::new(
                 "leave-approvals",
                 "approvals_grid",
@@ -46,7 +50,7 @@ impl Approvals {
                     ("type", "Leave type"),
                     ("dates", "Dates"),
                     ("quantity", "Quantity"),
-                    ("reason", "Reason"),
+                    ("status", "Status"),
                 ],
             )?,
             flash: Flash::default(),
@@ -56,8 +60,8 @@ impl Approvals {
     pub(super) async fn load(&mut self, db: &mut Db, scope: &Scope, changed: bool) -> Result<()> {
         self.user = scope.user();
         self.own_employee = None;
-        self.can_manage_rules = false;
-        self.approval_off = false;
+        self.employees.clear();
+        self.total = 0;
         {
             let client = db.get().await?;
             self.companies =
@@ -78,12 +82,32 @@ impl Approvals {
             .company_id
             .filter(|id| self.companies.iter().any(|c| c.id == *id))
         {
-            match self.core.leave.pending_requests(db, scope, company).await {
-                Ok(rows) => self.requests = rows,
+            let status = &self.list.filters["status"];
+            let mut from = self.list.filters["from"].parse::<crate::Date>().ok();
+            let mut to = self.list.filters["to"].parse::<crate::Date>().ok();
+            if status == "away" && from.is_none() && to.is_none() {
+                from = self.core.leave.today(db, scope, company).await.ok();
+                to = from.and_then(|d| d.checked_add(jiff::Span::new().days(6)).ok());
+            }
+            let query = TeamQuery {
+                status,
+                from,
+                to,
+                limit: self.list.page_size as i64,
+                offset: self.list.offset() as i64,
+            };
+            match self
+                .core
+                .leave
+                .team_requests(db, scope, company, &query)
+                .await
+            {
+                Ok((rows, total)) => {
+                    self.requests = rows;
+                    self.total = total;
+                }
                 Err(crate::LeaveError::Failed(e)) => return Err(e),
-                Err(_) => self
-                    .flash
-                    .error("Leave requests are unavailable for this company."),
+                Err(_) => self.flash.error("Choose a company you can review."),
             }
             self.types = self
                 .core
@@ -101,31 +125,151 @@ impl Approvals {
                     .await
                     .ok()
                     .flatten();
-                self.can_manage_rules =
-                    authorization::allowed(&**client, scope, company, APPROVAL_MANAGE).await;
             }
-            if self.requests.is_empty() {
-                self.approval_off = if self.can_manage_rules {
-                    matches!(
-                        self.core
-                            .leave
-                            .workflow
-                            .approval_policy(db, scope, crate::approval::CASE_KEY, company)
-                            .await,
-                        Err(Error::NotFound)
-                    )
-                } else {
-                    self.core
-                        .leave
-                        .requires_approval(db, scope, company)
-                        .await
-                        .is_ok_and(|on| !on)
-                };
+            if self.draft.is_some() {
+                self.load_editor(db, scope, company).await?;
             }
+        } else {
+            self.draft = None;
         }
         if changed {
             self.table
                 .load(&self.requests, |r| r.request.id.to_string());
+        }
+        Ok(())
+    }
+    fn list(query: &HashMap<String, String>) -> Result<ListState> {
+        let spec = ListSpec {
+            filters: std::collections::BTreeMap::from([
+                (
+                    "status".into(),
+                    Filter::one_of(
+                        &[
+                            "open",
+                            "away",
+                            "pending",
+                            "booked",
+                            "approved",
+                            "rejected",
+                            "cancelled",
+                        ],
+                        "open",
+                    ),
+                ),
+                ("from".into(), Filter::string("")),
+                ("to".into(), Filter::string("")),
+            ]),
+            omit_defaults: true,
+            ..Default::default()
+        };
+        ListState::parse(query, Arc::new(spec)).map_err(|_| Error::Internal)
+    }
+    async fn load_editor(&mut self, db: &Db, scope: &Scope, company: i64) -> Result<()> {
+        let client = db.get().await?;
+        let sql = &**client;
+        let leave = &self.core.leave;
+        let Some(draft) = self.draft.as_mut() else {
+            return Ok(());
+        };
+        let read = async {
+            authorization::authorize(sql, scope, company, REQUESTS_APPROVE).await?;
+            let team = leave.workforce.team_ids(sql, scope, company).await?;
+            let names = leave.workforce.employee_labels(sql, scope, company).await?;
+            self.employees = names
+                .into_iter()
+                .filter(|(id, _)| {
+                    self.own_employee != Some(*id)
+                        && team
+                            .as_ref()
+                            .is_none_or(|ids| ids.binary_search(id).is_ok())
+                })
+                .map(|(id, name)| Choice::new(name, id.to_string()))
+                .collect();
+            self.employees
+                .sort_by_cached_key(|c| c.label.to_lowercase());
+            let Some(id) = draft.employee() else {
+                return crate::Result::Ok(vec![]);
+            };
+            leave.check_team_employee(sql, scope, company, id).await?;
+            let target = leave.current_company(sql, scope, company).await?;
+            let rules = leave.read_rules(sql, scope, &target).await?;
+            let year = rules.leave_year(
+                draft
+                    .start()
+                    .unwrap_or(leave.today_on(sql, scope, &target).await?),
+            );
+            leave.balances_on(sql, scope, company, id, year).await
+        }
+        .await;
+        draft.preview.clear();
+        match read {
+            Ok(balances) if !balances.is_empty() => {
+                draft.preview(leave, db, scope, company, &balances).await?
+            }
+            Ok(_) => (),
+            Err(err) => {
+                super::refusal(err)?;
+                self.flash.error("Choose a current employee on your team.");
+            }
+        }
+        Ok(())
+    }
+    async fn book(
+        &mut self,
+        db: &mut Db,
+        scope: &Scope,
+        credential: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        let Some(company) = self.company_id else {
+            return Ok(());
+        };
+        if !authorization::allowed(&**db.get().await?, scope, company, REQUESTS_APPROVE).await {
+            self.draft = None;
+            self.flash.error(&bilibi_ui::forbidden("book team leave"));
+            return Ok(());
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return Ok(());
+        };
+        draft.read(payload);
+        let Some(employee) = draft.employee() else {
+            self.flash.error("Choose an employee.");
+            return Ok(());
+        };
+        let Ok(mut input) = draft.payload(company, &self.types) else {
+            self.flash
+                .error("Check the leave type, dates and duration.");
+            return Ok(());
+        };
+        input["employee_id"] = serde_json::json!(employee);
+        match self
+            .core
+            .write(
+                db,
+                scope,
+                credential,
+                "book_team",
+                "people.leave.request.book_for",
+                input,
+            )
+            .await
+        {
+            Ok(_) => {
+                self.draft = None;
+                self.list = Self::list(&HashMap::from([
+                    ("status".into(), "booked".into()),
+                    ("from".into(), super::text(payload, "request[starts_on]")),
+                    ("to".into(), super::text(payload, "request[starts_on]")),
+                ]))?;
+                self.flash.success("Leave booked.");
+            }
+            Err(crate::LeaveError::NotFound | crate::LeaveError::SelfApproval) => {
+                self.flash.error("Choose another employee on your team.")
+            }
+            Err(err) => self
+                .flash
+                .error(&super::my::self_refusal(&super::refusal(err)?)),
         }
         Ok(())
     }
@@ -165,49 +309,94 @@ impl Approvals {
                     )
                     .slot(
                         "quantity",
-                        Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
+                        Html::text(&super::booking::amount(r.quantity, &r.unit)),
                     )
-                    .slot(
-                        "reason",
-                        Html::text(r.reason.as_deref().unwrap_or_default()),
-                    );
+                    .slot("status", super::status_badge(&r.status)?);
                 flex.actions = review;
                 Ok(flex)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut empty = if self.approval_off {
-            EmptyState::missing("Approval is off for new leave requests.", "")
-        } else {
-            EmptyState::missing("No leave requests are waiting for a decision.", "")
-        };
-        if self.approval_off && self.can_manage_rules {
-            empty.action = render(&Button {
-                href: "/workflow/approval-rules",
-                body: Html::text("Approval rules"),
-                ..Button::default()
-            })?;
+        let mut controls = vec![];
+        if self.companies.len() > 1 {
+            controls.push(ToolbarControl::select(
+                "leave-queue-company-id",
+                "company_id",
+                "Company",
+                &company.to_string(),
+                self.companies
+                    .iter()
+                    .map(|c| Choice::new(&c.name, c.id.to_string()))
+                    .collect(),
+            ));
         }
-        let filters = if self.companies.len() > 1 {
-            render(&FilterToolbar::new(
-                "leave-queue-company",
-                vec![ToolbarControl::select(
-                    "leave-queue-company-id",
-                    "company_id",
-                    "Company",
-                    &self.company_id.map(|id| id.to_string()).unwrap_or_default(),
-                    self.companies
-                        .iter()
-                        .map(|c| Choice::new(&c.name, c.id.to_string()))
-                        .collect(),
-                )],
-            ))?
+        let filters = &self.list.filters;
+        controls.push(ToolbarControl::select(
+            "leave-status",
+            "status",
+            "Status",
+            &filters["status"],
+            bilibi_ui::choices(&[
+                ("Pending and upcoming", "open"),
+                (
+                    if filters["from"].is_empty() && filters["to"].is_empty() {
+                        "Who is away in the next 7 days"
+                    } else {
+                        "Who is away"
+                    },
+                    "away",
+                ),
+                ("Pending", "pending"),
+                ("Booked", "booked"),
+                ("Approved", "approved"),
+                ("Rejected", "rejected"),
+                ("Cancelled", "cancelled"),
+            ]),
+        ));
+        controls.push(ToolbarControl::date(
+            "leave-from",
+            "from",
+            "From",
+            &filters["from"],
+        ));
+        controls.push(ToolbarControl::date("leave-to", "to", "To", &filters["to"]));
+        let away = filters["status"] == "away";
+        let empty = if away && filters["from"].is_empty() && filters["to"].is_empty() {
+            "Nobody is away in the next seven days."
+        } else if away {
+            "Nobody is away on these dates."
+        } else {
+            "No matching leave requests."
+        };
+        let editor = match &self.draft {
+            Some(_) if self.employees.is_empty() => render(&EmptyState::missing(
+                "No other employees on your team.",
+                "Ask HR to check who reports to you.",
+            ))?,
+            Some(draft) => draft.render(&self.types, Some(&self.employees), "Book leave")?,
+            None => Html::EMPTY,
+        };
+        let actions = if self.types.iter().any(|t| t.status == "active") {
+            render(&CreateButton {
+                noun: "Leave",
+                event: "open_booking",
+                ..Default::default()
+            })?
         } else {
             Html::EMPTY
         };
         View {
             flash: self.flash.map(),
-            filters,
-            table: self.table.render("Pending requests", rows, empty)?,
+            actions,
+            editor,
+            filters: render(&FilterToolbar::new("leave-queue-company", controls))?,
+            table: self
+                .table
+                .render("Team leave", rows, EmptyState::missing(empty, ""))?,
+            pagination: render(&Pagination::new(
+                "leave-pagination",
+                PageCounts::new(self.list.page, self.list.page_size, self.total),
+                &self.list.spec().page_sizes,
+            ))?,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -224,29 +413,56 @@ impl LiveState<Scope, Error> for Approvals {
                 {
                     "clear-flash" => self.flash.clear(payload),
                     "approvals_grid" => self.table.event(payload)?,
+                    "open_booking" => {
+                        self.flash = Flash::default();
+                        self.draft = Some(Default::default());
+                    }
+                    "close_booking" => {
+                        self.draft = None;
+                        self.flash = Flash::default();
+                    }
+                    "preview_team" => {
+                        if let Some(draft) = &mut self.draft {
+                            draft.read(payload);
+                        }
+                    }
+                    "book_team" => {
+                        self.book(req.db, req.scope, req.credential, payload)
+                            .await?
+                    }
+                    "page" => self
+                        .list
+                        .put_page(payload.get("page").and_then(serde_json::Value::as_str)),
                     "filters" => {
-                        self.company_id = params::positive_id(
+                        let values =
                             params::form_values_checked(payload, "filters", params::FIELD_LIMIT)
-                                .map_err(bilibi_database::Error::refused)?
-                                .get("company_id")
-                                .map(String::as_str),
-                        )
+                                .map_err(Error::refused)?;
+                        if let Some(company) = values.get("company_id") {
+                            self.company_id = params::positive_id(Some(company));
+                            self.draft = None;
+                        }
+                        self.list.apply_filters(&values);
                     }
                     _ => {}
                 },
                 LiveInput::Params(query) => {
                     self.company_id =
-                        params::positive_id(query.get("company_id").map(String::as_str))
+                        params::positive_id(query.get("company_id").map(String::as_str));
+                    self.list = Self::list(query)?;
+                    self.draft = None;
                 }
                 LiveInput::Refresh => {}
             }
             self.load(req.db, req.scope, true).await?;
             Ok(LiveBody {
                 html: self.render()?,
-                query: self
-                    .company_id
-                    .map(|id| HashMap::from([("company_id".into(), id.to_string())]))
-                    .unwrap_or_default(),
+                query: {
+                    let mut q = self.list.to_params();
+                    if let Some(id) = self.company_id {
+                        q.insert("company_id".into(), id.to_string());
+                    }
+                    q
+                },
                 rows: self.requests.len(),
                 ..Default::default()
             })
@@ -257,6 +473,9 @@ impl LiveState<Scope, Error> for Approvals {
 #[template(path = "approvals.html")]
 struct View<'a> {
     flash: bilibi_ui::FlashMap<'a>,
+    actions: Html,
+    editor: Html,
+    pagination: Html,
     filters: Html,
     table: Html,
 }

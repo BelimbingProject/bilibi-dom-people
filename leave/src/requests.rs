@@ -135,13 +135,6 @@ pub(super) fn read(row: &Row) -> Result<Request> {
     })
 }
 
-struct CountedDate {
-    on_date: Date,
-    am: bool,
-    pm: bool,
-    quantity: Decimal,
-}
-
 pub(super) struct SubmittedRequest {
     pub request: Request,
     pub created: bool,
@@ -163,7 +156,7 @@ impl Leave {
             .begin(client, scope, company_id, "people.leave.submit_request")
             .await?;
         let result = self
-            .submit_request_in(&mut tx, scope, company_id, new)
+            .submit_request_in(&mut tx, scope, company_id, None, new)
             .await?;
         if result.created {
             tx.commit().await?;
@@ -172,11 +165,32 @@ impl Leave {
         }
         Ok(result.request)
     }
+    pub(super) async fn check_team_employee(
+        &self,
+        sql: &(impl tokio_postgres::GenericClient + Sync),
+        scope: &Scope,
+        company: i64,
+        employee: i64,
+    ) -> Result<()> {
+        authorization::authorize(sql, scope, company, REQUESTS_APPROVE).await?;
+        if !self
+            .workforce
+            .team_contains(sql, scope, company, employee)
+            .await?
+        {
+            return Err(LeaveError::NotFound);
+        }
+        if self.workforce.linked_employee(sql, scope, company).await? == Some(employee) {
+            return Err(LeaveError::SelfApproval);
+        }
+        Ok(())
+    }
     pub(super) async fn submit_request_in(
         &self,
         tx: &mut MutationTransaction<'_>,
         scope: &Scope,
         company_id: i64,
+        for_employee: Option<i64>,
         new: &NewRequest,
     ) -> Result<SubmittedRequest> {
         if scope.impersonator().is_some() {
@@ -185,16 +199,32 @@ impl Leave {
         crate::entries::serialize(tx.sql(), scope, company_id).await?;
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         let new = normalize(new)?;
-        let me = self
-            .workforce
-            .lock_self_employee(tx, scope, company_id, SELF_VIEW)
-            .await?;
+        let employee_id = if let Some(id) = for_employee {
+            self.check_team_employee(tx.sql(), scope, company_id, id)
+                .await?;
+            self.workforce
+                .lock_working_employee(tx, scope, company_id, id)
+                .await?;
+            if self
+                .workforce
+                .owns_employee(tx, scope, company_id, id, REQUESTS_APPROVE)
+                .await?
+            {
+                return Err(LeaveError::SelfApproval);
+            }
+            id
+        } else {
+            self.workforce
+                .lock_self_employee(tx, scope, company_id, SELF_VIEW)
+                .await?
+                .employee_id
+        };
         let tenant = scope.tenant();
         if let Some(row) = tx
             .sql()
             .query_opt(
                 &format!("SELECT {COLUMNS} FROM people_leave_applications WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND request_key=$4"),
-                &[&tenant, &company_id, &me.employee_id, &new.request_key],
+                &[&tenant, &company_id, &employee_id, &new.request_key],
             )
             .await
             .map_err(Error::from)?
@@ -205,7 +235,10 @@ impl Leave {
                 || existing.ends_on != new.ends_on
                 || existing.day_part != new.day_part
                 || existing.reason != new.reason
-                || new.hours.is_some_and(|h| h != existing.quantity)
+                || (new.hours.is_some_and(|h| h != existing.quantity) && !tx.sql().query_one(
+                    "SELECT EXISTS(SELECT 1 FROM people_leave_application_dates WHERE tenant_id=$1 AND company_id=$2 AND request_id=$3 AND quantity=$4)",
+                    &[&tenant,&company_id,&existing.id,&new.hours],
+                ).await.map_err(Error::from)?.get::<_,bool>(0))
             {
                 return Err(LeaveError::RequestKeyConflict);
             }
@@ -242,7 +275,7 @@ impl Leave {
             tx.sql(),
             tenant,
             company_id,
-            me.employee_id,
+            employee_id,
             leave_type.id,
             year,
         )
@@ -250,44 +283,15 @@ impl Leave {
         {
             return Err(LeaveError::YearClosed);
         }
-        let exceptions = self
-            .reference_data
-            .list_calendar_exceptions_on(tx.sql(), scope, company_id)
-            .await
-            .map_err(|_| LeaveError::Unavailable)?;
-        let mut days = Vec::new();
-        let mut date = new.starts_on;
-        loop {
-            if request_rules
-                .working_weekdays
-                .contains(&i32::from(date.weekday().to_monday_one_offset()))
-                && !exceptions.iter().any(|e| e.on_date == date)
-            {
-                days.push(CountedDate {
-                    on_date: date,
-                    am: new.day_part != "pm",
-                    pm: new.day_part != "am",
-                    quantity: match new.day_part.as_str() {
-                        "full" => Decimal::new(100, 2),
-                        "hours" => new.hours.ok_or(LeaveError::InvalidRequest)?,
-                        _ => Decimal::new(50, 2),
-                    },
-                });
-            }
-            if date == new.ends_on {
-                break;
-            }
-            date = date.tomorrow().map_err(|_| LeaveError::InvalidRequest)?;
-        }
-        if days.is_empty() {
-            return Err(LeaveError::NoWorkingDays);
-        }
+        let days = self
+            .count_days(tx.sql(), scope, company_id, &request_rules, &new)
+            .await?;
         for day in &days {
             if tx
                 .sql()
                 .query_opt(
                     "SELECT id FROM people_leave_application_dates WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3 AND active AND on_date=$4::text::date AND ((am AND $5) OR (pm AND $6)) LIMIT 1",
-                    &[&tenant, &company_id, &me.employee_id, &day.on_date.to_string(), &day.am, &day.pm],
+                    &[&tenant, &company_id, &employee_id, &day.on_date.to_string(), &day.am, &day.pm],
                 )
                 .await
                 .map_err(Error::from)?
@@ -296,21 +300,37 @@ impl Leave {
                 return Err(LeaveError::OverlappingRequest);
             }
         }
-        let quantity = days.iter().map(|d| d.quantity).sum();
+        let quantity: Decimal = days.iter().map(|d| d.quantity).sum();
+        let current = rules.leave_year(today);
+        let mut plan = crate::grants::Grants::default();
+        if (current..=current + 1).contains(&year) {
+            plan = self
+                .plan_grants(
+                    tx.sql(),
+                    scope,
+                    company_id,
+                    year,
+                    rules,
+                    Some(&[employee_id]),
+                )
+                .await?;
+            plan.rows.retain(|r| r.leave_type_id == leave_type.id);
+        }
+        let credit = plan.rows.first().map_or(Decimal::ZERO, |r| r.quantity);
         covered(
             tx.sql(),
             scope,
-            (company_id, me.employee_id),
+            (company_id, employee_id),
             &leave_type,
             year,
-            quantity,
+            quantity - credit,
             0,
         )
         .await?;
-        let policy = self.approval_policy_on(tx.sql(), scope, company_id).await?;
-        let employee_id = me.employee_id;
+        let direct = for_employee.is_some()
+            || self.approval_policy_on(tx.sql(), scope, company_id).await? == 0;
         let actor = scope.actor().user();
-        let direct = policy == 0;
+        plan.apply(tx, scope, company_id).await?;
         let actor_name = if direct {
             Some(self.account_name(tx.sql(), scope, actor).await?)
         } else {
@@ -402,6 +422,10 @@ impl Leave {
             .await?;
         if direct {
             write_entry(tx, scope, company_id, &request, "taken", -request.quantity).await?;
+            if for_employee.is_none() {
+                self.notify_booking(tx, scope, company_id, &request, &leave_type.name)
+                    .await?;
+            }
         } else {
             let key = format!("leave:{}:{}", request.id, request.approval_round);
             let wf_id = self

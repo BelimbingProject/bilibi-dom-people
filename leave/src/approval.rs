@@ -3,7 +3,7 @@
 use crate::{Leave, LeaveError, APPROVAL_MANAGE, MODULE, REQUESTS_APPROVE, SELF_VIEW};
 use bilibi_database::{Change, Error, MutationTransaction, Result};
 use bilibi_people_workforce::authorization;
-use bilibi_tenancy::{AccountIdentity, Authentication, Scope};
+use bilibi_tenancy::{AccountIdentity, Scope};
 use bilibi_workflow::{
     ApprovalAccess, ApprovalAdapter, ApprovalCase, ApprovalDecisionAction, ApprovalFact,
     ApprovalFactKind, ApprovalIdentities, ApprovalMode, ApprovalOutcome, ApprovalPolicy,
@@ -113,19 +113,9 @@ inventory::submit! {
     )
 }
 
-pub(super) fn bind(
-    leave: Arc<Leave>,
-    authentication: Arc<Authentication>,
-) -> bilibi_module_registry::Result<()> {
+pub(super) fn bind(leave: Arc<Leave>) -> bilibi_module_registry::Result<()> {
     let engine = leave.workflow.clone();
-    engine.bind_approval_case(
-        MODULE,
-        CASE_KEY,
-        Arc::new(Reviews {
-            leave,
-            authentication,
-        }),
-    )?;
+    engine.bind_approval_case(MODULE, CASE_KEY, Arc::new(Reviews { leave }))?;
     contracts::bind(engine)
 }
 
@@ -277,7 +267,6 @@ impl SubjectAdapter for Requests {
 
 struct Reviews {
     leave: Arc<Leave>,
-    authentication: Arc<Authentication>,
 }
 
 fn open(subject: &Subject, pending: bool) -> Result<()> {
@@ -359,8 +348,10 @@ impl Reviews {
             summary: vec![],
         })
     }
+}
 
-    async fn reaches(
+impl Leave {
+    pub(super) async fn reaches(
         &self,
         sql: &Transaction<'_>,
         scope: &Scope,
@@ -380,7 +371,6 @@ impl Reviews {
         match authorization::authorize_company(sql, &other, company, REQUESTS_APPROVE).await {
             Ok(summary) => Ok(!summary.archived
                 && self
-                    .leave
                     .workforce
                     .team_contains(sql, &other, company, employee)
                     .await
@@ -524,13 +514,17 @@ impl ApprovalAdapter for Reviews {
             }
             let mut facts = self.routing(sql, subject).await?;
             if matches!(access, ApprovalAccess::Read) {
-                if !own && subject.status != "pending" {
-                    // Decided leave records stay private to their employee; return
-                    // reviewers to the company queue instead of a 404 link.
-                    facts.url = format!("/people/leave/requests?company_id={company}");
+                let reviewer = authorization::allowed(sql, scope, company, REQUESTS_APPROVE).await
+                    && self
+                        .leave
+                        .workforce
+                        .team_contains(sql, scope, company, fact_i64(subject, "employee_id")?)
+                        .await
+                        .map_err(|e| refusal(e.into()))?;
+                if !own && !reviewer {
+                    facts.url = "/workflow/approval-rules".into();
                 }
-                let decided_by = subject.facts["decided_by"].as_i64();
-                if own || subject.status == "pending" || decided_by == Some(scope.user()) {
+                if own || reviewer {
                     facts.summary = self
                         .leave
                         .approval_summary_on(sql, scope, company, subject.id)
@@ -564,14 +558,15 @@ impl ApprovalAdapter for Reviews {
             if target != fact_i64(subject, "company")? {
                 return Ok(false);
             }
-            self.reaches(
-                sql,
-                scope,
-                target,
-                account,
-                fact_i64(subject, "employee_id")?,
-            )
-            .await
+            self.leave
+                .reaches(
+                    sql,
+                    scope,
+                    target,
+                    account,
+                    fact_i64(subject, "employee_id")?,
+                )
+                .await
         })
     }
     fn maintenance<'a>(
