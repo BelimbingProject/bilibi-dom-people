@@ -154,7 +154,14 @@ impl MyAttendance {
                     let (kind, label) = match d.status {
                         DayStatus::ReadyForReview => (BadgeKind::Success, "Ready for review"),
                         DayStatus::InProgress => (BadgeKind::Neutral, "In progress"),
-                        DayStatus::ExceptionPending => (BadgeKind::Warning, "Exception pending"),
+                        DayStatus::ExceptionPending => (
+                            BadgeKind::Warning,
+                            match d.missing_break {
+                                Some(crate::EventType::BreakIn) => "Missing break in",
+                                Some(crate::EventType::BreakOut) => "Missing break out",
+                                _ => "Exception pending",
+                            },
+                        ),
                     };
                     Ok(FlexRow::new(d.on_date.to_string())
                         .slot(
@@ -165,7 +172,14 @@ impl MyAttendance {
                             ),
                         )
                         .slot("status", render(&Badge::status(kind, label))?)
-                        .slot("minutes", Html::text(&d.worked_minutes.to_string())))
+                        .slot(
+                            "minutes",
+                            if d.status == DayStatus::ReadyForReview {
+                                Html::text(&d.worked_minutes.to_string())
+                            } else {
+                                Html::text("—")
+                            },
+                        ))
                 })
                 .collect::<Result<Vec<_>>>()?;
             view.days = self.table(
@@ -257,11 +271,7 @@ impl MyAttendance {
                 let mut item = FlexRow::new(format!("my-adjustment-{}", a.id))
                     .slot(
                         "event",
-                        Html::text(if a.event_type == "in" {
-                            "Clock in"
-                        } else {
-                            "Clock out"
-                        }),
+                        Html::text(crate::breaks::punch_label(&a.event_type)),
                     )
                     .slot("time", Html::text(&time))
                     .slot("status", render(&Badge::status(badge_kind, badge_label))?)
@@ -308,6 +318,8 @@ impl MyAttendance {
                     .options(vec![
                         Choice::new("Clock in", "in"),
                         Choice::new("Clock out", "out"),
+                        Choice::new("Break in", "break_in"),
+                        Choice::new("Break out", "break_out"),
                     ])
                     .value(
                         self.form

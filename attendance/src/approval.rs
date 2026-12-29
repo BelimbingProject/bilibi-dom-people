@@ -651,11 +651,7 @@ pub(crate) fn summary_items(
         },
         ApprovalSummary {
             label: "Clock event".into(),
-            value: if event_type == "in" {
-                "Clock in".into()
-            } else {
-                "Clock out".into()
-            },
+            value: crate::breaks::punch_label(event_type).into(),
         },
         ApprovalSummary {
             label: "Proposed time".into(),

@@ -28,7 +28,7 @@ pub(super) const MY: Operation = Operation {
     keywords: &["attendance", "my", "clock", "shift", "roster", "hours", "worked", "missed punch", "schedule"],
     capability: SELF_VIEW,
     input: || page::input(json!({})),
-    output: || page::returns("company_id, requires_approval, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}], requests [{id, event_type, proposed_at, on_date, reason, status, decided_by_name, decision_note, approval_request, approval_pending, next}] and approvers (names of people who can approve missed punches when approval is on). people.attendance.adjustment.submit records a missed punch directly when requires_approval is false, or submits to Workflow when true."),
+    output: || page::returns("company_id, requires_approval, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes, missing_break (break_in or break_out when missing)}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}], requests [{id, event_type, proposed_at, on_date, reason, status, decided_by_name, decision_note, approval_request, approval_pending, next}] and approvers (names of people who can approve missed punches when approval is on). people.attendance.adjustment.submit records a missed punch directly when requires_approval is false, or submits to Workflow when true."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],

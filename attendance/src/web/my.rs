@@ -419,9 +419,8 @@ impl MyAttendance {
                     .form
                     .get("event_type")
                     .and_then(|s| EventType::parse(s))
-                    .filter(|e| matches!(e, EventType::In | EventType::Out))
                 else {
-                    self.error("Choose clock in or out, a time, and give a reason.");
+                    self.error("Choose a punch and enter the time and reason.");
                     return Ok(true);
                 };
                 let new = NewAdjustment {
@@ -457,9 +456,7 @@ impl MyAttendance {
                             self.success("Adjustment request submitted.");
                         }
                     }
-                    Err(e) => {
-                        self.refused(e, "Choose clock in or out, a time, and give a reason.")?
-                    }
+                    Err(e) => self.refused(e, "Choose a punch and enter the time and reason.")?,
                 }
             }
             "cancel_adjustment" => {
@@ -512,6 +509,7 @@ impl MyAttendance {
             | AttendanceError::FutureTime
             | AttendanceError::OutsideWindow
             | AttendanceError::DuplicateRequest
+            | AttendanceError::UnmatchedBreak
             | AttendanceError::CompanyArchived => e.to_string(),
             AttendanceError::Unavailable(_) => {
                 "Adjustment requests are unavailable for this account.".into()

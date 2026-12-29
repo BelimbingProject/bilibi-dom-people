@@ -598,11 +598,7 @@ fn clock_text(request: &crate::AdjustmentRequest) -> String {
     let at = crate::adjustment_reads::proposed_time_text(&request.proposed_at, &request.timezone);
     format!(
         "{} at {}",
-        if request.event_type == "in" {
-            "Clock in"
-        } else {
-            "Clock out"
-        },
+        crate::breaks::punch_label(&request.event_type),
         at,
     )
 }
