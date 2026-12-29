@@ -117,6 +117,10 @@ async fn run(url: &str) -> Result<()> {
     let registry = services.get::<Registry>("base/agent_api.registry")?;
     let plans = services.get::<Plans>("base/agent_api.plans")?;
 
+    {
+        let client = bilibi_walkthrough_fixture::checking().await?;
+        crate::seat_administrator(&mut db, &services, &client).await?;
+    }
     let (admin, _) = login(&mut db, &users, "admin@example.test").await?;
     let role = {
         let client = db.get().await?;
