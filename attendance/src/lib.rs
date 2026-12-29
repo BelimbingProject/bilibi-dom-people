@@ -138,6 +138,10 @@ pub enum AttendanceError {
     ShiftUnavailable,
     #[error("Enter a valid date and time.")]
     InvalidTime,
+    #[error("Choose the first or second occurrence of this time.")]
+    RepeatedTime,
+    #[error("Enter a time before or after the clocks jump forward.")]
+    SkippedTime,
     #[error("The time cannot be in the future.")]
     FutureTime,
     #[error("That date is outside the adjustment request window.")]

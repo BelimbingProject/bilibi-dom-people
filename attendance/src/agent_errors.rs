@@ -32,6 +32,8 @@ fn from_fields(fields: BTreeMap<String, Vec<String>>) -> AttendanceError {
         AttendanceError::InvalidRules,
         AttendanceError::InvalidStatus,
         AttendanceError::InvalidTime,
+        AttendanceError::RepeatedTime,
+        AttendanceError::SkippedTime,
         AttendanceError::LocationRequired,
         AttendanceError::NotFound,
         AttendanceError::NotLinked,

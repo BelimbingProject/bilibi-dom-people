@@ -22,7 +22,7 @@
 </section>
 {% call ui::card(id="my-attendance-adjust-card") %}
 {% call ui::section_heading(id="my-attendance-adjust-heading", title=adjustment_title, description=adjustment_hint) %}{% endcall %}
-{% call forms::form(id="my-attendance-adjustment-form", event="request_adjustment", actions=submit) %}
+{% call forms::form(id="my-attendance-adjustment-form", event="adjustment_time", change=true, submit_event="request_adjustment", actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>

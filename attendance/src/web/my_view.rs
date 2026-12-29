@@ -328,6 +328,35 @@ impl MyAttendance {
                     .attr("maxlength", "500")
                     .value(value("reason")),
             ];
+            if let Ok(zone) = jiff::tz::TimeZone::get(&r.rules.timezone) {
+                match crate::adjustments::punch_time(&value("local_at"), &zone) {
+                    Ok(crate::adjustments::PunchTime::Repeated(times)) => {
+                        let mut choices = vec![Choice::new("Choose a time", "")];
+                        for (label, at) in ["First", "Second"].into_iter().zip(times) {
+                            let offset = zone.to_offset(at).to_string();
+                            let utc = bilibi_datetime::utc_offset_label(&r.rules.timezone, at)
+                                .unwrap_or_default();
+                            choices.push(Choice::new(format!("{label} ({utc})"), offset));
+                        }
+                        view.fields.insert(
+                            2,
+                            Field::in_form("adjustment", "offset")
+                                .wrapper_class("mb-0 sm:col-span-2")
+                                .label("Which occurrence?")
+                                .kind(InputKind::Select)
+                                .options(choices)
+                                .value(value("offset"))
+                                .required(),
+                        );
+                    }
+                    Err(crate::AttendanceError::SkippedTime) => {
+                        view.fields[1]
+                            .errors
+                            .push(crate::AttendanceError::SkippedTime.to_string());
+                    }
+                    _ => (),
+                }
+            }
             view.adjustment_title = if r.requires_approval {
                 "Request an adjustment"
             } else {
