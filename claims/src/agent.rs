@@ -218,7 +218,12 @@ impl WriteHandler for Write {
                         .await
                         .map_err(refusal)?;
                     let types = claims
-                        .self_open_claim_types_on(connection, scope, input.company_id)
+                        .self_open_claim_types_on(
+                            connection,
+                            scope,
+                            input.company_id,
+                            Some(request.incurred_on),
+                        )
                         .await
                         .map_err(refusal)?;
                     if !types

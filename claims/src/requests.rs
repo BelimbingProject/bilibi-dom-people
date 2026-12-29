@@ -345,7 +345,7 @@ impl Claims {
         company_id: i64,
     ) -> Result<Vec<OpenClaimType>> {
         let client = db.get().await.map_err(Error::from)?;
-        self.self_open_claim_types_on(&**client, scope, company_id)
+        self.self_open_claim_types_on(&**client, scope, company_id, None)
             .await
     }
 
@@ -354,9 +354,13 @@ impl Claims {
         client: &(impl GenericClient + Sync),
         scope: &Scope,
         company_id: i64,
+        incurred_on: Option<Date>,
     ) -> Result<Vec<OpenClaimType>> {
         let employee = self.self_employee(client, scope, company_id).await?;
-        let on_date = self.company_today(client, scope, company_id).await?;
+        let on_date = match incurred_on {
+            Some(date) => date,
+            None => self.company_today(client, scope, company_id).await?,
+        };
         let assigned = assignments::assigned_type_ids(
             client,
             scope.tenant(),

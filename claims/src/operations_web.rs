@@ -983,6 +983,7 @@ impl LiveState<Scope, Error> for Operations {
                             | "withdraw_claim"
                             | "confirm_withdraw"
                             | "cancel_withdraw"
+                            | "claim_choices"
                             | "open_types_grid"
                     ) {
                         self.submission

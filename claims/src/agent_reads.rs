@@ -38,6 +38,7 @@ pub(super) const MY: Operation = Operation {
         page::input(json!({
             "status": page::one_of(&REQUEST_STATUSES),
             "claim_type_id": page::id("Only this claim type."),
+            "incurred_on": page::date("Expense date for claim types and limits. Defaults to today."),
             "from": page::date("Only claims incurred on or after this day."),
             "to": page::date("Only claims incurred on or before this day."),
         }))
@@ -112,10 +113,20 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
             .await?;
         let id = company.id();
         let status = input["status"].as_str().unwrap_or("");
+        let incurred_on = input["incurred_on"]
+            .as_str()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| bilibi_database::Error::Invalid)?;
         let read = async {
             Ok::<_, ClaimsError>((
                 claims.self_service_employee(db, scope, id).await?,
-                claims.self_open_claim_types(db, scope, id).await?,
+                {
+                    let client = db.get().await.map_err(bilibi_database::Error::from)?;
+                    claims
+                        .self_open_claim_types_on(&**client, scope, id, incurred_on)
+                        .await?
+                },
                 claims
                     .requests(db, scope, id, false, status, None, None)
                     .await?,
