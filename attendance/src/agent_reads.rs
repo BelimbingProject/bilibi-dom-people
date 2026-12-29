@@ -28,7 +28,7 @@ pub(super) const MY: Operation = Operation {
     keywords: &["attendance", "my", "clock", "shift", "roster", "hours", "worked", "missed punch", "schedule"],
     capability: SELF_VIEW,
     input: || page::input(json!({})),
-    output: || page::returns("company_id, requires_approval, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes, missing_break (break_in or break_out when missing)}] newest first, shifts [{on_date, kind, shift_code, shift_name, starts_at, ends_at, break_minutes}], requests [{id, event_type, proposed_at, on_date, reason, status, decided_by_name, decision_note, approval_request, approval_pending, next}] and approvers (names of people who can approve missed punches when approval is on). people.attendance.adjustment.submit records a missed punch directly when requires_approval is false, or submits to Workflow when true."),
+    output: || page::returns("company_id, requires_approval, rules {timezone, self_clock_enabled, max_shift_hours, location_required, adjustment_window_days}, today, days [{on_date, status, first_in_at, last_out_at, worked_minutes, missing_break (break_in or break_out when missing)}] newest first, shifts [{on_date, kind, timezone, shift_code, shift_name, starts_at, ends_at, break_minutes}], requests [{id, event_type, proposed_at, on_date, reason, status, decided_by_name, decision_note, approval_request, approval_pending, next}] and approvers (names of people who can approve missed punches when approval is on). people.attendance.adjustment.submit records a missed punch directly when requires_approval is false, or submits to Workflow when true."),
     handler: Handler::Read(&MY_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -61,7 +61,7 @@ pub(super) const ROSTER: Operation = Operation {
         "days": {"type": "integer", "minimum": 1, "maximum": crate::MAX_ROSTER_DAYS, "description": "7 when left out."},
         "query": page::query("Part of an employee's name or number."),
     })),
-    output: || page::returns("company_id, from, to, pending (unpublished changes for employees you can schedule in these days, for people.attendance.roster.publish), truncated (true when more than 200 employees match: narrow with query), shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and employees [{employee_id, name, number, days: [{on_date, kind, shift_template_id, shift, published_kind, published_shift, pending}]}]. A day missing from days has no plan."),
+    output: || page::returns("company_id, from, to, pending (unpublished changes for employees you can schedule in these days, for people.attendance.roster.publish), truncated (true when more than 200 employees match: narrow with query), shift_templates [{id, code, name, starts_at, ends_at, break_minutes, break_window, status}] and employees [{employee_id, name, number, days: [{on_date, kind, shift_template_id, shift, published_kind, published_shift, published_starts_at, published_ends_at, published_break_minutes, published_timezone, pending}]}]. A day missing from days has no plan."),
     handler: Handler::Read(&ROSTER_READ),
     channels: Channels::Every,
     step_up: &[],
@@ -161,6 +161,7 @@ fn my<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFuture
                 json!({
                     "on_date": shift.on_date,
                     "kind": shift.kind,
+                    "timezone": shift.timezone,
                     "shift_code": shift.shift_code,
                     "shift_name": shift.shift_name,
                     "starts_at": shift.start_minute.map(crate::shifts::clock),
@@ -353,7 +354,11 @@ fn roster<'a>(db: &'a mut Db, scope: &'a Scope, input: &'a Value) -> OperationFu
                             "shift_template_id": entry.shift_template_id,
                             "shift": code(entry.shift_template_id),
                             "published_kind": entry.published_kind,
-                            "published_shift": code(entry.published_shift_template_id),
+                            "published_shift": entry.published_shift.as_ref().map(|s| &s.code),
+                            "published_starts_at": entry.published_shift.as_ref().map(ShiftTemplate::starts_at),
+                            "published_ends_at": entry.published_shift.as_ref().map(ShiftTemplate::ends_at),
+                            "published_break_minutes": entry.published_shift.as_ref().map(ShiftTemplate::break_length_minutes),
+                            "published_timezone": entry.published_timezone,
                             "pending": entry.pending(),
                         })
                     })

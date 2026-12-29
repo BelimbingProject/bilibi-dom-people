@@ -12,7 +12,7 @@ use tokio_postgres::{GenericClient, Row};
 /// One shift template: start and end as minutes past local midnight in the
 /// company's attendance time zone; an end at or before the start crosses
 /// midnight.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ShiftTemplate {
     pub id: i64,
     pub code: String,
@@ -194,7 +194,7 @@ pub(crate) fn validate(new: &NewShiftTemplate) -> std::result::Result<Valid, Vec
 
 const COLUMNS: &str = "id, code, name, start_minute, end_minute, break_minutes, break_window_start_minute, break_window_end_minute, status";
 
-pub(super) fn read(row: &Row) -> ShiftTemplate {
+fn read(row: &Row) -> ShiftTemplate {
     ShiftTemplate {
         id: row.get("id"),
         code: row.get("code"),

@@ -1,5 +1,7 @@
 //! Only time needed to pay selected employees, on the caller's transaction.
-use crate::{access, rules, shifts, Attendance, AttendanceError, DayStatus, Result, TIME_VIEW};
+use crate::{
+    workflow::decode, Attendance, AttendanceError, DayStatus, Result, ShiftTemplate, TIME_VIEW,
+};
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
@@ -43,19 +45,9 @@ impl Attendance {
         if working.len() != employees.len() {
             return Err(AttendanceError::NotFound);
         }
-        let (query, roster) = match source {
-            TimeSource::Clock => (CLOCK, None),
-            TimeSource::Roster { hourly } => {
-                let target =
-                    access::current_company(&self.workforce, client, scope, company).await?;
-                let rules = rules::read(client, &self.settings, scope, &target).await?;
-                let zone =
-                    TimeZone::get(&rules.timezone).map_err(|_| AttendanceError::InvalidRules)?;
-                (
-                    ROSTER,
-                    Some((shifts::list(client, scope, company).await?, zone, hourly)),
-                )
-            }
+        let query = match source {
+            TimeSource::Clock => CLOCK,
+            TimeSource::Roster { .. } => ROSTER,
         };
         let rows = client
             .query(
@@ -79,19 +71,17 @@ impl Attendance {
             let date = on_date.parse::<Date>().map_err(|_| Error::Internal)?;
             let payable = working[&employee_id].contains(&date);
             let mut spans = Vec::new();
-            let minutes = match &roster {
-                Some((templates, zone, hourly)) => {
-                    let template: i64 = row.get(3);
-                    let shift = templates
-                        .iter()
-                        .find(|s| s.id == template)
-                        .ok_or(Error::Internal)?;
+            let minutes = match source {
+                TimeSource::Roster { hourly } => {
+                    let shift: ShiftTemplate = decode(row.get(3))?;
+                    let zone =
+                        TimeZone::get(row.get(4)).map_err(|_| AttendanceError::InvalidRules)?;
                     let duration = shift.span_minutes();
                     // Resolve neighbours too. The hourly overlap check and the
                     // spans saved on earnings must use exactly the same instants.
-                    roster_span(date, shift.start_minute, duration, zone).map(|(start, end)| {
+                    roster_span(date, shift.start_minute, duration, &zone).map(|(start, end)| {
                         spans.push((start, end));
-                        if *hourly {
+                        if hourly {
                             intervals
                                 .entry(employee_id)
                                 .or_default()
@@ -100,7 +90,7 @@ impl Attendance {
                         duration - shift.break_length_minutes()
                     })
                 }
-                None => {
+                TimeSource::Clock => {
                     let events: Vec<String> = row.get(3);
                     let seconds: Vec<i64> = row.get(4);
                     // The stored status retains the shift limit in force when recorded.
@@ -245,7 +235,7 @@ pub(super) fn worked<'a>(
 }
 
 const ROSTER: &str =
-    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift_template_id
+    "SELECT employee_id, to_char(on_date,'YYYY-MM-DD'), id, published_shift, published_timezone
     FROM people_attendance_roster_entries
     WHERE tenant_id=$1 AND company_id=$2 AND employee_id=ANY($3) AND published_kind='shift'
       AND on_date BETWEEN $4::text::date - 1 AND $5::text::date + 1 ORDER BY employee_id,on_date";

@@ -477,7 +477,7 @@ impl Attendance {
 
     /// Rewrites a shift template's code, name, hours and break
     /// (`people.attendance.rules.manage`). Rostered days keep the template
-    /// id, so planned and published entries follow the new hours. Refused
+    /// id. Drafts follow the edit. Published hours stay fixed. Refused
     /// values are `Invalid` field errors; a template of another company or
     /// missing is `NotFound`.
     pub async fn update_shift_template(

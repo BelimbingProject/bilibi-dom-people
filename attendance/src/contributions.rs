@@ -96,6 +96,7 @@ inventory::submit! {
             ("people-attendance-006-workflow", include_str!("../migrations/006-workflow.sql")),
             ("people-attendance-007-worked-minutes", include_str!("../migrations/007-worked-minutes.sql")),
             ("people-attendance-008-break-corrections", include_str!("../migrations/008-break-corrections.sql")),
+            ("people-attendance-009-published-shifts", include_str!("../migrations/009-published-shifts.sql")),
         ],
         services: &[Service {
             id: SERVICE,

@@ -252,14 +252,36 @@ pub async fn run(url: &str) -> Result<()> {
                 .await,
         )? == 1,
     )?;
+    must(
+        "edit hours and replace the break window after publication",
+        attendance
+            .update_shift_template(
+                db,
+                &manager,
+                COMPANY,
+                shift.id,
+                &NewShiftTemplate {
+                    code: "PA2-LATE".into(),
+                    name: "Walkthrough late".into(),
+                    starts_at: jiff::civil::time(10, 0, 0, 0),
+                    ends_at: jiff::civil::time(18, 0, 0, 0),
+                    break_minutes: 15,
+                    break_window: None,
+                },
+            )
+            .await,
+    )?;
     let published = must(
         "published self roster",
         attendance.self_roster(db, &staff, COMPANY, today, 14).await,
     )?;
     check(
-        "published shift joins template",
+        "published hours and break survive template edits",
         published.len() == 1
             && published[0].shift_code.as_deref() == Some("PA2-DAY")
+            && published[0].shift_name.as_deref() == Some("Walkthrough day")
+            && published[0].start_minute == Some(480)
+            && published[0].end_minute == Some(1020)
             && published[0].break_minutes == Some(45),
     )?;
     must(

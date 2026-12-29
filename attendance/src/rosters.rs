@@ -1,7 +1,8 @@
 //! Bilimbi Attendance.Rosters: drafts and the separately published employee view.
 use crate::workflow::{action, decode, lock};
 use crate::{
-    shifts, Attendance, AttendanceError as Refusal, Result, ShiftTemplate, ROSTER_MANAGE, SELF_VIEW,
+    access, rules, shifts, Attendance, AttendanceError as Refusal, Result, ShiftTemplate,
+    ROSTER_MANAGE, SELF_VIEW,
 };
 use bilibi_database::{Change, Db, Error, MutationTransaction};
 use bilibi_tenancy::Scope;
@@ -32,6 +33,8 @@ pub struct RosterEntry {
     pub shift_template_id: Option<i64>,
     pub published_kind: Option<String>,
     pub published_shift_template_id: Option<i64>,
+    pub published_shift: Option<ShiftTemplate>,
+    pub published_timezone: Option<String>,
     pub revision: i32,
 }
 impl RosterEntry {
@@ -62,6 +65,7 @@ pub struct Roster {
 pub struct PublishedShift {
     pub on_date: String,
     pub kind: String,
+    pub timezone: Option<String>,
     pub shift_code: Option<String>,
     pub shift_name: Option<String>,
     pub start_minute: Option<i32>,
@@ -430,6 +434,11 @@ impl Attendance {
         let tenant = scope.tenant();
         let actor = scope.user();
         if count > 0 {
+            let company =
+                access::current_company(&self.workforce, tx.sql(), scope, company_id).await?;
+            let zone = rules::read(tx.sql(), &self.settings, scope, &company)
+                .await?
+                .timezone;
             tx.mutate(move |sql| {
                 Box::pin(async move {
                     let mut changes = Vec::new();
@@ -440,9 +449,12 @@ impl Attendance {
                                 .await?;
                             json!({})
                         } else {
-                            sql.query_one(PUBLISH_ENTRY, &[&tenant, &company_id, &id, &actor])
-                                .await?
-                                .get(0)
+                            sql.query_one(
+                                PUBLISH_ENTRY,
+                                &[&tenant, &company_id, &id, &actor, &zone],
+                            )
+                            .await?
+                            .get(0)
                         };
                         changes.push(Change {
                             kind: "people_attendance_roster_entry".into(),
@@ -500,11 +512,18 @@ impl Attendance {
             .map_err(Error::from)?
             .into_iter()
             .map(|row| {
-                let mut published: PublishedShift = decode(row.get(0))?;
-                if published.kind == "shift" {
-                    published.break_minutes = Some(shifts::read(&row).break_length_minutes());
-                }
-                Ok(published)
+                let shift: Option<ShiftTemplate> =
+                    row.get::<_, Option<Value>>(2).map(decode).transpose()?;
+                Ok(PublishedShift {
+                    on_date: row.get(0),
+                    kind: row.get(1),
+                    timezone: row.get(3),
+                    start_minute: shift.as_ref().map(|s| s.start_minute),
+                    end_minute: shift.as_ref().map(|s| s.end_minute),
+                    break_minutes: shift.as_ref().map(ShiftTemplate::break_length_minutes),
+                    shift_code: shift.as_ref().map(|s| s.code.clone()),
+                    shift_name: shift.map(|s| s.name),
+                })
             })
             .collect()
     }
@@ -601,18 +620,25 @@ const LOCK_PENDING: &str = concat!(
 const DELETE_PUBLISHED: &str =
     "DELETE FROM people_attendance_roster_entries WHERE tenant_id=$1 AND company_id=$2 AND id=$3";
 
-const PUBLISH_ENTRY: &str = concat!(
-    "UPDATE people_attendance_roster_entries e SET ",
-    "published_kind=kind,published_shift_template_id=shift_template_id,published_at=date_trunc('second',now()),published_by_user_id=$4,revision=CASE ",
-    "WHEN published_kind IS NULL THEN revision ELSE revision+1 END,updated_at=now() WHERE ",
-    "tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(e)",
-);
+const PUBLISH_ENTRY: &str = "
+    UPDATE people_attendance_roster_entries e SET
+      published_kind=kind, published_shift_template_id=shift_template_id,
+      published_shift=(
+        SELECT to_jsonb(s) FROM (
+          SELECT id, code, name, start_minute, end_minute, break_minutes,
+                 break_window_start_minute, break_window_end_minute, status
+          FROM people_attendance_shift_definitions
+          WHERE tenant_id=$1 AND company_id=$2 AND id=e.shift_template_id
+        ) s),
+      published_timezone=CASE WHEN kind='shift' THEN $5::text END,
+      published_at=date_trunc('second',now()), published_by_user_id=$4,
+      revision=CASE WHEN published_kind IS NULL THEN revision ELSE revision+1 END,
+      updated_at=now()
+    WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING to_jsonb(e)";
 
-const PUBLISHED_SHIFTS: &str = concat!(
-    "SELECT ",
-    "jsonb_build_object('on_date',e.on_date,'kind',e.published_kind,'shift_code',t.code,'shift_name',t.name,'start_minute',t.start_minute,'end_minute',t.end_minute), t.* ",
-    "FROM people_attendance_roster_entries e LEFT JOIN people_attendance_shift_definitions t ON ",
-    "t.id=e.published_shift_template_id AND t.tenant_id=e.tenant_id AND t.company_id=e.company_id ",
-    "WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.employee_id=$3 AND e.on_date BETWEEN ",
-    "$4::text::date AND $5::text::date AND e.published_kind IS NOT NULL ORDER BY e.on_date",
-);
+const PUBLISHED_SHIFTS: &str = "
+    SELECT to_char(on_date,'YYYY-MM-DD'), published_kind, published_shift, published_timezone
+    FROM people_attendance_roster_entries
+    WHERE tenant_id=$1 AND company_id=$2 AND employee_id=$3
+      AND on_date BETWEEN $4::text::date AND $5::text::date
+      AND published_kind IS NOT NULL ORDER BY on_date";

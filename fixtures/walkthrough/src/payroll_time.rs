@@ -168,8 +168,9 @@ pub(super) async fn prepare(
         .map_err(failure)?;
     for (at, event) in [
         ("2040-03-10T09:00:00Z", EventType::In),
-        ("2040-03-10T12:00:00Z", EventType::BreakIn),
+        // The device sends the end first. Pair by punch time in either convention.
         ("2040-03-10T12:30:00Z", EventType::BreakOut),
+        ("2040-03-10T12:00:00Z", EventType::BreakIn),
         ("2040-03-10T17:00:00Z", EventType::Out),
         // Overlaps the end of the previous night's published shift.
         ("2040-03-11T05:00:00Z", EventType::In),
@@ -320,7 +321,40 @@ async fn spring_forward(
             .await
             .map_err(failure)?;
         if day == sat {
+            // Sunday's publication must leave Saturday on its old hours and break.
+            attendance
+                .update_shift_template(
+                    db,
+                    manager,
+                    1,
+                    shift.id,
+                    &NewShiftTemplate {
+                        code: code.into(),
+                        name: code.into(),
+                        starts_at: time(23, 0, 0, 0),
+                        ends_at: time(4, 0, 0, 0),
+                        break_minutes: 30,
+                        break_window: None,
+                    },
+                )
+                .await
+                .map_err(failure)?;
             continue;
+        }
+        if code == "skipped" {
+            // The company moves after publication. Both saved days still use New York.
+            attendance
+                .put_rules(
+                    db,
+                    manager,
+                    1,
+                    &RuleChanges {
+                        timezone: Some("UTC".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(failure)?;
         }
         let jump = "2041-03-10T07:00:00Z"
             .parse::<jiff::Timestamp>()
