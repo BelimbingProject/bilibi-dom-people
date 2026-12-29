@@ -199,6 +199,13 @@ pub(super) async fn prepare(
         ("2040-09-02T09:00:40Z", EventType::BreakOut),
         ("2040-09-02T10:00:00Z", EventType::BreakIn),
         ("2040-09-02T10:00:40Z", EventType::Out),
+        // One shift of a split day, then a day with one shift, past the limit.
+        ("2040-09-03T00:00:00Z", EventType::In),
+        ("2040-09-03T13:00:00Z", EventType::Out),
+        ("2040-09-03T14:00:00Z", EventType::In),
+        ("2040-09-03T15:00:00Z", EventType::Out),
+        ("2040-09-04T00:00:00Z", EventType::In),
+        ("2040-09-04T13:00:00Z", EventType::Out),
     ] {
         attendance
             .record_clock(
@@ -211,6 +218,22 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
+    // Save days as the first-in to last-out measure did, then upgrade them.
+    // April's split day spans 20 hours, over the 12 hour limit.
+    let client = db.get().await?;
+    client
+        .execute(
+            "UPDATE people_attendance_daily_summaries
+             SET status='exception_pending', worked_minutes=0
+             WHERE employee_id=$1 AND on_date IN ('2040-04-10','2040-09-03','2040-09-04')",
+            &[&employee],
+        )
+        .await?;
+    client
+        .batch_execute(include_str!(
+            "../../../attendance/migrations/010-split-shift-days.sql"
+        ))
+        .await?;
     // A later, shorter rule must not invalidate April's completed shifts.
     attendance
         .put_rules(
@@ -234,7 +257,7 @@ pub(super) async fn prepare(
             manager,
             1,
             &[employee],
-            (date(2040, 3, 1), date(2040, 9, 2)),
+            (date(2040, 3, 1), date(2040, 9, 4)),
             TimeSource::Clock,
         )
         .await
@@ -244,6 +267,8 @@ pub(super) async fn prepare(
         (date(2040, 4, 10), Some(450)), // split overnight shift with a break
         (date(2040, 9, 1), None),
         (date(2040, 9, 2), Some(1)),
+        (date(2040, 9, 3), None),
+        (date(2040, 9, 4), None),
     ] {
         let summary = days
             .iter()
