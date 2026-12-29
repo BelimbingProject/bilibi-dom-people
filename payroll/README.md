@@ -82,7 +82,7 @@ A run freezes the rate versions effective in its period. Calculation prices each
 
 ## Pay for hours or days
 
-In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Each selected employee must have at least one eligible day.
+In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and a pay item from the run. Choose any frozen version of its code. Payroll uses the version that covers each work date and refuses the batch if a date has no matching version. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Each selected employee must have at least one eligible day.
 
 **Pay for** sets the default for the period. To mix sources, select dates under **Use punches instead** or **Use published shifts instead**. The list compares both durations for each employee and date with an alternative. A selection replaces the default for that day or adds the day if the default has no entry. Other dates use only the default. Select **Review pay** to check who, which sources, the pay item, the quantity and the total before choosing **Add permanently**.
 
@@ -98,7 +98,7 @@ Saved earning evidence identifies the source kind and basis. The contribution re
 
 ## Accept contributions and calculate
 
-Give `intake` a `NewContribution` with an employment ID, frozen item ID, company-unique `source_key`, evidence reference, date, exact units and direction. Parse units from decimal text into `rust_decimal::Decimal`. Units must be greater than zero, below `100000000000000`, and have at most six nonzero fractional places. Directions are `earning`, `deduction` and `employer`. Evidence is a nonblank reference of up to 500 characters; Payroll does not verify the underlying source or infer eligibility.
+Give `intake` a `NewContribution` with an employment ID, frozen item ID, company-unique `source_key`, evidence reference, date, exact units and direction. Payroll reserves references of the form `time:<employee ID>:<YYYY-MM-DD>` for time imports across the company. Parse units from decimal text into `rust_decimal::Decimal`. Units must be greater than zero, below `100000000000000`, and have at most six nonzero fractional places. Directions are `earning`, `deduction` and `employer`. Evidence is a nonblank reference of up to 500 characters; Payroll does not verify the underlying source or infer eligibility.
 
 New contributions require [eligible employment](../workforce/README.md#reading-on-a-callers-connection) on the contribution date. That date must also fall within both the frozen period and item version. Contributions can arrive before or after locking, until calculation. Repeating an accepted key and facts returns the original row even if employment eligibility has since changed. Different facts or another run under that key return `ReplayConflict`. Replays after calculation are refused, matching Bilimbi.
 
