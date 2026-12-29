@@ -234,7 +234,6 @@ pub(super) async fn prepare(
             "../../../attendance/migrations/010-split-shift-days.sql"
         ))
         .await?;
-    drop(client);
     // A later, shorter rule must not invalidate April's completed shifts.
     attendance
         .put_rules(
