@@ -193,10 +193,7 @@ impl Draft {
                 .value(self.value(key))
                 .wrapper_class("mb-0")
         };
-        let mut fields = vec![
-            field("starts_on", "From").kind(InputKind::Date).required(),
-            field("ends_on", "To").kind(InputKind::Date),
-        ];
+        let mut fields = Vec::new();
         if hourly {
             fields.push(
                 field("hours", "Hours")
@@ -214,6 +211,8 @@ impl Draft {
                     ])),
             );
         }
+        fields.push(field("starts_on", "From").kind(InputKind::Date).required());
+        fields.push(field("ends_on", "To").kind(InputKind::Date));
         fields.push(field("reason", "Reason").attr("maxlength", "500"));
         render(&Booking {
             event: if employees.is_some() {
@@ -234,6 +233,7 @@ impl Draft {
             }),
             kind: Combobox::new("leave-kind", "request[leave_type_id]")
                 .label("Leave type")
+                .wrapper_class("mb-0")
                 .value(selected)
                 .options(options),
             fields,
@@ -242,11 +242,11 @@ impl Draft {
         })
     }
 }
-fn amount(value: Decimal, unit: &str) -> String {
+pub(super) fn amount(value: Decimal, unit: &str) -> String {
     format!(
         "{} {unit}{}",
         value.normalize(),
-        if value == Decimal::ONE { "" } else { "s" }
+        if value.abs() == Decimal::ONE { "" } else { "s" }
     )
 }
 #[derive(askama::Template)]

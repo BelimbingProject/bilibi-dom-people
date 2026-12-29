@@ -1,5 +1,5 @@
 //! One team list for pending reviews and recorded leave.
-use super::{dates, quantity, render, row, type_name, unit, Core, Flash, Table};
+use super::{dates, render, row, type_name, Core, Flash, Table};
 use crate::{request_reads::TeamQuery, LeaveType, PendingRequest, REQUESTS_APPROVE};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -309,7 +309,7 @@ impl Approvals {
                     )
                     .slot(
                         "quantity",
-                        Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
+                        Html::text(&super::booking::amount(r.quantity, &r.unit)),
                     )
                     .slot("status", super::status_badge(&r.status)?);
                 flex.actions = review;

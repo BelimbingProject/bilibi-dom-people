@@ -204,8 +204,10 @@ impl Table {
             row.dom_id = Some(row.key.clone());
         }
         let none = rows.is_empty();
+        let has_actions = rows.iter().any(|r| !r.actions.as_str().is_empty());
         let mut table = FlexTable::new(&self.columns.id, self.columns.flex_columns(), rows)
             .sorted(self.state.sort_by.as_deref(), self.state.sort_dir);
+        table.actions = has_actions;
         table.event = self.event;
         table.caption = self.caption;
         table.zoom = self.columns.zoom;
@@ -244,6 +246,8 @@ struct Policies {
     tab: String,
     balances: balances::Balances,
     calendar: Option<String>,
+    calendar_list: bool,
+    calendar_edit: bool,
     core: Arc<Core>,
     company_id: Option<i64>,
     initialized: bool,
@@ -271,7 +275,7 @@ impl Policies {
     }
     fn tabs(&self) -> Result<Html> {
         let tabs = [
-            ("types", "Types and entitlements"),
+            ("types", "Entitlements"),
             ("balances", "Balances"),
             ("rules", "Working days"),
             ("year", "Leave year"),
@@ -304,6 +308,8 @@ impl Policies {
             balances: balances::Balances::new(query)?,
             tab: Self::tab(query),
             calendar: None,
+            calendar_list: false,
+            calendar_edit: false,
             company_id: params::positive_id(query.get("company_id").map(String::as_str)),
             initialized: false,
             companies: vec![],
@@ -328,7 +334,6 @@ impl Policies {
                     ("paid", "Paid"),
                     ("balance", "Balance"),
                     ("status", "Status"),
-                    ("actions", "Actions"),
                 ],
                 query,
             )?,
@@ -338,10 +343,10 @@ impl Policies {
                 "policies_grid",
                 &[
                     ("type", "Leave type"),
-                    ("version", "Version"),
+                    ("entitlement", "Days or hours per year"),
                     ("from", "Starts on"),
                     ("to", "Ends on"),
-                    ("entitlement", "Days or hours per year"),
+                    ("version", "Version"),
                     ("cap", "Carry-forward cap"),
                 ],
                 query,
@@ -432,6 +437,20 @@ impl Policies {
             }
             if self.tab == "rules" {
                 let client = db.get().await.map_err(Error::from)?;
+                self.calendar_list = authorization::allowed(
+                    &**client,
+                    scope,
+                    company_id,
+                    bilibi_work_calendar::LIST,
+                )
+                .await;
+                self.calendar_edit = authorization::allowed(
+                    &**client,
+                    scope,
+                    company_id,
+                    bilibi_work_calendar::MANAGE,
+                )
+                .await;
                 self.calendar = match leave.calendar_code(&**client, scope, company_id).await? {
                     Some(code) => Some(leave.calendars.check(&**client, scope, &code).await?.name),
                     None => None,
@@ -1111,11 +1130,11 @@ impl Policies {
                         "save_request_rules",
                         "backdate_days",
                         "leave-backdate-days",
-                        "Requests may start up to (days before today)",
+                        "Backdating limit in days",
                         requests.backdate_days,
                     )
                     .kind(InputKind::Number)
-                    .attr("aria-label", "Requests may start up to days before today")
+                    .attr("aria-label", "Backdating limit in days")
                     .required()
                     .attr("min", "0")
                     .attr("max", "366"),
@@ -1139,11 +1158,23 @@ impl Policies {
                     false,
                     false,
                 )?);
-                request_rules.push(&render(&Button {
-                    href: "/work-calendars",
-                    body: Html::text("Work calendars"),
-                    ..Default::default()
-                })?);
+                if self.calendar_list {
+                    request_rules.push(&render(&Button {
+                        href: "/work-calendars",
+                        body: Html::text("Work calendars"),
+                        ..Default::default()
+                    })?);
+                }
+                if let Some(target) = company.filter(|_| self.calendar_edit) {
+                    request_rules.push(&render(&Button {
+                        href: &format!(
+                            "/system/settings?company={}&search=work_calendar.default",
+                            target.id
+                        ),
+                        body: Html::text("Set default calendar"),
+                        ..Default::default()
+                    })?);
+                }
                 sections.push(card("leave-request-rules", "Request rules", request_rules)?);
             } else if self.tab == "types" {
                 let mut types = self.types_table()?;
@@ -1341,7 +1372,7 @@ impl Policies {
                     }),
                     ..Button::default()
                 })?;
-                Ok(FlexRow::new(format!("leave-type-{}", t.id))
+                let mut row = FlexRow::new(format!("leave-type-{}", t.id))
                     .slot("name", Html::text(&t.name))
                     .slot("code", Html::text(&t.code))
                     .slot(
@@ -1352,13 +1383,14 @@ impl Policies {
                     .slot(
                         "balance",
                         Html::text(if t.balance_required {
-                            "Requests need an available balance"
+                            "Required"
                         } else {
-                            "may go negative"
+                            "No limit"
                         }),
                     )
-                    .slot("status", Html::text(&t.status))
-                    .slot("actions", action))
+                    .slot("status", Html::text(&t.status));
+                row.actions = action;
+                Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
         self.types_table
@@ -1377,12 +1409,15 @@ impl Policies {
                 FlexRow::new(format!("leave-policy-{}", p.id))
                     .slot("type", Html::text(name))
                     .slot("version", Html::text(&p.version.to_string()))
-                    .slot("from", Html::text(&p.effective_from.to_string()))
+                    .slot(
+                        "from",
+                        Html::text(&crate::web::render_date(p.effective_from)),
+                    )
                     .slot(
                         "to",
                         Html::text(
                             &p.effective_to
-                                .map(|d| d.to_string())
+                                .map(crate::web::render_date)
                                 .unwrap_or_else(|| "Open".into()),
                         ),
                     )
@@ -1397,8 +1432,14 @@ impl Policies {
                     )
             })
             .collect();
-        self.policies_table
-            .render(rows, "Add a leave type before adding a policy version.")
+        self.policies_table.render(
+            rows,
+            if self.types.iter().any(|t| t.status == "active") {
+                "No entitlements yet."
+            } else {
+                "Add a leave type first."
+            },
+        )
     }
     fn skips_table(&self) -> Result<Html> {
         let rows = self

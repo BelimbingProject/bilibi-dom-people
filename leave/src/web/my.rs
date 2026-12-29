@@ -104,8 +104,8 @@ impl My {
                 &[
                     ("date", "Date"),
                     ("type", "Leave type"),
-                    ("entry", "Entry"),
                     ("quantity", "Quantity"),
+                    ("entry", "Entry"),
                     ("note", "Note"),
                 ],
             )?,
@@ -439,7 +439,7 @@ impl My {
                     .slot("type", Html::text(type_name(&types, r.leave_type_id)))
                     .slot(
                         "quantity",
-                        Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
+                        Html::text(&super::booking::amount(r.quantity, &r.unit)),
                     )
                     .slot("status", status_badge(&r.status)?)
                     .slot(
@@ -476,7 +476,7 @@ impl My {
                         )
                         .slot(
                             "quantity",
-                            Html::text(&format!("{} {}", quantity(e.quantity), unit(&e.unit))),
+                            Html::text(&super::booking::amount(e.quantity, &e.unit)),
                         )
                         .slot("note", Html::text(e.note.as_deref().unwrap_or_default()))
                 })
@@ -493,11 +493,10 @@ impl My {
                         id: "leave-cancel-confirm",
                         consequence: "Cancel this leave?",
                         detail: &format!(
-                            "{} · {} · {} {}",
+                            "{} · {} · {}",
                             type_name(&types, r.leave_type_id),
                             dates(r),
-                            quantity(r.quantity),
-                            unit(&r.unit)
+                            super::booking::amount(r.quantity, &r.unit)
                         ),
                         confirm: "Cancel leave",
                         working: "Cancelling…",

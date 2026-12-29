@@ -1,5 +1,5 @@
 //! The common leave request home, for its employee and independent approvers.
-use super::{dates, quantity, render, status_badge, unit, Core, Flash};
+use super::{dates, render, status_badge, Core, Flash};
 use crate::{PendingRequest, REQUESTS_APPROVE, SELF_VIEW};
 use askama::Template;
 use bilibi_database::{Db, Error, Result};
@@ -167,7 +167,7 @@ impl Record {
             },
             Fact {
                 title: "Quantity",
-                value: Html::text(&format!("{} {}", quantity(r.quantity), unit(&r.unit))),
+                value: Html::text(&super::booking::amount(r.quantity, &r.unit)),
                 ..Default::default()
             },
             Fact {
@@ -255,11 +255,10 @@ impl Record {
                 id: "leave-record-confirm",
                 consequence: "Cancel this leave?",
                 detail: &format!(
-                    "{} · {} · {} {}",
+                    "{} · {} · {}",
                     self.type_name,
                     dates(r),
-                    quantity(r.quantity),
-                    unit(&r.unit)
+                    super::booking::amount(r.quantity, &r.unit)
                 ),
                 confirm: "Cancel leave",
                 working: "Cancelling…",

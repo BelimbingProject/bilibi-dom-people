@@ -42,7 +42,6 @@ impl Balances {
                 ("available", "Available"),
                 ("pending", "Pending"),
                 ("unit", "Unit"),
-                ("actions", "Actions"),
             ],
             query,
         )?;
@@ -169,7 +168,7 @@ impl Balances {
                     body: Html::text("Adjust"),
                     ..Default::default()
                 })?;
-                Ok(FlexRow::new(r.key())
+                let mut row = FlexRow::new(r.key())
                     .slot("employee", Html::text(&r.name))
                     .slot("type", Html::text(&r.kind.name))
                     .slot(
@@ -181,8 +180,9 @@ impl Balances {
                         },
                     )
                     .slot("pending", Html::text(&crate::web::quantity(r.pending)))
-                    .slot("unit", Html::text(crate::web::unit(&r.kind.unit)))
-                    .slot("actions", action))
+                    .slot("unit", Html::text(crate::web::unit(&r.kind.unit)));
+                row.actions = action;
+                Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
         html.push(&self.table.render(
