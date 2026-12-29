@@ -499,7 +499,13 @@ impl Attendance {
             .await
             .map_err(Error::from)?
             .into_iter()
-            .map(|r| decode(r.get(0)))
+            .map(|row| {
+                let mut published: PublishedShift = decode(row.get(0))?;
+                if published.kind == "shift" {
+                    published.break_minutes = Some(shifts::read(&row).break_length_minutes());
+                }
+                Ok(published)
+            })
             .collect()
     }
 }
@@ -604,7 +610,7 @@ const PUBLISH_ENTRY: &str = concat!(
 
 const PUBLISHED_SHIFTS: &str = concat!(
     "SELECT ",
-    "jsonb_build_object('on_date',e.on_date,'kind',e.published_kind,'shift_code',t.code,'shift_name',t.name,'start_minute',t.start_minute,'end_minute',t.end_minute,'break_minutes',t.break_minutes) ",
+    "jsonb_build_object('on_date',e.on_date,'kind',e.published_kind,'shift_code',t.code,'shift_name',t.name,'start_minute',t.start_minute,'end_minute',t.end_minute), t.* ",
     "FROM people_attendance_roster_entries e LEFT JOIN people_attendance_shift_definitions t ON ",
     "t.id=e.published_shift_template_id AND t.tenant_id=e.tenant_id AND t.company_id=e.company_id ",
     "WHERE e.tenant_id=$1 AND e.company_id=$2 AND e.employee_id=$3 AND e.on_date BETWEEN ",

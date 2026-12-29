@@ -173,7 +173,7 @@ Use `plan_roster_entry(scope, company, employee, date, RosterValue)` to plan a s
 
 `roster(scope, company, from, days, query)` requires the same capability. It returns dates, at most 200 working employees, all templates, their entries and the planner’s pending entry count for the whole period. Search matches employee names and numbers without case sensitivity. Employees sort by name then number. `truncated` reports that more employees matched, while `RosterEntry::pending()` compares working and published values. Entries are a vector keyed by their `employee_id` and `on_date` fields.
 
-`self_roster(scope, company, from, days)` requires `people.attendance.self.view` and resolves the linked working employee on every call. It shows only published values, with the shift code, name and local times. The My attendance page requests `SELF_ROSTER_DAYS` (14); the service accepts the reference's 1 to 31 days. Draft changes and pending removals leave that employee view unchanged until published.
+`self_roster(scope, company, from, days)` requires `people.attendance.self.view` and resolves the linked working employee on every call. It shows only published values, with the shift code, name, local times and break length in minutes. A break window counts for its full duration, including across midnight. The My attendance page requests `SELF_ROSTER_DAYS` (14); the service accepts the reference's 1 to 31 days. Draft changes and pending removals leave that employee view unchanged until published.
 
 ## Missing-punch requests and self-clocking
 

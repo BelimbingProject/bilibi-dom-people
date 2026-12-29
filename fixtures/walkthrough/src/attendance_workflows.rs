@@ -203,8 +203,11 @@ pub async fn run(url: &str) -> Result<()> {
                     name: "Walkthrough day".into(),
                     starts_at: "08:00".parse().map_err(|_| Error::Invalid)?,
                     ends_at: "17:00".parse().map_err(|_| Error::Invalid)?,
-                    break_minutes: 60,
-                    break_window: None,
+                    break_minutes: 0,
+                    break_window: Some((
+                        jiff::civil::time(12, 0, 0, 0),
+                        jiff::civil::time(12, 45, 0, 0),
+                    )),
                 },
             )
             .await,
@@ -255,7 +258,9 @@ pub async fn run(url: &str) -> Result<()> {
     )?;
     check(
         "published shift joins template",
-        published.len() == 1 && published[0].shift_code.as_deref() == Some("PA2-DAY"),
+        published.len() == 1
+            && published[0].shift_code.as_deref() == Some("PA2-DAY")
+            && published[0].break_minutes == Some(45),
     )?;
     must(
         "plan published removal",

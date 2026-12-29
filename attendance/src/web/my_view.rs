@@ -193,8 +193,13 @@ impl MyAttendance {
                     let label = if s.kind == "rest" {
                         "Rest day".into()
                     } else {
+                        let pause = s
+                            .break_minutes
+                            .filter(|&n| n > 0)
+                            .map(|n| format!(" · {n} min break"))
+                            .unwrap_or_default();
                         format!(
-                            "{} ({}) {}–{}",
+                            "{} ({}) {}–{}{pause}",
                             s.shift_name.as_deref().unwrap_or(""),
                             s.shift_code.as_deref().unwrap_or(""),
                             hours(s.start_minute),
