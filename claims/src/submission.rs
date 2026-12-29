@@ -24,7 +24,6 @@ const NO_PERMISSION_ACTION: &str = "submit claims";
 struct View<'a> {
     flash: FlashMap<'a>,
     available: bool,
-    has_types: bool,
     open_types: [Html; 1],
     fields: Vec<Field>,
     possible_duplicate: bool,
@@ -120,10 +119,13 @@ impl Submission {
                 .claims
                 .self_service_employee(db, scope, company)
                 .await?;
-            let open = self
-                .claims
-                .self_open_claim_types(db, scope, company)
-                .await?;
+            let open = {
+                let client = db.get().await.map_err(Error::from)?;
+                let date = self.form.get("incurred_on").and_then(|v| v.parse().ok());
+                self.claims
+                    .self_open_claim_types_on(&**client, scope, company, date)
+                    .await?
+            };
             let requests = self.claims.self_requests(db, scope, company).await?;
             Ok::<_, ClaimsError>((employee, open, requests))
         }
@@ -169,6 +171,13 @@ impl Submission {
                 .is_some_and(|(k, _)| Some(k.name()) == payload.get("key").and_then(Value::as_str))
             {
                 self.flash = None;
+            }
+            return Ok(());
+        }
+        if kind == "claim_choices" {
+            if self.employee.is_some() {
+                self.update_form(payload);
+                self.errors.clear();
             }
             return Ok(());
         }
@@ -231,7 +240,25 @@ impl Submission {
                 self.errors.clear();
                 let expected_approval = kind == "submit_claim";
                 if kind != "confirm_record" {
-                    self.form = claim_values(payload);
+                    self.update_form(payload);
+                    let date = self.form.get("incurred_on").and_then(|v| v.parse().ok());
+                    let client = db.get().await?;
+                    match self
+                        .claims
+                        .self_open_claim_types_on(&**client, scope, company, date)
+                        .await
+                    {
+                        Ok(types) => {
+                            self.open_columns
+                                .load(&types, |t| t.claim_type.id.to_string());
+                            self.open = types;
+                        }
+                        Err(ClaimsError::Failed(error)) => return Err(error),
+                        Err(error) => {
+                            self.flash(StatusKind::Error, refusal(&error));
+                            return Ok(());
+                        }
+                    }
                 }
                 if expected_approval != self.requires_approval {
                     self.pending_record = None;
@@ -260,6 +287,10 @@ impl Submission {
                                     self.flash(StatusKind::Error, refusal(&ClaimsError::ClaimTypeUnavailable));
                                     return Ok(());
                                 };
+                                if ty.policy.currency != input.currency {
+                                    self.flash(StatusKind::Error, "Check the amount in the new currency.");
+                                    return Ok(());
+                                }
                                 let detail = format!("{} · {} · {} · {} {}", target.name,
                                     ty.claim_type.name, input.incurred_on, input.amount, input.currency);
                                 self.pending_record = Some((input, detail));
@@ -414,13 +445,12 @@ impl Submission {
         render(&View {
             flash,
             available: self.employee.is_some(),
-            has_types: !self.open.is_empty(),
             open_types: [table(
                 &self.open_columns,
                 "open_types_grid",
                 "Open claim types",
                 open_rows,
-                "No claim types are open for claims yet.",
+                "No claim types cover this date.",
                 "my-claims-no-types",
                 &self.list,
             )?],
@@ -439,17 +469,21 @@ impl Submission {
             } else {
                 "record_claim"
             },
-            submit: render(&Button {
-                id: "my-claims-submit",
-                button_type: "submit",
-                variant: ButtonVariant::Primary,
-                body: Html::text(if self.requires_approval {
-                    "Submit claim"
-                } else {
-                    "Record claim"
-                }),
-                ..Button::default()
-            })?,
+            submit: if self.open.is_empty() {
+                Html::EMPTY
+            } else {
+                render(&Button {
+                    id: "my-claims-submit",
+                    button_type: "submit",
+                    variant: ButtonVariant::Primary,
+                    body: Html::text(if self.requires_approval {
+                        "Submit claim"
+                    } else {
+                        "Record claim"
+                    }),
+                    ..Button::default()
+                })?
+            },
             errors: render(&summary)?,
             confirmation,
         })
@@ -478,37 +512,62 @@ impl Submission {
     pub(super) fn own_id(&self) -> Option<i64> {
         self.employee.as_ref().map(|e| e.id)
     }
+    fn update_form(&mut self, payload: &Value) {
+        let mut next = claim_values(payload);
+        // The date remains editable even when no policy covers it. Those
+        // replies omit the other controls, but the draft still belongs to the employee.
+        if !next.contains_key("claim_type_id") {
+            let date = next.remove("incurred_on").unwrap_or_default();
+            next = self.form.clone();
+            next.insert("incurred_on".into(), date);
+        }
+        if ["incurred_on", "claim_type_id", "amount", "receipt_number"]
+            .iter()
+            .any(|&k| next.get(k) != self.form.get(k))
+        {
+            self.possible_duplicate = false;
+            next.remove("confirm_duplicate");
+        }
+        self.pending_record = None;
+        self.form = next;
+    }
     fn fields(&self) -> Vec<Field> {
         let value = |key: &str| self.form.get(key).cloned().unwrap_or_default();
-        let types: Vec<_> = self
+        let mut types: Vec<_> = self
             .open
             .iter()
             .map(|t| (t.claim_type.name.clone(), t.claim_type.id.to_string()))
             .collect();
-        let mut currencies = Vec::new();
-        for t in &self.open {
-            let c = (t.policy.currency.clone(), t.policy.currency.clone());
-            if !currencies.contains(&c) {
-                currencies.push(c);
-            }
-        }
+        let selected = self
+            .form
+            .get("claim_type_id")
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|id| self.open.iter().find(|t| t.claim_type.id == id))
+            .or_else(|| {
+                // A changed date must not silently reclassify a drafted expense.
+                if self.form.get("amount").is_some_and(|v| !v.is_empty()) {
+                    types.insert(0, ("Choose a claim type".into(), String::new()));
+                    None
+                } else {
+                    self.open.first()
+                }
+            });
         let mut fields = vec![
+            Field::in_form("claim", "incurred_on")
+                .label("Expense date")
+                .kind(InputKind::Date)
+                .value(value("incurred_on"))
+                .required(),
             Field::in_form("claim", "claim_type_id")
                 .label("Claim type")
                 .kind(InputKind::Select)
                 .required()
                 .options(choices(&types))
                 .value(
-                    self.form
-                        .get("claim_type_id")
-                        .cloned()
-                        .unwrap_or_else(|| types.first().map(|t| t.1.clone()).unwrap_or_default()),
+                    selected
+                        .map(|t| t.claim_type.id.to_string())
+                        .unwrap_or_default(),
                 ),
-            Field::in_form("claim", "incurred_on")
-                .label("Expense date")
-                .kind(InputKind::Date)
-                .value(value("incurred_on"))
-                .required(),
             Field::in_form("claim", "amount")
                 .label("Amount")
                 .value(value("amount"))
@@ -516,12 +575,8 @@ impl Submission {
                 .required(),
             Field::in_form("claim", "currency")
                 .label("Currency")
-                .kind(InputKind::Select)
-                .required()
-                .options(choices(&currencies))
-                .value(self.form.get("currency").cloned().unwrap_or_else(|| {
-                    currencies.first().map(|c| c.1.clone()).unwrap_or_default()
-                })),
+                .readonly()
+                .value(selected.map_or("", |t| t.policy.currency.as_str())),
             Field::in_form("claim", "receipt_number")
                 .label("Receipt number")
                 .value(value("receipt_number"))
@@ -531,6 +586,9 @@ impl Submission {
                 .value(value("description"))
                 .attr("maxlength", "500"),
         ];
+        if self.open.is_empty() {
+            fields.truncate(1);
+        }
         for field in &mut fields {
             field.wrapper_class = "mb-0".into();
             field.errors = self

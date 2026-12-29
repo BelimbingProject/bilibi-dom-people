@@ -6,15 +6,13 @@
 {% call ui::card(id="my-claims-new") %}
 {% call ui::section_heading(id="new-claim-heading", title="New claim") %}{% endcall %}
 {% call ui::stack(parts=open_types) %}
-{% if has_types %}
 {{ errors }}
-{% call forms::form(id="my-claims-form", event=submit_event, actions=submit) %}
+{% call forms::form(id="my-claims-form", event="claim_choices", change=true, submit_event=submit_event, actions=submit) %}
 <div class="grid gap-2 sm:grid-cols-2">
 {% for field in fields %}{% call forms::input(field=field) %}{% endcall %}{% endfor %}
 </div>
 {% if possible_duplicate %}{% call forms::input(field=duplicate_field) %}{% endcall %}{% endif %}
 {% endcall %}
-{% endif %}
 {% endcall %}
 {% endcall %}
 {% endif %}
