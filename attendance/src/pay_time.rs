@@ -1,5 +1,5 @@
 //! Only time needed to pay selected employees, on the caller's transaction.
-use crate::{access, rules, shifts, Attendance, AttendanceError, Result, TIME_VIEW};
+use crate::{access, rules, shifts, Attendance, AttendanceError, DayStatus, Result, TIME_VIEW};
 use bilibi_database::Error;
 use bilibi_people_workforce::authorization;
 use bilibi_tenancy::Scope;
@@ -99,17 +99,20 @@ impl Attendance {
                     Some(duration - shift.break_length_minutes())
                 }
                 None => {
-                    let minutes = worked(
-                        &row.get::<_, Vec<String>>(3),
-                        &row.get::<_, Vec<i64>>(4),
-                        row.get(5),
-                        &mut spans,
+                    let events: Vec<String> = row.get(3);
+                    let seconds: Vec<i64> = row.get(4);
+                    // The stored status retains the shift limit in force when recorded.
+                    let (status, minutes) = worked(
+                        events.iter().map(String::as_str).zip(seconds),
+                        None,
+                        |span| spans.push(span),
                     );
                     intervals
                         .entry(employee_id)
                         .or_default()
                         .extend(spans.iter().map(|&(start, end)| (start, end, day)));
-                    minutes
+                    (row.get::<_, bool>(5) && status == DayStatus::ReadyForReview)
+                        .then_some(minutes)
                 }
             };
             days.push((
@@ -171,19 +174,22 @@ fn roster_span(date: Date, start: i32, duration: i32, zone: &TimeZone) -> Result
     Ok((start, end))
 }
 
-fn worked(
-    events: &[String],
-    seconds: &[i64],
-    ready: bool,
-    spans: &mut Vec<(i64, i64)>,
-) -> Option<i32> {
+/// Count work between punches, but keep whole shifts (including pauses)
+/// for overlap checks. A clock may send either break direction first.
+pub(super) fn worked<'a>(
+    punches: impl Iterator<Item = (&'a str, i64)>,
+    max_shift_seconds: Option<i64>,
+    mut span: impl FnMut((i64, i64)),
+) -> (DayStatus, i32) {
     let mut shift_start = None;
     let mut work_start = None;
     let mut pause = None;
     let mut total = 0;
-    let mut valid = ready;
-    for (kind, &at) in events.iter().zip(seconds) {
-        match kind.as_str() {
+    let mut valid = true;
+    let mut last = None;
+    for (kind, at) in punches {
+        last = Some(at);
+        match kind {
             "in" => {
                 valid &= shift_start.is_none();
                 shift_start.get_or_insert(at);
@@ -192,7 +198,8 @@ fn worked(
             }
             "out" => {
                 if let Some(start) = shift_start.take().filter(|start| at > *start) {
-                    spans.push((start, at));
+                    span((start, at));
+                    valid &= max_shift_seconds.is_none_or(|limit| at - start <= limit);
 
                     if let Some(from) = work_start {
                         total += at - from;
@@ -223,15 +230,18 @@ fn worked(
     if let Some(start) = shift_start {
         // Even an unfinished day proves a span up to its last punch.
         // Include that span in overlap detection across the period boundary.
-        if let Some(&end) = seconds.last().filter(|&&at| at > start) {
-            spans.push((start, end));
+        if let Some(end) = last.filter(|&at| at > start) {
+            span((start, end));
         }
-        return None;
+        if valid {
+            return (DayStatus::InProgress, 0);
+        }
+    } else if valid && total > 0 {
+        if let Ok(minutes) = i32::try_from(total / 60) {
+            return (DayStatus::ReadyForReview, minutes);
+        }
     }
-    if !valid || total <= 0 {
-        return None;
-    }
-    i32::try_from(total / 60).ok()
+    (DayStatus::ExceptionPending, 0)
 }
 
 const ROSTER: &str =

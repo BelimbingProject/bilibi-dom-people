@@ -288,9 +288,9 @@ impl Attendance {
     /// time zone. A clock-in opens that day; any other event closes the
     /// previous day's open shift instead when it falls within the company's
     /// maximum shift length of that shift's clock-in. A day with a clock-in
-    /// and no clock-out is `in_progress`; a clock-in and a later clock-out
-    /// within the maximum length is `ready_for_review` with the worked
-    /// minutes; anything else is `exception_pending`.
+    /// and no clock-out yet can be `in_progress`. Closed shifts within
+    /// the limit with paired breaks are `ready_for_review` with net worked
+    /// minutes. Invalid punches are `exception_pending`.
     ///
     /// Coordinates (both or neither, within ±90 and ±180, kept to six
     /// decimals) place the event in the nearest active clocking location
