@@ -82,7 +82,9 @@ A run freezes the rate versions effective in its period. Calculation prices each
 
 ## Pay for hours or days
 
-In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Each selected employee must have at least one eligible day from the chosen source. Select **Review pay** to check the employee name or count, the pay item, the quantity and the total before choosing **Add permanently**.
+In **Payroll runs**, select an uncalculated run and open **Pay from attendance or shifts**. Choose up to 100 employees, an explicit pay basis and one frozen pay item that covers all the dates to import. The import uses the run's whole period and each employee's eligible dates, including final pay after they leave. Each selected employee must have at least one eligible day.
+
+**Pay for** sets the default for the period. To mix sources, select dates under **Use punches instead** or **Use published shifts instead**. The list compares both durations for each employee and date with an alternative. A selection replaces the default for that day or adds the day if the default has no entry. Other dates use only the default. Select **Review pay** to check who, which sources, the pay item, the quantity and the total before choosing **Add permanently**.
 
 - **Clocked hours** and **Clocked days** use complete attendance days. Resolve incomplete or overlapping clock records before importing.
 - **Published shifts by hour** and **Published shifts by day** use shift entries from the published roster. Publish any outstanding roster changes before reviewing pay. Resolve overlapping shifts before importing by hour.
@@ -90,9 +92,9 @@ In **Payroll runs**, select an uncalculated run and open **Pay from attendance o
 
 Importing time from the run page or through `people.payroll.run.add_time` requires Payroll view and manage plus `people.attendance.time.view`. Payroll checks the import again under the company lock before adding earnings. If the review becomes stale, review the new amount before committing.
 
-A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
+A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. A shift cannot overlap punches selected for another date in the same import. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
 
-Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total and per-day lines with source record IDs and minutes.
+Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total and per-day lines with the chosen `source` (`clock` or `roster`), source record IDs and minutes. See the [operation guide](guide.md#3-record-contributions) for the optional `alternate_days` input.
 
 ## Accept contributions and calculate
 

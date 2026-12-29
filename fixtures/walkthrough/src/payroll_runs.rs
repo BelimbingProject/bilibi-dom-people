@@ -201,6 +201,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ALLOWANCES_MANAGE,
         bilibi_people_attendance::TIME_VIEW,
         bilibi_people_attendance::ROSTER_MANAGE,
+        bilibi_people_workforce::COMPANY_WIDE,
         bilibi_people_attendance::RULES_MANAGE,
     ] {
         grants
@@ -1003,6 +1004,56 @@ pub(super) async fn run(url: &str) -> Result<()> {
                     .is_some_and(|lines| lines.len() == days),
         )?;
     }
+    let mut march = mount(db, &pages, &manager, run_ids[2]).await?;
+    let mut mixed = json!({"type":"time_choices","time[employee_ids][]":["",employee.to_string()],
+        "time[item_id]":item.id.to_string(),"time[basis]":"roster_hours"});
+    let options = send(db, &mut *march, &manager, mixed.clone()).await?;
+    prove(
+        "the run offers dates with punches alongside published shifts",
+        options.contains("Use punches instead")
+            && options.contains(&format!("{employee}:2040-03-12")),
+    )?;
+    mixed["type"] = json!("add_time");
+    mixed["time[punches][]"] = json!(["", format!("{employee}:2040-03-12")]);
+    let preview = send(db, &mut *march, &manager, mixed.clone()).await?;
+    prove(
+        "one published night and two clocked minutes pay once at the frozen rate",
+        preview.contains("payroll-time-confirm")
+            && preview.contains("93.00")
+            && preview.contains("7 h 32 min")
+            && preview.contains("Days from punches 1"),
+    )?;
+    for (day, reason) in [
+        ("11", "shift and punches overlap"),
+        ("13", "Choose another source"),
+    ] {
+        mixed["time[punches][]"] = json!(["", format!("{employee}:2040-03-{day}")]);
+        let refused = send(db, &mut *march, &manager, mixed.clone()).await?;
+        prove(
+            reason,
+            refused.contains(reason) && !refused.contains("payroll-time-confirm"),
+        )?;
+    }
+    mixed["time[basis]"] = json!("clock_days");
+    mixed["time[shifts][]"] = json!(["", format!("{employee}:2040-03-10")]);
+    let overlap = send(db, &mut *march, &manager, mixed.clone()).await?;
+    prove(
+        "a shift replacing punches cannot pay the next morning twice",
+        overlap.contains("shift and punches overlap"),
+    )?;
+    mixed["time[shifts][]"] = json!([
+        "",
+        format!("{employee}:2040-03-10"),
+        format!("{employee}:2040-03-10")
+    ]);
+    let duplicate = send(db, &mut *march, &manager, mixed).await?;
+    prove(
+        "repeated date refused before writing",
+        duplicate.contains("Choose each date once")
+            && must(payroll.run_output(db, &manager, 1, run_ids[2]).await)?
+                .contributions
+                .is_empty(),
+    )?;
     println!("Browser run: /people/payroll/runs?company_id=1&run_id={} ; employee={employee}; item={}; date=2040-03-10",run_ids[2],item.id);
     Ok(())
 }

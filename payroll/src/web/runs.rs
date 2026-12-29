@@ -52,6 +52,12 @@ impl Page<Scope, Error> for Runs {
         })
     }
 }
+#[derive(askama::Template)]
+#[template(path = "run_fields.html")]
+struct RunFields {
+    fields: Html,
+}
+
 struct Confirmation {
     company: i64,
     run: i64,
@@ -77,6 +83,7 @@ struct RunState {
     can_manage: bool,
     policy: Option<i64>,
     can_time: bool,
+    time_options: Html,
     employees: std::collections::BTreeMap<i64, String>,
     flash: Flash,
     drafts: HashMap<String, Draft>,
@@ -151,6 +158,7 @@ impl RunState {
             answers: vec![],
             can_manage: false,
             can_time: false,
+            time_options: Html::EMPTY,
             employees: Default::default(),
             policy: None,
             flash: Flash::default(),
@@ -248,6 +256,13 @@ impl RunState {
                     }
                     tx.commit().await?;
                 }
+            }
+        }
+        self.time_options = Html::EMPTY;
+        if self.can_time {
+            match self.day_options(db, scope).await {
+                Ok(options) => self.time_options = options,
+                Err(e) => self.outcome("add_time", Err(e)),
             }
         }
         if self.output.is_none()
@@ -388,6 +403,10 @@ impl RunState {
                         }
                     }
                 }
+            }
+            "time_choices" => {
+                self.pending = None;
+                self.drafts.insert("add_time".into(), time::draft(payload));
             }
             "add_time" => {
                 self.pending = None;
@@ -637,9 +656,10 @@ impl RunState {
             }
             body.push(&render(&summary)?);
         }
+        let mut controls = Html::EMPTY;
         for field in fields {
             if field.kind.is_select() {
-                body.push(&render(&bilibi_ui::Combobox {
+                controls.push(&render(&bilibi_ui::Combobox {
                     id: field.id,
                     name: field.name,
                     label: field.label,
@@ -651,15 +671,16 @@ impl RunState {
                     ..Default::default()
                 })?);
             } else {
-                body.push(&render(&field)?);
+                controls.push(&render(&field)?);
             }
         }
+        body.push(&render(&RunFields { fields: controls })?);
         render(&Form {
             id,
             event,
             body,
             actions: submit(label)?,
-            class: "mt-3 grid gap-3 sm:grid-cols-3",
+            class: "",
             change: false,
         })
     }

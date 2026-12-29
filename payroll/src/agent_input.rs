@@ -295,6 +295,7 @@ pub(crate) fn time_schema() -> Value {
         "item_id":{"type":"integer","minimum":1,"description":"A frozen hourly or daily pay item from people.payroll.run.get."},
         "employee_ids":{"type":"array","description":"Choose 1 to 100 different employees.","items":{"type":"integer","minimum":1}},
         "basis":{"type":"string","enum":["clock_hours","clock_days","roster_hours","roster_days"]},
+        "alternate_days":{"type":"array","description":"Use the other source on these dates for selected employees. Keep the same hourly or daily rate.","items":{"type":"object","required":["employee_id","date"],"properties":{"employee_id":{"type":"integer","minimum":1},"date":{"type":"string","description":"YYYY-MM-DD"}}}},
         "expected":{"type":"string","maxLength":64}
     }})
 }

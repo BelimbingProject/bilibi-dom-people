@@ -1,5 +1,4 @@
 //! Shared UI presentation for Bilimbi Payroll.Web.RunsLive.
-use super::super::setup::{card, heading};
 use super::*;
 use askama::Template;
 use bilibi_ui::{ActionLink, ConfirmDialog, Fact, Facts};
@@ -32,8 +31,7 @@ struct View<'a> {
     report: Html,
     documents: Html,
     confirm: Html,
-    setup_url: String,
-    run_title: String,
+    header_actions: Html,
 }
 impl RunState {
     pub(super) fn render(&self) -> Result<String> {
@@ -79,14 +77,16 @@ impl RunState {
             report: Html::EMPTY,
             documents: Html::EMPTY,
             confirm: self.confirmation()?,
-            run_title: String::new(),
-            setup_url: format!(
-                "/people/payroll/setup?company_id={}",
-                self.company_id.unwrap_or_default()
-            ),
+            header_actions: Html::EMPTY,
         };
         if let Some(runs) = &self.runs {
             let company = self.company_id.unwrap_or_default();
+            view.header_actions = render(&Button {
+                id: "runs-setup-link",
+                href: &format!("/people/payroll/setup?company_id={company}"),
+                body: Html::text("Payroll setup"),
+                ..Button::default()
+            })?;
             let select = bilibi_ui::Combobox::new("runs-run-id", "run_id")
                 .label("Run")
                 .attrs(bilibi_ui::Attrs {
@@ -98,7 +98,12 @@ impl RunState {
                     runs.iter()
                         .map(|r| {
                             Choice::new(
-                                format!("{} · {}", text(&r.snapshot["period"], "code"), r.currency),
+                                format!(
+                                    "#{} · {} · {}",
+                                    r.id,
+                                    text(&r.snapshot["period"], "code"),
+                                    r.currency
+                                ),
                                 r.id.to_string(),
                             )
                         })
@@ -111,7 +116,7 @@ impl RunState {
                 body: render(&select)?,
                 actions: Html::EMPTY,
                 change: true,
-                class: "mt-3",
+                class: "",
             })?;
             view.runs = self.tables["runs"].render(
                 "Runs",
@@ -142,11 +147,6 @@ impl RunState {
         }
         if let Some(output) = &self.output {
             let run = &output.run;
-            view.run_title = format!(
-                "{} · {}",
-                text(&run.snapshot["period"], "code"),
-                run.currency
-            );
             let period = &run.snapshot["period"];
             view.unlocked = run.locked_at.is_none();
             view.calculated = output.calculation.is_some();
@@ -155,7 +155,6 @@ impl RunState {
                 .as_ref()
                 .is_some_and(|d| matches!(d.outcome.as_str(), "approved" | "finished"));
             let mut facts = vec![
-                fact("Run", format!("#{}", run.id)),
                 fact("From", date_label(&text(period, "starts_on"))),
                 fact("To", date_label(&text(period, "ends_on"))),
                 fact("Pay on", date_label(&text(period, "pay_on"))),
@@ -469,7 +468,6 @@ impl RunState {
                 "Attendance allowance",
             ),
         ] {
-            let mut section = heading("", title, "")?;
             let mut fields = vec![
                 self.field(event, "input", "source_key", "Pay line reference")
                     .required(),
@@ -551,18 +549,13 @@ impl RunState {
                     .required(),
             );
             let form = self.form(id, event, fields, "Add pay line")?;
-            if event == "intake" {
-                section.push(&form);
-                body.push(&card(&format!("{id}-section"), section)?);
-            } else {
-                body.push(&render(&bilibi_ui::Fold {
-                    id: &format!("{id}-section"),
-                    title,
-                    summary: "",
-                    body: form,
-                    open: self.drafts.contains_key(event),
-                })?);
-            }
+            body.push(&render(&bilibi_ui::ExpandableCard {
+                id: &format!("{id}-section"),
+                title,
+                body: form,
+                open: event == "intake" || self.drafts.contains_key(event),
+                ..Default::default()
+            })?);
         }
         Ok(body)
     }
@@ -653,7 +646,7 @@ fn link(href: &str, label: &str) -> Result<Html> {
     })
 }
 
-fn date_label(raw: &str) -> String {
+pub(super) fn date_label(raw: &str) -> String {
     raw.parse().map_or_else(
         |_| raw.to_owned(),
         |date| bilibi_datetime::DisplayContext::anonymous().render_date(date),
@@ -676,7 +669,7 @@ fn direction(value: &str) -> &str {
     }
 }
 
-fn display_units(units: &str, minutes: Option<i64>) -> String {
+pub(super) fn display_units(units: &str, minutes: Option<i64>) -> String {
     match minutes {
         Some(m) if m < 60 => format!("{m} min"),
         Some(m) if m % 60 == 0 => format!("{} h", m / 60),
