@@ -196,7 +196,13 @@ impl Table {
                 "direction",
                 "date",
             ]),
-            "payroll-run-results" => table.phone_table(),
+            "payroll-run-results" => table.phone_table().phone_columns(&[
+                "employee",
+                "item",
+                "direction",
+                "amount",
+                "wages",
+            ]),
             "payroll-run-totals" => table.phone_table().phone_columns(&[
                 "employee",
                 "net",
