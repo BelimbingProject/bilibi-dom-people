@@ -171,6 +171,7 @@ pub(crate) fn service(attendance: Arc<Attendance>) -> Arc<WebhookService> {
 
 inventory::submit! { Contribution::new(WEBHOOKS, "people/attendance.time-clock", Provenance { module: MODULE, source: file!(), line: line!() }, &Webhook {
     identifier: IDENTIFIER,
+    name: "Time clocks",
     service: SERVICE,
     receives_deliveries: true,
     default_verified_delivery_limit: Some(DELIVERIES_A_MINUTE),
