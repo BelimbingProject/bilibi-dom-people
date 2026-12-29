@@ -24,7 +24,9 @@ Find the runs you already have with `people.payroll.run.list`, and read one with
 
 ## 3. Record contributions
 
-Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from the employee directory and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows new earnings by date, the minutes, rate and total. If the time changes, preview it again before committing. Already added days do not pay twice. Choose one time source and pay item for the whole run period. Check missing punches before importing clocked time.
+Use `people.payroll.run.add_time` for up to 100 employees at once. Supply `company_id`, `run_id`, an hourly or daily `item_id` from the run, `employee_ids` from the employee directory and a `basis` of `clock_hours`, `clock_days`, `roster_hours` or `roster_days`. The preview shows the source, minutes, rate and earnings for each new day and the total. If the time changes, preview it again before committing. Already added days do not pay twice.
+
+Use `basis` for the period and optionally supply `alternate_days` to switch sources on specific dates. For example, with `clock_hours`, `"alternate_days":[{"employee_id":42,"date":"2040-03-10"}]` uses the published shift on 10 March for employee 42 and clocked hours elsewhere. With a roster basis the same entry uses punches. Each entry must name a selected employee and an eligible date with time from the other source. Use each pair once. The pay item and hourly or daily basis apply to both sources.
 
 `people.payroll.run.intake` records one earning, deduction or employer contribution for an employment id against a frozen pay item. `people.payroll.run.intake_mapped` picks the item from a frozen Leave or Claims mapping, and `people.payroll.run.intake_attendance` earns at the rate of a frozen Attendance allowance mapping. Use a stable `source_key` per fact: repeating the same key and facts returns the original row. The date must fall inside the period and the item's effective dates, and the employee must have been eligible to work in the company on that date.
 
