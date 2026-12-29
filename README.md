@@ -88,11 +88,12 @@ release build (`DOMAIN_CI_BUILD=check` boots the debug build instead),
 ## CI
 
 `.github/workflows/ci.yml` is Bilibi's reference Domain workflow
-(`docs/domain-ci/ci.yml`) with the container ID set. It checks out Bilibi at
-the revision in [`.github/bilibi-revision`](.github/bilibi-revision), moves
-this repository to `apps/domains/people`, runs `scripts/domain-ci.sh` and
-verifies the gates left this repository unchanged. Bump that revision to
-build against a newer Platform.
+(`docs/domain-ci/ci.yml`) with the container ID set. It calls Bilibi's shared
+`domain.yml`, which checks out Bilibi at the revision in
+[`.github/bilibi-revision`](.github/bilibi-revision), moves this repository to
+`apps/domains/people`, runs `scripts/domain-ci.sh` and verifies the gates left
+this repository unchanged. Bump that revision to build against a newer
+Platform.
 
 ## Naming
 
