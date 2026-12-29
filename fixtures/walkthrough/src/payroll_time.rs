@@ -1,7 +1,8 @@
 //! Worked-time fixtures for the payroll-runs page and operation walkthrough.
 use bilibi_database::{Db, Error, Result};
 use bilibi_people_attendance::{
-    Attendance, ClockInput, EventType, NewShiftTemplate, RosterValue, RuleChanges,
+    Attendance, ClockInput, DayStatus, EventType, NewShiftTemplate, RosterValue, RuleChanges,
+    TimeSource,
 };
 use bilibi_people_payroll::{NewEmployeeRate, Payroll};
 use bilibi_tenancy::Scope;
@@ -185,6 +186,14 @@ pub(super) async fn prepare(
         ("2040-06-01T13:00:00Z", EventType::Out),
         ("2040-08-01T07:00:00Z", EventType::In),
         ("2040-08-01T15:00:00Z", EventType::Out),
+        ("2040-09-01T09:00:00Z", EventType::In),
+        ("2040-09-01T12:00:00Z", EventType::BreakOut),
+        ("2040-09-01T17:00:00Z", EventType::Out),
+        // Both 40-second segments count before truncating to whole minutes.
+        ("2040-09-02T09:00:00Z", EventType::In),
+        ("2040-09-02T09:00:40Z", EventType::BreakOut),
+        ("2040-09-02T10:00:00Z", EventType::BreakIn),
+        ("2040-09-02T10:00:40Z", EventType::Out),
     ] {
         attendance
             .record_clock(
@@ -210,5 +219,49 @@ pub(super) async fn prepare(
         )
         .await
         .map_err(failure)?;
+    let days = attendance
+        .list_days(db, manager, 1, employee)
+        .await
+        .map_err(failure)?;
+    let pay = attendance
+        .pay_days_on(
+            &**db.get().await?,
+            manager,
+            1,
+            &[employee],
+            (date(2040, 3, 1), date(2040, 9, 2)),
+            TimeSource::Clock,
+        )
+        .await
+        .map_err(failure)?;
+    for (day, expected) in [
+        (date(2040, 3, 10), Some(450)),
+        (date(2040, 4, 10), Some(450)), // split overnight shift with a break
+        (date(2040, 9, 1), None),
+        (date(2040, 9, 2), Some(1)),
+    ] {
+        let summary = days
+            .iter()
+            .find(|d| d.on_date == day)
+            .ok_or(Error::NotFound)?;
+        let paid = pay
+            .iter()
+            .find(|d| d.on_date == day.to_string())
+            .ok_or(Error::NotFound)?;
+        let status = if expected.is_some() {
+            DayStatus::ReadyForReview
+        } else {
+            DayStatus::ExceptionPending
+        };
+        if summary.status != status
+            || summary.worked_minutes != i64::from(expected.unwrap_or_default())
+            || paid.minutes != expected
+        {
+            return Err(failure(format!(
+                "Unexpected attendance or payroll minutes on {day}"
+            )));
+        }
+    }
+    println!("proved: days and payroll agree on breaks, split shifts and daily rounding");
     Ok(())
 }

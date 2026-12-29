@@ -38,8 +38,8 @@ A fact's local date is its instant in the company's attendance time zone. A cloc
 | Day status | When |
 | --- | --- |
 | `in_progress` | Valid punch sequence with a shift still open. The day read shows `exception_pending` once the maximum shift length has elapsed since the day's first clock-in. |
-| `ready_for_review` | All shifts close with a later clock-out within the maximum length. `worked_minutes` is the raw span from first clock-in to last clock-out. |
-| `exception_pending` | Invalid sequence, such as an unmatched clock-out, a second clock-in before a clock-out, or a shift beyond the maximum length. The punches remain recorded. |
+| `ready_for_review` | Each shift closes within the maximum length, all breaks are paired and the day has positive working time. `worked_minutes` excludes breaks and gaps between shifts. |
+| `exception_pending` | Invalid sequence, such as an unpaired break on a closed shift, an unmatched clock-out, a second clock-in before a clock-out, or a shift beyond the maximum length. The punches remain recorded. |
 
 A fact may carry coordinates (both or neither, within ±90 and ±180, kept to six decimals; `InvalidEvent` otherwise). The fact records the nearest active clocking location whose radius contains the point. When the company's `location_required` rule is on, a fact without coordinates is `LocationRequired` and one outside every active location is `OutsideClockingLocation`. Browser coordinates are browser-reported evidence, not proof against spoofing.
 
@@ -47,7 +47,7 @@ A fact may carry coordinates (both or neither, within ±90 and ±180, kept to si
 
 `pay_days_on` returns the employment, local date, source record ID, optional whole minutes and shift spans as pairs of Unix timestamps in seconds. It returns only dates in the [eligible employment range](../workforce/README.md#reading-on-a-callers-connection) inside the requested period.
 
-Clock time uses the recorded day status and checks the punch sequence. It sums closed shifts, subtracts paired breaks, excludes gaps between shifts and truncates to whole minutes once per day. Incomplete or ambiguous punches leave the minutes unavailable. Published shift time uses the template on the published roster entry, deducts the scheduled break and assigns overnight shifts to their start date. The current company time zone resolves roster spans to instants.
+Clock time uses the recorded day status and the same punch calculation as the day summary. It sums closed shifts, subtracts paired breaks (either direction first), excludes gaps between shifts and truncates to whole minutes once per day. Incomplete or ambiguous punches leave the minutes unavailable. Published shift time uses the template on the published roster entry, deducts the scheduled break and assigns overnight shifts to their start date. The current company time zone resolves roster spans to instants.
 
 Clock time and hourly roster time check for overlaps, including rows on the adjacent dates outside the period. Spans describe the full shift from start to end, including breaks, so Payroll can [compare shifts against accepted earnings](../payroll/README.md#pay-for-hours-or-days).
 
@@ -144,6 +144,8 @@ The boundary acts as the named identity `people-time-clock`, which holds only `p
 `migrations/005-time-clocks.sql` adds `people_attendance_time_clocks` (`(company_id, name)` unique; the sealed `secret`; the last refusal) and a clock fact's `time_clock_id` and `time_clock_employee_number`, empty for every other source: the first gives a clock its last punch, the second recognises a repeat.
 
 `migrations/006-workflow.sql`, applied as `people-attendance-006-workflow`, adds `decided_by_name`, `approval_request`, `approval_pending` and `approval_round` to `people_attendance_corrections`. Status may be `recorded`. A recorded row stores its clock event, names the same account as requester and decider, and has no Workflow round.
+
+`migrations/007-worked-minutes.sql` corrects existing day summaries from their ordered punches. It preserves shift length decisions made when the punches were recorded and leaves clock facts and payroll entries untouched.
 
 ## Walkthrough
 

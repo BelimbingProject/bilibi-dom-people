@@ -58,10 +58,9 @@ impl EventType {
 pub enum DayStatus {
     /// A clock-in with no clock-out yet, within the maximum shift length.
     InProgress,
-    /// No clock-in, a clock-out before the clock-in or past the maximum
-    /// length, or an open shift older than that length: a supervisor's.
+    /// Invalid punches, an unmatched break on a closed shift or a shift past its limit.
     ExceptionPending,
-    /// A clock-in and a later clock-out within the maximum length.
+    /// All shifts have closed within the limit and all breaks are paired.
     ReadyForReview,
 }
 impl DayStatus {
@@ -515,8 +514,7 @@ async fn shift_day(
     Ok(today.map_or(Target::Create(event.on_date), Target::Existing))
 }
 
-/// Bilimbi `project_day/3`: the first clock-in and last clock-out of the
-/// day's ordered events give the status and the raw worked span.
+/// Keep the outer timestamps for display, but count only worked time.
 fn project(
     events: &[EventRow],
     max_shift_hours: i64,
@@ -528,37 +526,13 @@ fn project(
         .iter()
         .rev()
         .find(|event| event.event_type == EventType::Out);
-    // Record eligibility when the facts arrive. Split shifts each have
-    // their own limit, while the day still reports its raw elapsed span.
-    let mut open = None;
-    let mut valid = true;
-    for event in events {
-        match event.event_type {
-            EventType::In => valid &= open.replace(event.occurred_at).is_none(),
-            EventType::Out => {
-                valid &= open.take().is_some_and(|start| {
-                    (1..=max_shift_hours * 3600)
-                        .contains(&seconds_between(start, event.occurred_at))
-                })
-            }
-            _ => (),
-        }
-    }
-    let complete = valid && first_in.is_some() && open.is_none();
-    let minutes = match (complete, first_in, last_out) {
-        (true, Some(first_in), Some(last_out)) => {
-            i32::try_from(seconds_between(first_in.occurred_at, last_out.occurred_at) / 60)
-                .unwrap_or(i32::MAX)
-        }
-        _ => 0,
-    };
-    let status = if complete {
-        DayStatus::ReadyForReview
-    } else if valid && open.is_some() {
-        DayStatus::InProgress
-    } else {
-        DayStatus::ExceptionPending
-    };
+    let (status, minutes) = crate::pay_time::worked(
+        events
+            .iter()
+            .map(|event| (event.event_type.as_str(), event.occurred_at.as_second())),
+        Some(max_shift_hours * 3600),
+        |_| {},
+    );
     (
         status,
         first_in.map(|event| event.occurred_at),

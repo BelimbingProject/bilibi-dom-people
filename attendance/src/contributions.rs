@@ -87,10 +87,15 @@ inventory::submit! {
             "base/menu", "base/party_ids", "base/principal_directory", "base/public", "base/settings", "base/tenancy", "base/ui", "base/workflow",
             "core/company", "core/currency", "people/settings", "people/workforce",
         ],
-        migrations: &[(
-            "people-attendance-001-core",
-            include_str!("../migrations/001-core.sql"),
-        ), ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")), ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")), ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql")), ("people-attendance-005-time-clocks", include_str!("../migrations/005-time-clocks.sql")), ("people-attendance-006-workflow", include_str!("../migrations/006-workflow.sql"))],
+        migrations: &[
+            ("people-attendance-001-core", include_str!("../migrations/001-core.sql")),
+            ("people-attendance-002-rosters-adjustments", include_str!("../migrations/002-rosters-adjustments.sql")),
+            ("people-attendance-003-allowance-rules", include_str!("../migrations/003-allowance-rules.sql")),
+            ("people-attendance-004-shift-break-windows", include_str!("../migrations/004-shift-break-windows.sql")),
+            ("people-attendance-005-time-clocks", include_str!("../migrations/005-time-clocks.sql")),
+            ("people-attendance-006-workflow", include_str!("../migrations/006-workflow.sql")),
+            ("people-attendance-007-worked-minutes", include_str!("../migrations/007-worked-minutes.sql")),
+        ],
         services: &[Service {
             id: SERVICE,
             factory: |services| {
