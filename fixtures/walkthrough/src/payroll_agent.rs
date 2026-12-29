@@ -519,6 +519,7 @@ async fn run(url: &str) -> Result<()> {
         check(
             checked["valid"] == true
                 && pay["amount"] == amount
+                && pay["lines"][0]["evidence"] == "Attendance · daily"
                 && pay.get("expected").is_none()
                 && checked["submission"]["check"].is_string(),
             "expected a checked amount on the card",
@@ -562,7 +563,9 @@ async fn run(url: &str) -> Result<()> {
     let added = call(&mut db, "commit", current).await?;
     let saved = &added["structuredContent"]["results"][0]["result"]["result"];
     check(
-        saved["amount"] == "90.00" && saved.get("expected").is_none(),
+        saved["amount"] == "90.00"
+            && saved["lines"][1]["evidence"] == "Attendance · daily"
+            && saved.get("expected").is_none(),
         "the checked card should save both days",
     )?;
     let mut replay = time[0].input.clone();

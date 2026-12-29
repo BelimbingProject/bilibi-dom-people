@@ -94,7 +94,7 @@ Importing time from the run page or through `people.payroll.run.add_time` requir
 
 A fresh review skips matching days. Changing the source, basis, pay item, run, hourly duration or recorded shift spans for an employee and date already imported refuses the batch. A shift cannot overlap punches selected for another date in the same import. New earnings also refuse overlap with full shift spans saved by earlier imports for the employee, including across runs and time sources. Older earnings without recorded spans still use the employee and date duplicate check.
 
-Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total and per-day lines with the chosen `source` (`clock` or `roster`), source record IDs and minutes. See the [operation guide](guide.md#3-record-contributions) for the optional `alternate_days` input.
+Saved earning evidence identifies the source kind and basis. The contribution records the paid date and, for hourly earnings, `hourly_minutes` for calculation and display. The AI Connect preview shows the run ID, pay item, basis, currency, total and per-day lines with the chosen `source` (`clock` or `roster`), minutes, rate, amount and the same evidence as the saved earning. Source record IDs stay inside the review check. See the [operation guide](guide.md#3-record-contributions) for the optional `alternate_days` input.
 
 ## Accept contributions and calculate
 

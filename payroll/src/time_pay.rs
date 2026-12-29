@@ -211,6 +211,8 @@ impl Payroll {
             }
         }
         let mut additions = vec![];
+        // Bind the review to the same records without exposing their IDs in evidence.
+        let mut source_ids = vec![];
         let mut lines = vec![];
         let mut amount = Decimal::ZERO;
         for ((day, source), key) in days.into_iter().zip(keys) {
@@ -260,7 +262,6 @@ impl Payroll {
                 TimeSource::Clock => ("Attendance", "clock"),
                 TimeSource::Roster { .. } => ("Published shift", "roster"),
             };
-            let detail = format!("{origin} #{} · {minutes} min", day.source_id);
             let evidence = if hourly {
                 format!("{origin} · hourly")
             } else {
@@ -300,7 +301,8 @@ impl Payroll {
                 )));
             }
             amount = replay::add(amount, paid)?;
-            lines.push(json!({"employee_id":day.employee_id,"date":date,"source":source_key,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":detail}));
+            source_ids.push(day.source_id);
+            lines.push(json!({"employee_id":day.employee_id,"date":date,"source":source_key,"minutes":minutes,"rate":rate,"amount":paid.to_string(),"evidence":evidence}));
             additions.push(
                 json!({"run_id":run.id,"employee_id":day.employee_id,"item_id":item.id,
                 "source_key":key,"evidence":evidence,"on_date":date,"units":units.to_string(),
@@ -326,6 +328,7 @@ impl Payroll {
             input.basis,
             input.alternate_days,
             lines,
+            source_ids,
             additions
         ]));
         if input.expected.as_ref().is_some_and(|e| *e != expected) {
