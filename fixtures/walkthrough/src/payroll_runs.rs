@@ -201,6 +201,7 @@ pub(super) async fn run(url: &str) -> Result<()> {
         bilibi_people_attendance::ALLOWANCES_MANAGE,
         bilibi_people_attendance::TIME_VIEW,
         bilibi_people_attendance::ROSTER_MANAGE,
+        bilibi_people_workforce::COMPANY_WIDE,
         bilibi_people_attendance::RULES_MANAGE,
     ] {
         grants
