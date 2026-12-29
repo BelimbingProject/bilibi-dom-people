@@ -107,29 +107,11 @@ pub(super) async fn prepare(
             .await
             .map_err(failure)?;
     }
-    let july_end = date(2040, 7, 31);
-    let august_start = date(2040, 8, 1);
-    attendance
-        .plan_roster_entry(
-            db,
-            manager,
-            1,
-            employee,
-            july_end,
-            RosterValue::Shift(shift.id),
-        )
-        .await
-        .map_err(failure)?;
-    attendance
-        .publish_roster(db, manager, 1, july_end, july_end)
-        .await
-        .map_err(failure)?;
-    for (day, value) in [
-        (july_end, RosterValue::Rest),
-        (august_start, RosterValue::Shift(early.id)),
-    ] {
+    // Drafts only. payroll-runs publishes July's last night after it moves
+    // the company's time zone.
+    for (day, template) in [(date(2040, 7, 31), shift.id), (date(2040, 8, 1), early.id)] {
         attendance
-            .plan_roster_entry(db, manager, 1, employee, day, value)
+            .plan_roster_entry(db, manager, 1, employee, day, RosterValue::Shift(template))
             .await
             .map_err(failure)?;
     }
