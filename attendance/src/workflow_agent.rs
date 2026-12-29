@@ -221,7 +221,8 @@ impl SubmitBody {
     fn adjustment(self) -> bilibi_agent_api::Result<NewAdjustment> {
         Ok(NewAdjustment {
             request_key: self.request_key,
-            event_type: punch(&self.event_type)?,
+            event_type: EventType::parse(&self.event_type)
+                .ok_or_else(|| refusal(AttendanceError::InvalidEvent))?,
             local_at: self.local_at,
             reason: self.reason,
         })
@@ -675,7 +676,7 @@ fn submit_schema() -> Value {
         json!({
             "company_id": {"type": "integer", "minimum": 1},
             "request_key": {"type": "string", "maxLength": 160},
-            "event_type": {"type": "string", "enum": ["in", "out"]},
+            "event_type": {"type": "string", "enum": ["in", "out", "break_in", "break_out"]},
             "local_at": {"type": "string", "maxLength": 32},
             "reason": {"type": "string", "maxLength": 500}
         }),

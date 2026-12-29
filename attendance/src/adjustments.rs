@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug)]
-/// A page-minted key, in/out punch, company-local time and required reason.
+/// A page-minted key, missed punch, company-local time and required reason.
 pub struct NewAdjustment {
     pub request_key: String,
     pub event_type: EventType,
@@ -312,9 +312,6 @@ impl Attendance {
                 "should be at most 160 character(s)",
             ));
         }
-        if !matches!(new.event_type, EventType::In | EventType::Out) {
-            errors.push(FieldError::new("event_type", "is invalid"));
-        }
         let reason = new.reason.trim().to_owned();
         if reason.is_empty() {
             errors.push(FieldError::new("reason", "can't be blank"));
@@ -383,6 +380,17 @@ impl Attendance {
             .is_some()
         {
             return Err(Refusal::DuplicateRequest);
+        }
+        if matches!(new.event_type, EventType::BreakIn | EventType::BreakOut) {
+            crate::breaks::correction_day(
+                tx.sql(),
+                scope.tenant(),
+                company_id,
+                me.employee_id,
+                new.event_type,
+                at,
+            )
+            .await?;
         }
         let requires_approval = self
             .requires_approval_on(tx.sql(), scope, company_id)

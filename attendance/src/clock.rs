@@ -133,6 +133,7 @@ pub struct Day {
     #[serde(serialize_with = "as_optional_text")]
     pub last_out_at: Option<Timestamp>,
     pub worked_minutes: i64,
+    pub missing_break: Option<EventType>,
 }
 /// Instants and dates serialize as their RFC 3339 and ISO text: the
 /// workspace's `jiff` carries no serde feature, and a Domain must not turn
@@ -244,7 +245,7 @@ impl DayRow {
             "worked_minutes": self.worked_minutes,
         })
     }
-    fn view(&self, max_shift_hours: i64, now: Timestamp) -> Day {
+    fn view(&self, max_shift_hours: i64, now: Timestamp, punches: Vec<String>) -> Day {
         let status = match self.first_in_at {
             Some(first_in)
                 if self.open_shift() && seconds_between(first_in, now) > max_shift_hours * 3600 =>
@@ -259,6 +260,7 @@ impl DayRow {
             first_in_at: self.first_in_at,
             last_out_at: self.last_out_at,
             worked_minutes: i64::from(self.worked_minutes),
+            missing_break: crate::breaks::missing(&punches),
         }
     }
 }
@@ -479,6 +481,24 @@ async fn shift_day(
     event: &Event,
     max_shift_hours: i64,
 ) -> Result<Target> {
+    // A correction may arrive after the overnight shift has closed.
+    if event.source == ADJUSTMENT_SOURCE
+        && matches!(event.event_type, EventType::BreakIn | EventType::BreakOut)
+    {
+        let date = crate::breaks::correction_day(
+            client,
+            tenant,
+            company_id,
+            employee_id,
+            event.event_type,
+            event.occurred_at,
+        )
+        .await?;
+        return locked_day(client, tenant, company_id, employee_id, date)
+            .await?
+            .map(Target::Existing)
+            .ok_or(AttendanceError::UnmatchedBreak);
+    }
     let today = locked_day(client, tenant, company_id, employee_id, event.on_date).await?;
     if event.event_type == EventType::In {
         return Ok(today.map_or(Target::Create(event.on_date), Target::Existing));
@@ -757,13 +777,18 @@ pub(crate) async fn days(
     let now = Timestamp::now();
     client
         .query(
-            &format!("SELECT {DAY_COLUMNS} FROM people_attendance_daily_summaries WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 ORDER BY on_date DESC LIMIT {DAYS_SHOWN}"),
+            &format!("SELECT {DAY_COLUMNS}, ARRAY(
+                SELECT f.event_type::text FROM people_attendance_clock_facts f
+                WHERE d.status='exception_pending' AND f.tenant_id=$1 AND f.company_id=$2 AND f.employee_id=$3
+                  AND f.day_id=d.id ORDER BY f.occurred_at,f.id
+            ) AS punches FROM people_attendance_daily_summaries d
+            WHERE tenant_id = $1 AND company_id = $2 AND employee_id = $3 ORDER BY d.on_date DESC LIMIT {DAYS_SHOWN}"),
             &[&scope.tenant(), &company_id, &employee_id],
         )
         .await
         .map_err(Error::from)?
         .iter()
-        .map(|row| read_day(row).map(|day| day.view(max_shift_hours, now)))
+        .map(|row| read_day(row).map(|day| day.view(max_shift_hours, now, row.get("punches"))))
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(AttendanceError::Failed)
 }

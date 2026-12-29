@@ -28,6 +28,7 @@ mod agent_operations;
 mod agent_reads;
 mod allowances;
 mod approval;
+mod breaks;
 mod clock;
 mod clock_door;
 mod contributions;
@@ -114,6 +115,8 @@ pub enum AttendanceError {
     /// (`:invalid_event`).
     #[error("Invalid clock event")]
     InvalidEvent,
+    #[error("Check the missing break punch and enter a time within that shift.")]
+    UnmatchedBreak,
     /// The company requires a clocking location and the event carries no
     /// coordinates (`:location_required`).
     #[error("A valid location is required to clock here.")]

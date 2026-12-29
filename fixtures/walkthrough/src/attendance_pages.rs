@@ -212,6 +212,65 @@ pub(super) async fn run(url: &str) -> Result<()> {
         )
         .await
         .map_err(failed)?;
+    // The missing return belongs to the previous night's closed shift.
+    let night = today
+        .checked_sub(jiff::Span::new().days(3))
+        .map_err(failed)?;
+    let next = night.tomorrow().map_err(failed)?;
+    for (day, time, kind) in [
+        (night, "22:00", EventType::In),
+        (next, "00:30", EventType::BreakOut),
+        (next, "06:00", EventType::Out),
+    ] {
+        let at = format!("{day}T{time}:00Z");
+        attendance
+            .record_clock(
+                db,
+                &manager,
+                COMPANY,
+                staff_employee.id,
+                &ClockInput::new(&at, kind, "proof", at.parse().map_err(failed)?),
+            )
+            .await
+            .map_err(failed)?;
+    }
+    let days = attendance
+        .self_days(db, &staff, COMPANY)
+        .await
+        .map_err(failed)?;
+    if !days
+        .iter()
+        .any(|d| d.on_date == night && d.missing_break == Some(EventType::BreakIn))
+    {
+        return Err(failed("Missing return punch not identified"));
+    }
+    let correction = attendance
+        .submit_adjustment(
+            db,
+            &staff,
+            COMPANY,
+            &NewAdjustment {
+                request_key: "pa5-break".into(),
+                event_type: EventType::BreakIn,
+                local_at: format!("{next}T01:00"),
+                reason: "Returned from break".into(),
+            },
+        )
+        .await
+        .map_err(failed)?;
+    let days = attendance
+        .self_days(db, &staff, COMPANY)
+        .await
+        .map_err(failed)?;
+    if correction.status != "recorded"
+        || !days
+            .iter()
+            .any(|d| d.on_date == night && d.worked_minutes == 450 && d.missing_break.is_none())
+    {
+        return Err(failed(
+            "Break correction did not update the overnight shift",
+        ));
+    }
     crate::attendance_review::publish(
         db,
         &services,
