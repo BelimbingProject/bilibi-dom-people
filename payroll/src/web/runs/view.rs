@@ -244,7 +244,9 @@ impl RunState {
                             .slot("rate", Html::text(&quantity(&scalar(line, "rate"))))
                             .slot(
                                 "amount",
-                                Html::text(&group_decimal(&scalar(line, "amount"))),
+                                Html::text(&bilibi_locale::grouped_decimal(&scalar(
+                                    line, "amount",
+                                ))),
                             )
                             .slot("key", Html::text(&c.source_key))
                             .slot("employee", Html::text(&self.employee_label(c.employee_id)))
@@ -289,7 +291,11 @@ impl RunState {
                 if output.preview.as_ref().is_none_or(|p| p.floors.complete()) {
                     let net =
                         crate::calculation::net_pay(&pay["totals"]).map_err(|_| Error::Internal)?;
-                    view.net = format!("Net pay · {} {}", run.currency, group_decimal(&net));
+                    view.net = format!(
+                        "Net pay · {} {}",
+                        run.currency,
+                        bilibi_locale::grouped_decimal(&net)
+                    );
                 }
                 let shares = lines
                     .iter()
@@ -308,8 +314,14 @@ impl RunState {
                             )
                             .slot("item", Html::text(&text(line, "statutory_code")))
                             .slot("direction", Html::text(direction(&text(line, "direction"))))
-                            .slot("wages", Html::text(&group_decimal(&text(line, "wages"))))
-                            .slot("amount", Html::text(&group_decimal(&text(line, "amount"))))
+                            .slot(
+                                "wages",
+                                Html::text(&bilibi_locale::grouped_decimal(&text(line, "wages"))),
+                            )
+                            .slot(
+                                "amount",
+                                Html::text(&bilibi_locale::grouped_decimal(&text(line, "amount"))),
+                            )
                     })
                     .collect::<Vec<_>>();
                 view.has_shares = !shares.is_empty();
@@ -345,7 +357,7 @@ impl RunState {
                                         "—".into()
                                     }
                                 } else {
-                                    crate::web::group_decimal(&raw)
+                                    bilibi_locale::grouped_decimal(&raw)
                                 };
                                 r = r.slot(column, Html::text(&text));
                             }
@@ -580,7 +592,7 @@ impl RunState {
                 (
                     format!(
                         "{label} with net pay of {currency} {}?",
-                        group_decimal(&review.net)
+                        bilibi_locale::grouped_decimal(&review.net)
                     ),
                     "You can’t change the pay amounts after this.".into(),
                     label,
@@ -655,8 +667,8 @@ pub(super) fn date_label(raw: &str) -> String {
 
 fn quantity(raw: &str) -> String {
     Decimal::from_str_exact(raw).map_or_else(
-        |_| group_decimal(raw),
-        |d| group_decimal(&d.normalize().to_string()),
+        |_| bilibi_locale::grouped_decimal(raw),
+        |d| bilibi_locale::grouped_decimal(&d.normalize().to_string()),
     )
 }
 

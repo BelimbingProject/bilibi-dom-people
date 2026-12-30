@@ -6,8 +6,7 @@ use bilibi_ui::{params, Choice, ErrorSummary, Html, MultiSelect};
 use serde_json::Value;
 use tokio_postgres::GenericClient;
 
-/// Loads active currencies from `core/currency` and preserves any saved or draft
-/// withdrawn/custom codes so existing selections remain visible and editable.
+/// Core's currency choices, keeping the codes the claim setup or its draft holds.
 pub(super) async fn load_choices(
     currencies: &bilibi_currency::Currencies,
     client: &(impl GenericClient + Sync),
@@ -15,31 +14,9 @@ pub(super) async fn load_choices(
     saved: &[String],
     draft: Option<&Value>,
 ) -> Result<Vec<Choice>> {
-    let mut options = currencies.choices(client, scope).await?;
-    let extra = saved
-        .iter()
-        .cloned()
-        .chain(draft.into_iter().flat_map(parse_codes));
-    for code in extra {
-        if options.iter().any(|o| o.value == code) {
-            continue;
-        }
-        if let Some(c) = currencies.get(client, scope, &code).await? {
-            if !options.iter().any(|o| o.value == c.code) {
-                let label = if c.withdrawn {
-                    format!("{} (Withdrawn)", c.label())
-                } else {
-                    c.label()
-                };
-                options.push(Choice::new(label, c.code));
-            } else {
-                options.push(Choice::new(code.clone(), code));
-            }
-        } else {
-            options.push(Choice::new(code.clone(), code));
-        }
-    }
-    Ok(options)
+    let mut kept = saved.to_vec();
+    kept.extend(draft.into_iter().flat_map(parse_codes));
+    currencies.choices_with_saved(client, scope, &kept).await
 }
 
 /// Decodes `currencies[]`, filtering out `MultiSelect`'s hidden empty sentinel.

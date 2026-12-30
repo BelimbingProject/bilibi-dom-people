@@ -242,38 +242,7 @@ fn text(payload: &Value, key: &str) -> String {
 }
 pub(crate) fn quantity(value: rust_decimal::Decimal) -> String {
     // money-rounding: a leave quantity of at most two decimals, not money
-    group_decimal(&format!("{value:.2}"))
-}
-fn group_decimal(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let (sign, rest) = if let Some(rest) = trimmed.strip_prefix('-') {
-        ("-", rest)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
-        ("+", rest)
-    } else {
-        ("", trimmed)
-    };
-    let (int_part, frac_part) = match rest.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (rest, None),
-    };
-    if int_part.len() <= 3 || !int_part.bytes().all(|b| b.is_ascii_digit()) {
-        return trimmed.to_owned();
-    }
-    let mut out = String::with_capacity(trimmed.len() + int_part.len() / 3);
-    out.push_str(sign);
-    for (idx, ch) in int_part.chars().enumerate() {
-        let rem = int_part.len() - idx;
-        if idx > 0 && rem.is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if let Some(frac) = frac_part {
-        out.push('.');
-        out.push_str(frac);
-    }
-    out
+    bilibi_locale::grouped_decimal(&format!("{value:.2}"))
 }
 pub(crate) fn unit(unit: &str) -> &'static str {
     if unit == "hour" {
