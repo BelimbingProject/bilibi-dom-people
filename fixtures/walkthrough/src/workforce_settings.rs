@@ -61,8 +61,9 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
     let c = bilibi_walkthrough_fixture::checking().await?;
     if action == "setup" {
         // The directory port and the company chooser answer only for an
-        // account with a desk: the administrator and the viewer at Company
-        // 001, the manager also where it switches and archives below.
+        // account with a desk: the viewer at Company 001, the administrator
+        // also at Company 002 where it employs someone, and the manager also
+        // where it switches and archives below.
         let binder = crate::seat_administrator(db, &services, &c).await?;
         crate::seat_account(db, &services, &c, &binder, 2, "PW2 viewer", 1, "PW2").await?;
         let users = services.get::<bilibi_user::UserService>("core/user.accounts")?;
@@ -71,6 +72,9 @@ pub(super) async fn run(url: &str, action: &str) -> Result<()> {
                 .set_desk(db, &binder, company, crate::MANAGER, true)
                 .await?;
         }
+        users
+            .set_desk(db, &binder, crate::OTHER_COMPANY, crate::ADMIN, true)
+            .await?;
     }
     let admin = sign_in(db, &services, "admin@example.test").await?;
     let manager = sign_in(db, &services, "manager@example.test").await?;
