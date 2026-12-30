@@ -329,6 +329,8 @@ The executable mounts the real page services and calls their events against the 
 
 Open both routes as the fixture manager. Use the administrator to approve the manager's proposal, and the staff account to progress its owned work. The `skill-pages` modes `revoke-policy`, `revoke-actions` and `restore` change the manager's grants for a second-session check. `archive-company-three` archives Company 003 for a stale-confirmation check. These commands belong only to the disposable fixture. Switching company clears a pending confirmation and replaces that company's form fields, so a typed draft cannot carry into another company's settings or proposal.
 
+**History** in the title row lists the actions the page shows you, or the changes to the policy and action types. **History** in an action's own row lists the decisions on that action.
+
 ## Catalog and requirement profile pages
 
 Open **People → Development → Skills** to manage a company's categories, skills, proficiency scales and requirement profiles. Choose a company first. The chooser uses Workforce's `authorization::company_choices`: active companies and the already-selected pending or suspended company while still authorized; archived companies are never offered. Each list, including scale levels and profile targets, has the shared table controls for columns and row height. These Bilimbi lists have no search, sorting or pagination.
@@ -345,6 +347,8 @@ BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin skills-catal
 ```
 
 Use an empty database for `prepare`. The proof exercises the mounted live pages, field errors, scale and profile publication, weight refusal, revoked permissions between opening and confirming, server-held confirmation dates, invalid replacement selections, version navigation, draft discard and PostgreSQL's published-requirement guard. The same fixture's `revoke-manage`, `restore-manage`, `revoke-publish` and `restore-publish` commands support browser checks in a second session. These commands belong only to the disposable walkthrough.
+
+**History** in the title row lists the changes to categories, skills and scales, or to the open profile with the skills and positions it holds. A draft scale that was discarded leaves the list.
 
 ## Assessments and My skills
 
@@ -363,6 +367,8 @@ The submission form requires an employee within reach, an active skill, an asses
 The page services mirror Bilimbi `Skills.Web.AssessmentsLive` and `Skills.Web.MySkillsLive` in `src/pk5/`. They read through the Skills facade and submit writes through shared `people.skills.*` operation contracts (`PageWrites` with `Pending::None`, matching PK4 and PK6). They add no schema or production records.
 
 For a disposable browser proof, run the default People walkthrough, then `cargo run -p bilibi-people-walkthrough --bin assessment-pages`. It creates independent review work and proves the page events, including a revoked grant between opening and confirming, long evidence, correction, and account unlinking while My skills stays mounted. Its `browser-records` command adds an approved action and a pending reassessment for My skills. Its `revoke-review`, `restore-review`, `unlink-staff` and `relink-staff` commands support the same two-session checks in Chrome.
+
+**History** in the title row lists what happened to the assessments and pending reassessment requests that Assessments shows you. My skills is read only and has none.
 
 ## What AI Connect reads
 

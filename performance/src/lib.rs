@@ -7,6 +7,7 @@ mod agent_input;
 mod agent_reads;
 mod contributions;
 mod descriptions;
+mod history;
 mod inputs;
 mod reads;
 mod reviews;

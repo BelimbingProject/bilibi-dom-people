@@ -62,6 +62,8 @@ Forms offer direct reports, current positions, published profiles and exact reco
 
 Run `DATABASE_URL=… BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin performance-pages` on an empty disposable database to exercise page mounts and live events. It proves all task tables, pagination, cancellation, forged and duplicate confirmations, revoked grants, long evidence, description publication refusals, target review and communication, corrections, independent release, employee responses and an account unlinked while its response form is open.
 
+**History** in the title row lists the records the page shows you, each kind only to those who may edit it. On My performance it lists your own responses.
+
 ## What AI Connect reads
 
 Each read answers what its page shows, with the same checks. The shared rules are in [Workforce](../workforce/README.md#ai-connect-reads-of-the-people-pages).

@@ -29,7 +29,7 @@ Person name and contacts, and the affiliation's designation and work contacts, s
 
 Use **Record request** to propose an identity change. The requests table keeps all decisions and supports sorting, column settings and compact rows. **Approve** and **Reject** first open a confirmation; the server keeps the selected request and decision until you confirm or cancel. The deciding call checks that the request is still pending.
 
-**History** beside Employment, Work profile and Portal access opens the shared audit disclosure when audit viewing is permitted. Profile and access history use their own stored row ids, rather than assuming those ids equal the employment id. Request decisions remain in the requests table.
+**History** in the title row lists changes to the employment, work profile, portal access and change requests. You see the part you may edit: employment needs both employment permissions, the rest needs managing or reviewing employees.
 
 ## Calling the facade
 

@@ -49,6 +49,7 @@ pub use workspace_directory::{
 };
 
 pub mod authorization;
+pub mod history;
 pub mod page_read;
 
 pub use authorization::SelfEmployee;

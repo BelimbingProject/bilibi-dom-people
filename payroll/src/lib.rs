@@ -5,6 +5,7 @@ mod agent_input;
 mod agent_reads;
 mod approval;
 mod assessment;
+mod history;
 mod schedule;
 pub use schedule::Election;
 mod calculation;

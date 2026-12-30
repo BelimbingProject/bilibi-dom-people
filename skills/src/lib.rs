@@ -42,6 +42,7 @@ mod assessment_types;
 mod assessments;
 mod catalog;
 mod contributions;
+mod history;
 mod pk4;
 mod pk5;
 mod pk6;

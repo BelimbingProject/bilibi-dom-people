@@ -6,8 +6,8 @@ use crate::{Access, ChangeRequest, FactRecord, NewChangeRequest, WorkProfile, MA
 use bilibi_database::Db;
 use bilibi_people_workforce::{Employment, EMPLOYMENT_VIEW};
 use bilibi_ui::{
-    page::PanelSpec, BackLink, Card, CommitStates, CommitStatus, CreateButton, Fact, Facts, Form,
-    InlineChoice, InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
+    BackLink, Card, CommitStates, CommitStatus, CreateButton, Fact, Facts, Form, InlineChoice,
+    InlineEdit, InlineField, InlineLongText, Restricted, SectionHeading,
 };
 use supervisor::SupervisorBox;
 
@@ -30,14 +30,6 @@ struct View<'a> {
     unavailable: Html,
     request_dialog: Html,
     confirmation: Html,
-}
-#[derive(Template)]
-#[template(
-    source = "<div id=\"{{ id }}-slot\" data-live-ignore><div id=\"{{ id }}\"></div></div>",
-    ext = "html"
-)]
-struct HistoryAnchor<'a> {
-    id: &'a str,
 }
 
 pub(super) struct Detail {
@@ -67,18 +59,11 @@ pub(super) struct Detail {
     request: HashMap<String, String>,
     errors: Vec<FieldError>,
     pending_review: Option<(i64, &'static str)>,
-    history_available: bool,
 }
 impl Detail {
     pub(super) fn new(core: Arc<Core>, request: &PageRequest<'_, Scope>) -> Result<Self> {
         let id = params::positive_id(request.path.get("id").map(String::as_str))
             .ok_or(Error::NotFound)?;
-        let history_available = inventory::iter::<bilibi_module_registry::Contribution>
-            .into_iter()
-            .any(|entry| {
-                entry.consumer == bilibi_module_registry::contributions::EMBEDS
-                    && entry.id == "audit.record-history"
-            });
         Ok(Self {
             core,
             id,
@@ -115,7 +100,6 @@ impl Detail {
             request: HashMap::new(),
             errors: vec![],
             pending_review: None,
-            history_available,
         })
     }
     fn clear(&mut self) {
@@ -409,13 +393,6 @@ impl Detail {
             )?,
         })
     }
-    fn history_anchor(&self, id: &str) -> Result<Html> {
-        if self.history_available {
-            render(&HistoryAnchor { id })
-        } else {
-            Ok(Html::EMPTY)
-        }
-    }
     fn employment_facts(&self) -> Result<Html> {
         let Some(e) = &self.employment else {
             let Some(e) = &self.employee else {
@@ -662,11 +639,7 @@ impl Detail {
             "Employment",
             "",
             self.employment_facts()?,
-            if self.employment.is_some() {
-                self.history_anchor("employee-employment-history")?
-            } else {
-                Html::EMPTY
-            },
+            Html::EMPTY,
         )?;
         let profile = if let Some(p) = &self.profile {
             let p_value = &p.value;
@@ -707,11 +680,7 @@ impl Detail {
                     id: "work-profile-facts",
                     items,
                 })?,
-                if p.id.is_some() {
-                    self.history_anchor("employee-profile-history")?
-                } else {
-                    Html::EMPTY
-                },
+                Html::EMPTY,
             )?
         } else {
             Html::EMPTY
@@ -759,11 +728,7 @@ impl Detail {
                     id: "portal-access-facts",
                     items,
                 })?,
-                if a.id.is_some() {
-                    self.history_anchor("employee-access-history")?
-                } else {
-                    Html::EMPTY
-                },
+                Html::EMPTY,
             )?
         } else {
             Html::EMPTY
@@ -1168,42 +1133,6 @@ impl LiveState<Scope, Error> for Detail {
             })
         })
     }
-    fn panels(&self) -> Vec<PanelSpec> {
-        if !self.history_available || self.employee.is_none() {
-            return vec![];
-        }
-        [
-            (
-                "employee-employment-history",
-                "people_workforce_employment",
-                self.employment.as_ref().map(|e| e.id),
-            ),
-            (
-                "employee-profile-history",
-                "people_employee_workspace_profile",
-                self.profile.as_ref().and_then(|p| p.id),
-            ),
-            (
-                "employee-access-history",
-                "people_employee_access",
-                self.access.as_ref().and_then(|a| a.id),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(panel, kind, id)| {
-            id.map(|id| PanelSpec {
-                id: panel.into(),
-                embed: "audit.record-history".into(),
-                path: HashMap::from([
-                    ("panel".into(), panel.into()),
-                    ("kinds".into(), kind.into()),
-                    ("id".into(), id.to_string()),
-                ]),
-                query: HashMap::new(),
-            })
-        })
-        .collect()
-    }
 }
 fn detail_spec() -> Result<Arc<ListSpec>> {
     ListSpec {
@@ -1227,12 +1156,12 @@ fn text_fact(title: &'static str, value: &str) -> Fact<'static> {
         ..Fact::default()
     }
 }
-fn card(id: &str, title: &str, description: &str, content: Html, history: Html) -> Result<Html> {
+fn card(id: &str, title: &str, description: &str, content: Html, actions: Html) -> Result<Html> {
     let mut body = render(&SectionHeading {
         id: &format!("{id}-heading"),
         title,
         description,
-        actions: history,
+        actions,
         ..SectionHeading::default()
     })?;
     body.push(&content);

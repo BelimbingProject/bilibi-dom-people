@@ -11,6 +11,7 @@ pub const MANAGE: &str = "people.employees.manage";
 pub const REVIEW: &str = "people.employees.review";
 pub const CAPABILITIES: [&str; 3] = [VIEW, MANAGE, REVIEW];
 
+mod history;
 mod store;
 mod web;
 use bilibi_database::{Db, Error, MutationBoundary};

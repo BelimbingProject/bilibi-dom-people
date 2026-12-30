@@ -96,6 +96,8 @@ counterpart for.
 The page submits each business write through its shared operation. The
 operation checks the live capability again inside the company lock.
 
+**History** in the title row lists the references, aliases and calendar exceptions added for the company.
+
 ## Walkthrough
 
 `fixtures/walkthrough` grants the manager the capability, enters a company's

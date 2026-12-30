@@ -220,6 +220,8 @@ For the page proof, run `cargo run -p bilibi-people-walkthrough --bin payroll_pa
 
 For PY3, run the default walkthrough on a fresh database, then `BILIBI_PAYROLL_PROOF_OUT=/absolute/private/task-directory cargo run -p bilibi-people-walkthrough --bin payroll_documents`. It creates its own approved run and proves pagination inputs, deterministic reports, payslip selection, policy refusals, download headers, grant revocation, expiry and held cleanup recovery. The output directory receives PDFs and frozen calculation data for comparison with Bilimbi.
 
+**History** in the title row lists the changes to setup, or to attendance mappings, for whoever may manage them. Setup records are only added, each from a date, so an addition counts as a change.
+
 ## Runs page
 
 Open `/people/payroll/runs`, choose a company, then choose a frozen run. The Runs menu is under People → Payroll. The page shows the frozen period, country, currency and lock state. Create new runs in Payroll setup.
@@ -231,3 +233,5 @@ Locking the setup and calculating pay each require confirmation. Before finishin
 Pay lines show their rates and amounts before locking or finishing. The page uses the same frozen rates, currency rounding and statutory rules as the final calculation. The warning lists anyone eligible for work during the period with no positive earnings, including an employee with only deductions. It does not prevent a partial run. An unanswered EPF choice withholds that employee's deductions, employer contribution and net pay, and the overall net pay. The run can finish once all choices have answers. The run page offers [report and payslip generation](#generate-and-download-documents) through the same operations as AI Connect. Read-only access keeps the results and downloads visible and explains who can accept contributions and calculate.
 
 The Runs page proof is the `payroll-runs` binary in `fixtures/walkthrough`. On a fresh disposable database, set `BILIBI_PAYROLL_RUN_PROOF_OUT` to a private temporary directory and run `cargo run -p bilibi-people-walkthrough --bin payroll-runs`. It installs the Platform fixture, then exercises manual and mapped intake, time imports, hourly rounding, overlap and replay refusals, final pay, revoked permissions, direct completion, withdrawal during review and rejection, and report/payslip downloads. The `people-agent` walkthrough checks unchanged saves and changes to time, net pay and contribution elections between preview and commit.
+
+With a run open, **History** in the title row lists that run's pay entries, calculations, decisions and documents. The list of runs has none.

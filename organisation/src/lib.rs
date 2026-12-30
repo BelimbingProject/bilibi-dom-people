@@ -40,6 +40,7 @@
 mod agent;
 mod agent_reads;
 mod contributions;
+mod history;
 mod paging;
 mod port;
 mod positions;

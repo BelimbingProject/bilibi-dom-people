@@ -23,6 +23,7 @@
 mod agent;
 mod agent_reads;
 mod contributions;
+mod history;
 mod port;
 mod store;
 mod web;

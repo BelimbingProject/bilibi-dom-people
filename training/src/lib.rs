@@ -39,6 +39,7 @@ mod clock;
 mod contributions;
 mod documents;
 mod download;
+mod history;
 mod insights;
 mod learning_agent;
 mod participation;
