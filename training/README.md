@@ -351,7 +351,7 @@ Run the catalog and page proof independently on a disposable database with `BILI
 
 Open `/people/training/records` to confirm attendance, correct a previous revision, attach evidence, or clean expired documents. The workspace permission `people.training.records.workspace.view` opens the page; it grants no company-wide attendance access.
 
-Choose a company and session, then select an employee, attendance status, correction reason, and record key. Reusing an identical key returns the original fact; changing its contents refuses the write. The sessions and revision tables use shared column controls and compact rows. Revisions use `page` and `perPage` (25, 50, 100, or 300).
+Choose a company and session, then select an employee and attendance status and give a reason. The form makes the record key itself, so nobody types one, and a double click writes one fact. The sessions and revision tables use shared column controls and compact rows. Revisions use `page` and `perPage` (25, 50, 100, or 300).
 
 Select **View evidence** on a revision to see its documents or upload one PDF. Uploads use the shared file control and the operator's `artifacts.max_bytes` limit. The page holds the selected revision on the server and clears unfinished uploads when you change the company, session, or revision. Evidence remains on its original revision after attendance changes.
 

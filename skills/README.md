@@ -223,7 +223,7 @@ For example, propose an action from a current assessment gap with `ActionInput {
 | Function | Permission | Behavior |
 | --- | --- | --- |
 | `request_reassessment(scope, company, employee, skill, reason)` | `reassessments.submit` | Working employee within assessment reach, active skill and an existing score; never the requester themselves. One pending request per employee and skill. Due today in UTC plus `reassessment_due_days`. |
-| `pending_reassessments` | `reassessments.submit` or `.execute` | Performers see all pending requests; requesters see their own. Oldest due first, at most 200, with employee and skill names. |
+| `pending_reassessments` | `reassessments.submit` or `.execute` | Performers see every pending request; requesters see only their own. No limit, oldest due first, with employee and skill names. |
 | `cancel_reassessment` | `reassessments.submit` or `.execute` | Requester or performer may cancel a pending request. Terminal requests cannot change. |
 | `perform_reassessment(scope, company, id, input)` | `reassessments.execute` and `assessments.submit` | Creates a normal pending-review assessment and marks the request performed in one transaction. The request supplies employee, skill and key `reassessment:{id}`. Caller-supplied subject, key and predecessor are ignored. |
 
@@ -351,6 +351,8 @@ Use an empty database for `prepare`. The proof exercises the mounted live pages,
 Open **Development › Assessments** to assess an employee, review evidence, or request a reassessment. **My work › My skills** shows your finalized scores, approved development actions, pending reassessments and reminders.
 
 `/people/skills/assessments` requires `people.skills.assessments.view`. The page shows the independent review and finalization queues, returned work for correction, the assessment register, current gaps and critical-skill coverage. Coverage is visible only with `people.skills.assessments.manage`. The register keeps its status filter in the URL. Each bounded list uses the shared FlexTable column picker and compact rows; Bilimbi does not sort or paginate these lists.
+
+**Reassessment requests** lists every waiting request. It searches employee, skill and reason, sorts by employee, skill or due date, and pages the rows. It opens on the oldest due date, so overdue requests lead and are marked **Overdue**. The search, order and page stay in the URL under `requests_`. **Perform** opens in a dialog.
 
 The submission form requires an employee within reach, an active skill, an assessed level and evidence. Optional fields hold the assessment date, method, validity and notes. A returned assessment's **Correct** action starts a new submission that supersedes the returned record. The page retains its submission key until the write succeeds. Validation refusals keep the entered values.
 
