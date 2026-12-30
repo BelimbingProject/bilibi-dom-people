@@ -853,6 +853,18 @@ pub async fn run(url: &str) -> Result<()> {
         bilibi_company::CreateOutcome::Created(c) => c,
         _ => return Err(Error::Internal),
     };
+    denied(
+        "a company without the actor's desk refuses writes",
+        payroll
+            .put_settings(db, &admin, archived.id, "proof", &["MYR".into()])
+            .await,
+        |e| matches!(e, Refusal::Unauthorized),
+    )?;
+    // Seated there, the administrator is refused only because it is archived.
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(db, &admin, archived.id, ADMIN, true)
+        .await?;
     companies
         .archive_company(db, &admin, archived.id, None)
         .await

@@ -35,8 +35,12 @@ pub(super) async fn run(url: &str) -> Result<()> {
     grants.reconcile(db).await?;
     let auth = services.get::<Authentication>("base/tenancy.authentication")?;
     let client = bilibi_walkthrough_fixture::checking().await?;
-    let admin = auth
-        .authenticate(&**client, 1, 4, "walkthrough".into())
+    // The administrator employs people at both companies, so it needs a desk
+    // at each.
+    let admin = crate::seat_administrator(db, &services, &client).await?;
+    services
+        .get::<bilibi_user::UserService>("core/user.accounts")?
+        .set_desk(db, &admin, crate::OTHER_COMPANY, crate::ADMIN, true)
         .await?;
     for key in [
         SELF_VIEW,
