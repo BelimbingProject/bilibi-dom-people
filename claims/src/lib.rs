@@ -38,6 +38,7 @@ mod contributions;
 mod downloads;
 mod follow_up;
 mod handoff;
+mod history;
 mod money;
 mod operations_web;
 mod policies;

@@ -199,6 +199,8 @@ The page and agent use the same reviewed contracts: `people.claims.request.submi
 
 The disposable walkthrough commands `claims-page` and `claim-operations` create expenses and change links or grants for browser checks. The task's one-door proof exercises the common list, record and operation contracts with both audiences, including complete owner history beyond 500 claims and reviewer employee choices outside the bounded team window.
 
+**History** in the title row lists what happened to the open claim, for the claimant and for the people who approve or pay it. The list has none, because each claim opens a page with History.
+
 ## Claim policies
 
 Open **People → Settings → Claim policies** at `/people/claims/setup` to set up expenses for a company. Choose a company, save its currency codes, then add categories, claim types, assignments and effective-dated policies.
@@ -212,6 +214,8 @@ An assignment opens assigned-only claim types to selected employees. Its row has
 Every write-shaped event rechecks `people.claims.manage` for the selected company. The page and AI Connect use the same operations to change currencies, categories, claim types, assignments, membership and policies. The operations check the grant again under the company lock. Switching company discards unfinished forms and confirmations. Revoked permission clears private setup rows and prevents the next write. Archived companies follow the standard company chooser; the facade refuses writes with `ClaimsError::CompanyArchived`. Form refusals retain entered values, with validation beside the fields and in an error summary. Messages survive table events until dismissed or replaced.
 
 The PC4 walkthrough runs the registered live page against those records: `cargo run -p bilibi-people-walkthrough --bin claim-setup -- proof`. It creates 70 claim types at active Company 001, posts membership arrays after 80 unrelated fields, checks empty and malformed selections, and exercises cancellation, revoked permission, company changes and tampered confirmations. `revoke` and `restore` change the manager's setup permission while the browser stays open. The default walkthrough archives disposable Company 002; `archived` verifies its typed facade refusal and that no category was created. `archive` is available when that company has not yet been archived.
+
+**History** in the title row lists the changes to categories, claim types, policies, assignments, members and currencies.
 
 ## Tenant follow-up rules
 

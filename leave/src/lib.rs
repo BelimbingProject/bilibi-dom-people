@@ -11,6 +11,7 @@ mod carry_forward;
 mod contributions;
 mod entries;
 mod grants;
+mod history;
 mod input;
 mod ledger;
 mod maintenance;

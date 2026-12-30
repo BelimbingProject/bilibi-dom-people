@@ -11,7 +11,7 @@ pub(crate) enum Table {
     Response,
 }
 impl Table {
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Description => "people_performance_descriptions",
             Self::Definition => "people_performance_kpi_definitions",

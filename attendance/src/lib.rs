@@ -32,6 +32,7 @@ mod breaks;
 mod clock;
 mod clock_door;
 mod contributions;
+mod history;
 mod locations;
 mod pay_time;
 mod punches;

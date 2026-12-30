@@ -20,6 +20,8 @@ For a fresh disposable database, run `BILIBI_ENV=development cargo run -p bilibi
 
 The common record read re-resolves the signed-in employee for owner history and otherwise requires `people.leave.requests.approve` and current Workforce team reach at every status. This lets a reviewer find the same decided record they could already read through Workflow. Booking, submission and cancellation use `people.leave.request.submit` and `.cancel` (plus `.send` for pre-upgrade unlinked pending requests), and decisions, rule publication/withdrawal, recalls and exception reviews use Workflow’s `people.leave.request.decide`, `.rules`, `.recall` and `.review` from both the pages and AI Connect. Their supplied-transaction writes keep the company lock, employment proof, independent approval, balance checks, ledger entries and request history together. An identical request-key replay returns the saved request without creating another record or audit change.
 
+**History** in the title row lists what happened to the open leave request, for the employee and the approver. My leave and Leave requests have none, because each request opens a page with History.
+
 ## Public API
 
 Resolve `Leave` from the registry as `people/leave.leave`
@@ -242,6 +244,8 @@ For the PL4 browser checks, run `cargo run -p bilibi-people-walkthrough --bin le
 
 
 Company choices use Workforce's `authorization::company_choices`, which reads the full lifecycle status from Core. Pending and suspended companies are hidden unless already selected; archived companies are always hidden. Keeping a selection does not change the records' read and write rules.
+
+**History** in the title row lists the changes to leave types, policies, leave settings and the balance entries recorded here. Entries that a leave request made are in the History of that request.
 
 ## Queued policy writes
 

@@ -55,6 +55,12 @@ rustfmt --edition 2021 apps/domains/people/fixtures/walkthrough/build.rs apps/do
 
 Then run the walkthrough against a fresh disposable database and run `scripts/domain-ci.sh` from the Platform root. Use `--check` with the same `rustfmt` command to verify formatting; the repository CI runs that check too.
 
+## Page history
+
+Run `cargo run -p bilibi-people-walkthrough -- page-history` on a disposable database that another command here has filled. It checks the History of every People page that has records there: an editor without the audit permission sees it, and a view-only person, an editor of another company and an editor of another tenant are refused. It then checks a request that asks for more, a manager's team, an employee's own records and pages that several permissions edit.
+
+The default walkthrough fills most modules. Repeat it after `performance`, `progression`, `payroll-runs` and `payroll_documents`, each on a database of its own.
+
 ## Sweep B
 
 Mount People in a Bilibi checkout. To check delivery of payroll and claim approvals, also mount Finance at a revision containing its People event subscriber. The proof uses Base Events receipts and has no Finance crate dependency or SQL reference to Finance tables.

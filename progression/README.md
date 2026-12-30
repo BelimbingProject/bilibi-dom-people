@@ -16,6 +16,8 @@ Open **People → My work → My standing** (`/people/progression/my`) to see yo
 
 No effective publication shows the no-policy explanation. A missing employment link, unavailable workforce data or denied evidence read shows the service’s refusal. Losing the policy manage grant leaves history read-only and removes drafting and publication controls.
 
+**History** in the title row lists the policy versions drafted and published, for whoever may manage policies. My standing is read only and has none.
+
 ## Record and publish a policy
 
 Use the `Progression` service (`people/progression.progression`) with the caller's sealed scope and an explicit company. `draft` takes `DraftInput`: a code, positive version, name, ISO effective date, optional `ProfilePin`, and optional `PerformanceRule`. At least one criterion is required.

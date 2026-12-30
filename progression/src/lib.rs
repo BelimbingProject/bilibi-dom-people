@@ -5,6 +5,7 @@ mod agent;
 mod agent_reads;
 mod contributions;
 mod explain;
+mod history;
 mod policies;
 mod store;
 mod types;

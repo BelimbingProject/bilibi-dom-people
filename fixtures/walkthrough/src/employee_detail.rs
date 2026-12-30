@@ -306,10 +306,6 @@ pub(super) async fn run(
             .contains(&format!("data-record-id=\"{employee}\"")),
         "workspace follow announces the employee id rather than the page id",
     )?;
-    prove(
-        state.panels().len() == 3,
-        "all three fact sections use shared audit history",
-    )?;
 
     // Core contact restrictions must render as restricted, not as an empty
     // contact or as a fallback to an earlier directory value.
@@ -604,9 +600,8 @@ pub(super) async fn run(
         .await?;
     prove(
         body.html.contains("This employee is unavailable")
-            && !body.html.contains("Detail proof location")
-            && state.panels().is_empty(),
-        "revoking view clears facts and history from the mounted state",
+            && !body.html.contains("Detail proof location"),
+        "revoking view clears facts from the mounted state",
     )?;
     grants
         .set_direct(

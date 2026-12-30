@@ -242,6 +242,8 @@ The page service is `people/training.learning_pages`, implemented in `src/web_le
 
 For a mounted-page refusal proof, prepare the disposable database with `cargo run -p bilibi-people-walkthrough`, then keep the Learning page open. With the same `DATABASE_URL` and `BILIBI_ENV=development`, run `cargo run -p bilibi-people-walkthrough --bin learning-control -- deny-submit`, then press the stale request control. `allow-submit` restores the grant. The command also supports `deny-budget-manage`, `allow-budget-manage`, `unlink-staff`, `relink-staff` and `archive-company-three`. Company 002 is already archived by an earlier proof; archiving Company 003 is permanent, so use it last. These commands call the owning facades and belong only on the disposable walkthrough database.
 
+**History** in the title row lists what happened to the open request, the plans of the open register, or the budgets and currencies. The list of requests has none, because each request opens a page with History.
+
 ## Evaluation and effectiveness
 
 Employees evaluate completed sessions, and their current direct managers record what changed at work. The service follows Bilimbi `Training.Evaluation`; My evaluations and Effectiveness follow in PT9.
@@ -346,6 +348,8 @@ The page checks access before each write-shaped event and the facade checks agai
 
 Run the catalog and page proof independently on a disposable database with `BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin training-catalog-pages`. It installs the Platform fixture, runs the PT1 catalog proofs, and exercises real page mounts and events. PT6 covers long descriptions, inline save and stale drafts, deactivate/reactivate and repeated intent, revoked grants, read-only controls, URL pagination, the company-zone midnight boundary and session capacity refusal. It leaves manager and viewer accounts ready for browser checks.
 
+**History** in the title row lists the changes to courses, or to events and sessions.
+
 
 ## Training records and passports
 
@@ -375,6 +379,8 @@ For a stale-control browser check, keep the manager's records page open and run 
 
 On a new disposable database, run `bilibi-web migrate` and `BILIBI_ENV=development bilibi-web seed-production` first. Set `BILIBI_TRAINING_PROOF_ROOT` to a private scratch directory, then run `BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin training-records-control -- prepare`. It installs the Platform fixture, creates its own employments and course, and records 27 completed sessions, 27 attendance revisions on one session, and original-revision evidence through the owners. It prints the record and team-passport URLs for the browser proof. Run this preparation once on a fresh disposable database.
 
+**History** in the title row lists the attendance and evidence recorded. The passports are read only and have none.
+
 ## Effectiveness and evaluation pages
 
 Open **Effectiveness** at `/people/training/effectiveness` to answer direct reports' reviews, read frozen summaries, or configure evaluation policy.
@@ -395,6 +401,8 @@ Unsaved settings show proposed starting values: seven evaluation days, checkpoin
 Reviews, published policy history and frozen summary scores use shared FlexTables with column controls and compact rows. Review pages use `page` and `perPage`, with 25, 50, 100 or 300 rows. My evaluations keeps its independent state in `evaluation_page` and `evaluation_perPage`. Bilimbi defines no search or record sorting for these lists. Blank scores appear as “Unknown” in recorded answers. Suppressed summary rows expose neither their known-answer count nor their mean.
 
 Policy publication and answers wait for a ConfirmDialog. Preparing reviews, refreshing reminders and freezing periods also wait for confirmation. The mounted page keeps the selected company, session, answer values and policy input on the server. Every write-shaped event checks current permission; the Training facade repeats its checks under the company lock. A revoked grant, unlinked account or archived company returns a recoverable message. Switching companies closes old drafts and confirmations.
+
+**History** in the title row lists the changes to evaluation settings and policies.
 
 ## Learning insights page
 

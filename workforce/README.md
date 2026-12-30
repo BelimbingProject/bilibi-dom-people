@@ -373,6 +373,19 @@ Sibling People workflows can call `lock_working_employee(tx, scope, company, emp
 
 `prove_self_or_direct_report` is the object-safe subject check for an Artifacts owner callback. The owner first checks its own capability and supplies the live scope Artifacts re-proved. The caller holds the company lock across the file operation and the self employment lock for self-service. Workforce resolves the working statuses through Settings, then checks the linked employment and subject on the callback transaction. It avoids taking the caller's locks again on a second connection. The method proves identity and relationship only; it grants no application permission and exposes no employment facts.
 
+## History of a page
+
+Whoever may edit a page sees **History** in the title row. Each module says what its pages list in `src/history.rs` with `bilibi_authz::page_history!`; the Platform's `apps/base/authz/README.md`, "History of a page", describes the contract. `history` in this crate holds the answers that People pages share:
+
+| Use | For |
+| --- | --- |
+| `CompanyPage` | A page that lists records of the whole company, or of the reader's team. Name the permission that opens the page, and for each permission that edits, the `Rows` and settings it edits. |
+| `OwnRead` | A page with a narrower rule, such as one request or a person's own records. Ask the page's own read again and name each record it returned with `record`. |
+
+Both check the permission that opens the page as well as the one that edits, for the company in the address or the current company. The audit permission stands in for the edit permission only.
+
+Pass every field that the page does not show, or that the heading already names, in `hidden`. A change to hidden fields alone is not listed.
+
 ## Connector directory port
 
 The provider is `people/workforce.directory`. Call it through Base Ports with the caller's sealed scope and connection or transaction. **The connector declares only `base/ports`; it never depends on this crate or reads People tables.** The same tenant and live-company proofs as the Workforce read facade apply on every call. These public directory reads need no additional Workforce capability, as in Bilimbi; private employment facts and settings writes keep their own grants. Core still masks contacts the reader may not see.
@@ -433,6 +446,8 @@ Unknown reads or fields, malformed values, out-of-range page sizes and invalid o
 ## PW2 proof
 
 Run `cargo run -p bilibi-people-walkthrough --bin workforce-settings -- setup` against an empty disposable database. The PW2 block exercises the connector directory port: both company axes, one-row employee pages, stable watermarks, bounded continuation, mismatched cursors, Core contact permissions, pending Core contact changes on the caller’s transaction, archived-company refusals and the Organisation pass-through.
+
+The [page history walkthrough](../fixtures/walkthrough/README.md#page-history) checks every page of the Domain.
 
 ## People sweep A
 

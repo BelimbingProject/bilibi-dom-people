@@ -21,7 +21,7 @@ pub(crate) enum Kind {
     EmployeeRate,
 }
 impl Kind {
-    pub(crate) fn table(self) -> &'static str {
+    pub(crate) const fn table(self) -> &'static str {
         match self {
             Self::Classification => "people_payroll_classifications",
             Self::Item => "people_payroll_items",

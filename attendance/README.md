@@ -243,6 +243,8 @@ Both pages use shared FlexTables and recheck company access before each write. T
 
 For a disposable browser proof, run `DATABASE_URL=… BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin attendance-pages`, then start `bilibi-web run` against that database. Sign in as `manager@example.test` with the Platform walkthrough password. Search for `PA5-002`: one employee is shown while the pending count remains two. Confirm Publish week to release both drafts. Attendance approvals starts with three requests; the manager can decide the staff requests, and `admin@example.test` can decide the manager request independently. `viewer@example.test` cannot open either page.
 
+**History** in the title row lists the roster changes, or the missing-punch requests and decisions, of the same employees as the page. That includes requests already decided. On Correct punches it covers the chosen day.
+
 ## My attendance
 
 Open `/people/attendance/my` to clock in or out, see your recent days and upcoming shifts, or record a missed punch. The page requires `people.attendance.self.view` and a desk in the selected workplace and a working employment linked to your Person there. Switch desks in the top bar to change workplace.
@@ -263,6 +265,8 @@ BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin my-attendanc
 
 Sign in as `manager@example.test` with the Platform fixture password. The page shows 31 of 32 recorded days, a shift and a rest day, and a recorded missed punch. A draft replacement and the published shift on day 15 stay outside this view. Run the same binary with `off`, `location` or `on` to change clocking policy; `revoke` and `restore` change the manager’s self-service grant. `unlink` and `link` change the manager’s account link; `link-staff` links the staff account for the empty-state proof. Account link changes end the affected account’s sessions, so sign in again afterwards.
 
+**History** in the title row lists what happened to your own missing-punch requests.
+
 ## Attendance settings pages
 
 Open **People → Settings → Attendance rules** to select a company and save its five clocking rules. The Shift templates and Clocking locations tabs let you add, retire and reactivate records. The Allowance rules tab appears when you may manage allowances for the selected company; its history includes retired versions and offers End and Retire for active versions. The Time clocks tab appears when you may set up time clocks: add a clock, copy its address, Clock ID and one-time secret, switch it on or off, replace its secret, and see its last punch and last refusal.
@@ -270,3 +274,5 @@ Open **People → Settings → Attendance rules** to select a company and save i
 The routes are `/people/attendance/rules` and, under it, `/shifts`, `/locations`, `/allowances` and `/clocks`. Tabs use shared patch navigation and keep the company selection. Lists use `FlexTable` with `ListState` and `ListColumns`, including column arrangement and compact rows. Retire, reactivate and end actions hold the selected record and date on the server until confirmation. Every write checks the current company permission before calling the facade, which checks again under its mutation lock. Invalid forms keep entered values and show Bilimbi's refusal messages.
 
 For a disposable browser proof, run `DATABASE_URL=… BILIBI_ENV=development cargo run -p bilibi-people-walkthrough --bin attendance-settings -- seed`. The manager can use all four pages; the linked contractor can use rules, shifts and locations only. The binary also accepts `revoke` and `restore` for a connected manager session, and `archive-company-two` to archive the second company through Core while its form is open. Use it only against a disposable database.
+
+**History** in the title row lists the changes to the records of the open tab, for whoever may manage them. A time clock's secret is never recorded.
