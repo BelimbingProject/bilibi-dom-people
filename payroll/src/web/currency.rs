@@ -6,8 +6,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use tokio_postgres::GenericClient;
 
-/// Loads active currencies from `core/currency` and preserves any saved or draft
-/// withdrawn/custom codes so existing selections remain visible and editable.
+/// Core's currency choices, keeping the codes the setup or its draft holds.
 pub(super) async fn load_choices(
     currencies: &bilibi_currency::Currencies,
     client: &(impl GenericClient + Sync),
@@ -15,35 +14,16 @@ pub(super) async fn load_choices(
     setup: Option<&crate::Setup>,
     draft: Option<&super::Draft>,
 ) -> Result<Vec<Choice>> {
-    let mut options = currencies.choices(client, scope).await?;
-    let extra = setup
+    let kept: Vec<String> = setup
         .into_iter()
         .flat_map(|s| s.currencies.iter().cloned())
         .chain(
             draft
                 .into_iter()
                 .flat_map(|d| parse_csv(d.get("currencies"))),
-        );
-    for code in extra {
-        if options.iter().any(|o| o.value == code) {
-            continue;
-        }
-        if let Some(c) = currencies.get(client, scope, &code).await? {
-            if !options.iter().any(|o| o.value == c.code) {
-                let label = if c.withdrawn {
-                    format!("{} (Withdrawn)", c.label())
-                } else {
-                    c.label()
-                };
-                options.push(Choice::new(label, c.code));
-            } else {
-                options.push(Choice::new(code.clone(), code));
-            }
-        } else {
-            options.push(Choice::new(code.clone(), code));
-        }
-    }
-    Ok(options)
+        )
+        .collect();
+    currencies.choices_with_saved(client, scope, &kept).await
 }
 
 pub(super) fn parse_csv(raw: &str) -> Vec<String> {

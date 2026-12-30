@@ -50,7 +50,7 @@ inventory::submit! {
         dependencies: &[
             "base/agent_api", "base/authz", "base/database", "base/module_registry", "base/party_ids",
             "base/principal_directory", "base/settings", "base/tenancy", "base/datetime", "base/queue",
-            "base/events", "base/notifications", "base/schedule", "core/work_calendar", "base/menu", "base/ui", "base/workflow", "core/company",
+            "base/events", "base/locale", "base/notifications", "base/schedule", "core/work_calendar", "base/menu", "base/ui", "base/workflow", "core/company",
             "people/settings", "people/workforce", "people/reference_data",
         ],
         migrations: &[

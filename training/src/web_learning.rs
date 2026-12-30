@@ -716,7 +716,8 @@ impl Learning {
                 Err(e) => self.error = Some(e.to_string()),
             }
             self.currency_options = if self.can(BUDGETS_MANAGE) {
-                currency::load_choices(&self.currency_store, &**client, scope, &self.currencies)
+                self.currency_store
+                    .choices_with_saved(&**client, scope, &self.currencies)
                     .await?
             } else {
                 vec![]

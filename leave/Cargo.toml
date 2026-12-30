@@ -30,6 +30,7 @@ bilibi-ui.workspace = true
 bilibi-work-calendar.workspace = true
 bilibi-notifications.workspace = true
 bilibi-events.workspace = true
+bilibi-locale.workspace = true
 bilibi-schedule.workspace = true
 bilibi-workflow.workspace = true
 inventory.workspace = true

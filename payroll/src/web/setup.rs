@@ -289,7 +289,10 @@ impl State {
                         row("item", r.id)
                             .slot("code", Html::text(&r.code))
                             .slot("name", Html::text(&r.name))
-                            .slot("amount", Html::text(&super::group_decimal(&r.amount)))
+                            .slot(
+                                "amount",
+                                Html::text(&bilibi_locale::grouped_decimal(&r.amount)),
+                            )
                             .slot("currency", Html::text(&r.currency))
                             .slot(
                                 "effective",
@@ -411,7 +414,7 @@ impl State {
                                 "rate",
                                 Html::text(&format!(
                                     "{} {}",
-                                    super::group_decimal(&r.rate),
+                                    bilibi_locale::grouped_decimal(&r.rate),
                                     data.items
                                         .iter()
                                         .find(|i| i.id == r.item_id)

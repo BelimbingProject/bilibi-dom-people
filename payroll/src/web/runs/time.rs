@@ -314,7 +314,7 @@ impl RunState {
         let total = format!(
             "{} {}",
             text(&plan, "currency"),
-            group_decimal(&text(&plan, "amount"))
+            bilibi_locale::grouped_decimal(&text(&plan, "amount"))
         );
         let lines = plan["lines"].as_array().ok_or(Error::Internal)?;
         let people: std::collections::BTreeSet<_> = lines
