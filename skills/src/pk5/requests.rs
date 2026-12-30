@@ -20,6 +20,7 @@ pub(super) struct RequestList {
 }
 impl RequestList {
     pub(super) fn new(query: &HashMap<String, String>) -> Result<Self> {
+        // no table: each row joins a request with its employee and skill names
         let columns = ListColumns::mount(
             "reassessment-requests",
             vec![
