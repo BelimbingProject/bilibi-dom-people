@@ -134,8 +134,9 @@ impl Skills {
         })).await?)
     }
 
-    /// Oldest due requests, at most 200. Performers see every pending request;
-    /// requesters see only their own, even if their supervisor reach changes.
+    /// Every pending request, oldest due first, so overdue ones lead.
+    /// Performers see all of them; requesters see only their own, even if
+    /// their supervisor reach changes.
     pub async fn pending_reassessments(
         &self,
         db: &Db,
@@ -153,7 +154,7 @@ impl Skills {
         self.current_company(&**client, scope, company).await?;
         let performer =
             authorization::allowed(&**client, scope, company, REASSESSMENTS_EXECUTE).await;
-        let list=client.query(&format!("SELECT {} FROM people_skill_reassessment_requests WHERE tenant_id=$1 AND company_id=$2 AND status='pending' AND ($3 OR requested_by_user_id=$4) ORDER BY due_on,id LIMIT 200",columns()), &[&scope.tenant(),&company,&performer,&scope.user()]).await.map_err(Error::from)?.iter().map(request).collect::<DbResult<Vec<_>>>()?;
+        let list=client.query(&format!("SELECT {} FROM people_skill_reassessment_requests WHERE tenant_id=$1 AND company_id=$2 AND status='pending' AND ($3 OR requested_by_user_id=$4) ORDER BY due_on,id",columns()), &[&scope.tenant(),&company,&performer,&scope.user()]).await.map_err(Error::from)?.iter().map(request).collect::<DbResult<Vec<_>>>()?;
         let names = access::names(
             self,
             &**client,

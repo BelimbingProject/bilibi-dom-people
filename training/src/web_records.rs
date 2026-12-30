@@ -682,6 +682,9 @@ impl Records {
                     Some("absent") => Some(AttendanceStatus::Absent),
                     _ => None,
                 };
+                // The key is good for one posting. A repeat of this click replays
+                // the fact, and the next render carries a new key.
+                let import_key = self.draft.remove("import_key").unwrap_or_default();
                 if let (Some(session_id), Some(employee_id), Some(status)) =
                     (self.session, employee, status)
                 {
@@ -698,7 +701,7 @@ impl Records {
                                 "employee_id": employee_id,
                                 "status": status.as_str(),
                                 "reason": self.value("reason"),
-                                "import_key": self.value("import_key"),
+                                "import_key": import_key,
                             }),
                         )
                         .await;
@@ -706,7 +709,7 @@ impl Records {
                         self.draft.clear();
                     }
                 } else {
-                    self.fail(TrainingError::InvalidRecord.to_string());
+                    self.fail("Choose an employee and their attendance.");
                 }
             }
             "upload" => {
@@ -984,11 +987,14 @@ impl Records {
                 if let Some(id) = fact.impersonator_id {
                     actor.push_str(&format!(" via {id}"));
                 }
+                // Someone no longer working is not in the list, only their number.
+                let employee = self
+                    .attendance_employees
+                    .iter()
+                    .find(|e| e.id == fact.employee_id)
+                    .map_or_else(|| fact.employee_id.to_string(), |e| e.name.clone());
                 Ok(FlexRow::new(fact.id.to_string())
-                    .cell(
-                        "employee",
-                        bilibi_ui::Cell::text(fact.employee_id.to_string()),
-                    )
+                    .cell("employee", bilibi_ui::Cell::text(employee))
                     .cell("revision", bilibi_ui::Cell::text(fact.revision.to_string()))
                     .cell("status", bilibi_ui::Cell::text(fact.status.as_str()))
                     .cell("reason", bilibi_ui::Cell::text(&fact.reason))
@@ -1058,10 +1064,8 @@ impl Records {
                         .attr("maxlength", "2000"),
                     Field::in_form("record", "import_key")
                         .id("record-import_key")
-                        .label("Record key")
-                        .value(self.value("import_key"))
-                        .required()
-                        .attr("maxlength", "160"),
+                        .kind(InputKind::Hidden)
+                        .value(format!("page:{}", Timestamp::now())),
                 ];
                 for field in &mut fields {
                     for item in self.summary.items.iter().filter(|e| e.target == field.id) {
@@ -1167,10 +1171,7 @@ impl Records {
             "retention-holds",
             "Retention holds",
             rows,
-            EmptyState::missing(
-                "No retention holds",
-                "Expired training documents are maintained by the document service.",
-            ),
+            EmptyState::missing("No retention holds", ""),
             None,
         )?;
         render(&RetentionView {

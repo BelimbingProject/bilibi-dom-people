@@ -2,6 +2,7 @@
 //! These pages call the one Skills facade; drafts and confirmations live here.
 mod assessments;
 mod my;
+mod requests;
 use crate::{Skills, SkillsError};
 use bilibi_database::{Error, Result};
 use bilibi_people_workforce::{authorization, CompanySummary};
@@ -156,6 +157,7 @@ fn message(e: &SkillsError) -> String {
 
 /// Bilimbi's bounded record lists have neither server sorting nor paging.
 /// Each retains those bounds, with the shared column picker and row density.
+/// Waiting reassessment requests are unbounded: see `requests.rs`.
 struct Table {
     columns: ListColumns,
     list: ListState,
@@ -217,7 +219,6 @@ impl Table {
                     "assessment-register" => "assessment-register-empty".to_owned(),
                     "team-gaps" => "team-gaps-empty".to_owned(),
                     "coverage" => "coverage-empty".to_owned(),
-                    "reassessment-requests" => "reassessment-empty".to_owned(),
                     "my-skills" => "my-skills-empty".to_owned(),
                     "my-actions" => "my-actions-empty".to_owned(),
                     "my-reassessments" => "my-reminders-empty".to_owned(),
@@ -231,13 +232,16 @@ impl Table {
 fn render(t: &impl askama::Template) -> Result<Html> {
     Html::render(t).map_err(|_| Error::Internal)
 }
-fn section(id: &str, title: &str, body: Html) -> Result<Html> {
-    let mut h = render(&SectionHeading {
+fn heading(id: &str, title: &str) -> Result<Html> {
+    render(&SectionHeading {
         id,
         title,
         class: "mt-5 mb-2",
         ..SectionHeading::default()
-    })?;
+    })
+}
+fn section(id: &str, title: &str, body: Html) -> Result<Html> {
+    let mut h = heading(id, title)?;
     h.push(&render(&Card {
         id: &format!("{id}-card"),
         body,

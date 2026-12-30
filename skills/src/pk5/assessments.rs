@@ -1,11 +1,15 @@
 //! Mirrors Bilimbi Skills.Web.AssessmentsLive; each decision rechecks authority.
+use super::requests::RequestList;
 use super::*;
 use crate::{
     AssessableEmployee, AssessmentFilters, AssessmentInput, AssessmentQueue, AssessmentView,
-    Coverage, ReassessmentView, ScoreView, Skill, ASSESSMENTS_APPROVE, ASSESSMENTS_REVIEW,
-    ASSESSMENTS_SUBMIT, ASSESSMENTS_VIEW, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
+    Coverage, ScoreView, Skill, ASSESSMENTS_APPROVE, ASSESSMENTS_REVIEW, ASSESSMENTS_SUBMIT,
+    ASSESSMENTS_VIEW, REASSESSMENTS_EXECUTE, REASSESSMENTS_SUBMIT,
 };
-use bilibi_ui::page::{LiveBody, LiveFuture, LiveInput, LiveRequest};
+use bilibi_ui::{
+    page::{LiveBody, LiveFuture, LiveInput, LiveRequest},
+    Modal, ModalWidth,
+};
 use serde_json::json;
 
 struct Pending {
@@ -53,7 +57,7 @@ pub(super) struct Assessments {
     register: Vec<AssessmentView>,
     gaps: Vec<ScoreView>,
     coverage: Option<Vec<Coverage>>,
-    requests: Vec<ReassessmentView>,
+    requests: RequestList,
     people: Vec<AssessableEmployee>,
     skills: Vec<Skill>,
     review_table: Table,
@@ -62,7 +66,6 @@ pub(super) struct Assessments {
     register_table: Table,
     gaps_table: Table,
     coverage_table: Table,
-    requests_table: Table,
     correcting: Option<AssessmentView>,
     returning: Option<i64>,
     performing: Option<i64>,
@@ -94,7 +97,7 @@ impl Assessments {
             register: vec![],
             gaps: vec![],
             coverage: None,
-            requests: vec![],
+            requests: RequestList::new(query)?,
             people: vec![],
             skills: vec![],
             review_table: Table::new(
@@ -165,17 +168,6 @@ impl Assessments {
                     ("covered", "Covered"),
                 ],
             )?,
-            requests_table: Table::new(
-                "reassessment-requests",
-                "requests_grid",
-                &[
-                    ("employee", "Employee"),
-                    ("skill", "Skill"),
-                    ("due", "Due"),
-                    ("reason", "Reason"),
-                    ("controls", "Actions"),
-                ],
-            )?,
             correcting: None,
             returning: None,
             performing: None,
@@ -213,7 +205,7 @@ impl Assessments {
         };
         self.register.clear();
         self.gaps.clear();
-        self.requests.clear();
+        let mut requests = vec![];
         self.people.clear();
         self.skills.clear();
         self.coverage = None;
@@ -271,7 +263,7 @@ impl Assessments {
                     .assessable(db, scope, company)
                     .await
                     .unwrap_or_default();
-                self.requests = self
+                requests = self
                     .core
                     .skills
                     .pending_reassessments(db, scope, company)
@@ -295,8 +287,7 @@ impl Assessments {
         self.register_table
             .load(&self.register, |r| r.assessment.id.to_string());
         self.gaps_table.load(&self.gaps, |r| r.score.id.to_string());
-        self.requests_table
-            .load(&self.requests, |r| r.request.id.to_string());
+        self.requests.load(requests);
         self.coverage_table
             .load(self.coverage.as_deref().unwrap_or_default(), |r| {
                 r.skill_id.to_string()
@@ -338,6 +329,7 @@ impl Assessments {
             "select_company" => {
                 self.company.id = id(p, "company_id");
                 self.reset();
+                self.requests.read_query(&HashMap::new())?;
             }
             "filter_register" => self.status = status(Some(text(p, "status"))),
             "review_grid" => self.review_table.event(p)?,
@@ -346,12 +338,15 @@ impl Assessments {
             "register_grid" => self.register_table.event(p)?,
             "gaps_grid" => self.gaps_table.event(p)?,
             "coverage_grid" => self.coverage_table.event(p)?,
-            "requests_grid" => self.requests_table.event(p)?,
+            "requests_grid" | "requests_filters" | "requests_page" => {
+                self.requests.event(event, p)?
+            }
             "dismiss_confirm" => self.pending = None,
             "dismiss_return" => self.returning = None,
             "dismiss_perform" => {
                 self.performing = None;
                 self.perform_draft.clear();
+                self.flash = Flash::default();
             }
             "dismiss_correction" => {
                 self.correcting = None;
@@ -486,13 +481,14 @@ impl Assessments {
                 }
             }
             "start_perform" => {
+                // The dialog shows the page's message: drop an earlier one.
+                self.flash = Flash::default();
                 if self.allowed(db, scope, REASSESSMENTS_EXECUTE).await {
-                    self.performing = self
-                        .requests
-                        .iter()
-                        .find(|r| Some(r.request.id) == id(p, "id"))
-                        .map(|r| r.request.id);
+                    self.performing = self.requests.find(id(p, "id")).map(|r| r.request.id);
                     self.perform_draft.clear();
+                    if self.performing.is_none() {
+                        self.flash.error("That item is no longer pending.");
+                    }
                 }
             }
             "perform_reassessment" => {
@@ -530,11 +526,7 @@ impl Assessments {
                 if !executable && !self.allowed(db, scope, REASSESSMENTS_SUBMIT).await {
                     return Ok(());
                 }
-                if let Some(v) = self
-                    .requests
-                    .iter()
-                    .find(|r| Some(r.request.id) == id(p, "id"))
-                {
+                if let Some(v) = self.requests.find(id(p, "id")) {
                     self.pending = self.company.id.map(|company| Pending {
                         company,
                         command: Command::Cancel(v.request.id),
@@ -617,6 +609,7 @@ impl Assessments {
         if !self.status.is_empty() {
             q.insert("status".into(), self.status.clone());
         }
+        q.extend(self.requests.query());
         q
     }
 }
@@ -626,8 +619,9 @@ fn status(value: Option<&str>) -> String {
         .unwrap_or_default()
         .into()
 }
-fn shown<T: std::fmt::Display>(v: Option<T>) -> String {
-    v.map(|v| v.to_string()).unwrap_or_default()
+fn shown(v: Option<jiff::civil::Date>) -> String {
+    let dates = bilibi_datetime::DisplayContext::anonymous();
+    v.map(|v| dates.render_date(v)).unwrap_or_default()
 }
 fn assessment_detail(v: &AssessmentView) -> String {
     format!(
@@ -962,71 +956,43 @@ impl Assessments {
         }
         Ok(body)
     }
-    fn reassessments(&self) -> Result<Html> {
-        let rows = self
-            .requests
-            .iter()
-            .map(|v| {
-                let r = &v.request;
-                let mut controls = Html::EMPTY;
-                if self.can_perform {
-                    controls.push(&button("start_perform", "Perform", r.id)?);
-                }
-                if self.can_cancel {
-                    controls.push(&button("cancel_reassessment", "Cancel request", r.id)?);
-                }
-                Ok(row("reassessment", r.id)
-                    .slot("employee", Html::text(&v.employee_name))
-                    .slot(
-                        "skill",
-                        Html::text(v.skill_name.as_deref().unwrap_or_default()),
-                    )
-                    .slot("due", Html::text(&shown(r.due_on)))
-                    .slot("reason", Html::text(&r.reason))
-                    .slot("controls", controls))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut body = self.requests_table.render(
-            "Reassessment requests",
-            rows,
-            "No reassessment is waiting.",
+    fn perform_dialog(&self) -> Result<Html> {
+        let Some(v) = self.requests.find(self.performing) else {
+            return Ok(Html::EMPTY);
+        };
+        let get = |k: &str| self.perform_draft.get(k).cloned().unwrap_or_default();
+        let body = form(
+            &format!("perform-form-{}", v.request.id),
+            "perform_reassessment",
+            vec![
+                field("perform[assessed_level]", "Reassessed level")
+                    .kind(InputKind::Number)
+                    .attr("min", "0")
+                    .attr("max", "20")
+                    .required()
+                    .value(get("assessed_level")),
+                field("perform[evidence]", "Reassessment evidence")
+                    .kind(InputKind::Textarea)
+                    .attr("maxlength", "4000")
+                    .required()
+                    .value(get("evidence")),
+            ],
+            "Perform",
         )?;
-        if let Some(v) = self
-            .requests
-            .iter()
-            .find(|v| Some(v.request.id) == self.performing)
-        {
-            let get = |k: &str| self.perform_draft.get(k).cloned().unwrap_or_default();
-            let mut f = form(
-                &format!("perform-form-{}", v.request.id),
-                "perform_reassessment",
-                vec![
-                    field("perform[assessed_level]", "Reassessed level")
-                        .kind(InputKind::Number)
-                        .attr("min", "0")
-                        .attr("max", "20")
-                        .required()
-                        .value(get("assessed_level")),
-                    field("perform[evidence]", "Reassessment evidence")
-                        .attr("maxlength", "4000")
-                        .required()
-                        .value(get("evidence")),
-                ],
-                "Perform",
-            )?;
-            f.push(&button("dismiss_perform", "Cancel", 0)?);
-            body.push(&section(
-                "perform-reassessment-section",
-                &format!(
-                    "{} · {}",
-                    v.employee_name,
-                    v.skill_name.as_deref().unwrap_or_default()
-                ),
-                f,
-            )?);
-        }
-        body.push(&self.request_form()?);
-        Ok(body)
+        render(&Modal {
+            id: "perform-reassessment",
+            title: &format!(
+                "{} · {}",
+                v.employee_name,
+                v.skill_name.as_deref().unwrap_or_default()
+            ),
+            cancel_event: "dismiss_perform",
+            width: ModalWidth::Wide,
+            close_icon: true,
+            flash: Some(self.flash.map()),
+            body,
+            ..Modal::default()
+        })
     }
     pub(super) fn render(&self) -> Result<String> {
         use askama::Template;
@@ -1047,18 +1013,29 @@ impl Assessments {
                 "Waiting on you",
                 self.queue()?,
             )?);
+            let request_form = self.request_form()?;
             body.push(&render(&AssessmentForms {
                 assessment: section(
                     "assessment-form-section",
                     "Assess an employee",
                     self.assessment_form()?,
                 )?,
-                reassessment: section(
-                    "reassessment-section",
-                    "Reassessment requests",
-                    self.reassessments()?,
-                )?,
+                request: if request_form.is_empty() {
+                    request_form
+                } else {
+                    section(
+                        "reassessment-request-section",
+                        "Request a reassessment",
+                        request_form,
+                    )?
+                },
             })?);
+            body.push(&heading("reassessment-section", "Reassessment requests")?);
+            body.push(&self.requests.render(
+                self.company.today,
+                self.can_perform,
+                self.can_cancel,
+            )?);
             let mut register = render(&Form {
                 id: "register-filter",
                 event: "filter_register",
@@ -1159,6 +1136,7 @@ impl Assessments {
                 )?);
             }
         }
+        let mut dialogs = self.perform_dialog()?;
         let confirmation = match &self.pending {
             Some(p) => confirm(
                 true,
@@ -1168,26 +1146,17 @@ impl Assessments {
             )?,
             None => Html::EMPTY,
         };
+        dialogs.push(&confirmation);
         View {
             flash: self.flash.map(),
             page_id: "assessments-page",
             title: "Assessments",
-            subtitle: self
-                .company
-                .selected
-                .as_ref()
-                .map(|c| {
-                    format!(
-                        "{} · Evidence-backed skill assessments and reassessment",
-                        c.name
-                    )
-                })
-                .unwrap_or_default(),
+            subtitle: String::new(),
             has_company: !self.company.companies.is_empty(),
             company_form: "assessments-company-form",
             company: self.company.field("assessments"),
             body,
-            confirm: confirmation,
+            confirm: dialogs,
         }
         .render()
         .map_err(|_| Error::Internal)
@@ -1208,6 +1177,7 @@ impl LiveState<Scope, Error> for Assessments {
                     }
                     self.company.id = company;
                     self.status = status(q.get("status").map(String::as_str));
+                    self.requests.read_query(q)?;
                     self.pending = None;
                 }
                 LiveInput::Refresh => (),
@@ -1259,5 +1229,5 @@ fn assessment_json(company: i64, a: &AssessmentInput) -> Value {
 #[template(path = "pk5_assessment_forms.html")]
 struct AssessmentForms {
     assessment: Html,
-    reassessment: Html,
+    request: Html,
 }
