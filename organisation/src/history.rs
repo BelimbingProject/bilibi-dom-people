@@ -35,6 +35,7 @@ bilibi_authz::page_history!(
                         "(SELECT p.code FROM people_positions p WHERE p.id=r.position_id)",
                     )
                     .about("r.employee_id")
+                    .says(&["position_id"])
                     // A placement ends in place and keeps no time of saving.
                     .latest("coalesce(r.effective_to, r.effective_from)")
                     .added(),

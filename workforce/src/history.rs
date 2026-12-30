@@ -12,6 +12,7 @@ use bilibi_authz::history::{HistoryOwner, Reader, Trail, TrailSet};
 use bilibi_database::{Db, Error};
 use bilibi_tenancy::{ProofFuture, Scope};
 use bilibi_ui::params;
+use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 use tokio_postgres::GenericClient;
 
@@ -21,14 +22,19 @@ const LATEST: i64 = 51;
 /// Records whose parts are saved without touching them, newest first.
 const HOLDERS: i64 = 500;
 /// What every People record repeats beside what the page shows: the company it
-/// belongs to and who saved it, which the entry already names.
+/// belongs to, and who saved it and when, which the entry already says. An entry
+/// that holds nothing else is left out.
 const REPEATED: &[&str] = &[
     "company_id",
     "actor_user_id",
     "created_by_actor_id",
     "created_by_user_id",
     "impersonator_id",
+    "inserted_at",
+    "platform_company_id",
     "request_key",
+    "updated_at",
+    "version",
 ];
 
 /// The records of one audit kind that a page edits.
@@ -41,6 +47,7 @@ pub struct Rows {
     only: &'static str,
     latest: &'static str,
     within: Option<&'static str>,
+    says: &'static [&'static str],
     parts: Option<(&'static str, &'static [&'static str])>,
     adds: bool,
 }
@@ -62,6 +69,7 @@ impl Rows {
             only: "true",
             latest: "r.updated_at",
             within: None,
+            says: &[],
             parts: None,
             adds: false,
         }
@@ -91,6 +99,14 @@ impl Rows {
     pub const fn within(self, column: &'static str) -> Self {
         Self {
             within: Some(column),
+            ..self
+        }
+    }
+    /// The heading says these columns, so an added row leaves them out. Name
+    /// here, not in the hidden fields, what [`Rows::parts`] holds.
+    pub const fn says(self, columns: &'static [&'static str]) -> Self {
+        Self {
+            says: columns,
             ..self
         }
     }
@@ -127,13 +143,20 @@ impl Rows {
         let rows = client
             .query(
                 &format!(
-                    "SELECT r.id, coalesce({name}, '') AS name, {employee} AS employee \
+                    "SELECT r.id, coalesce({name}, '') AS name, {employee} AS employee, \
+                     jsonb_build_object({says}) AS says \
                      FROM {table} r WHERE r.tenant_id=$1 AND r.company_id=$2 \
                      AND ($3::bigint[] IS NULL OR {employee}=ANY($3)) \
                      AND ($4::bigint IS NULL OR {within}=$4) AND ({only}) \
                      ORDER BY {latest} DESC, r.id DESC LIMIT {limit}",
                     name = self.name,
                     table = self.table,
+                    says = self
+                        .says
+                        .iter()
+                        .map(|column| format!("'{column}',r.{column}"))
+                        .collect::<Vec<_>>()
+                        .join(","),
                     within = self.within.unwrap_or("NULL::bigint"),
                     only = self.only,
                     latest = self.latest,
@@ -159,7 +182,13 @@ impl Rows {
                     Some((field, names)) => {
                         TrailSet::new(self.kind, title, names).holding(field, id)
                     }
-                    None => TrailSet::new(self.kind, title, &[]).of(id),
+                    None => {
+                        let values: Value = row.get("says");
+                        self.says.iter().fold(
+                            TrailSet::new(self.kind, title, &[]).of(id),
+                            |set, column| set.holding(column, values[*column].clone()),
+                        )
+                    }
                 };
                 if self.adds {
                     set.overriding()
@@ -410,7 +439,18 @@ fn title(heading: &str, name: &[&str]) -> String {
 fn answer(sets: Result<Vec<TrailSet>>, hidden: &[&str]) -> bilibi_database::Result<Option<Trail>> {
     match sets {
         Ok(sets) => Ok(Trail::sets(sets).map(|trail| {
-            let fields: Vec<&str> = REPEATED.iter().chain(hidden).copied().collect();
+            // A hidden field cannot say which set an entry is of.
+            let held = |field: &str| {
+                trail.sets.iter().any(|set| {
+                    set.filter.contains_key(field) || set.name.iter().any(|name| name == field)
+                })
+            };
+            let fields: Vec<&str> = REPEATED
+                .iter()
+                .chain(hidden)
+                .copied()
+                .filter(|field| !held(field))
+                .collect();
             trail.hiding(&fields)
         })),
         Err(WorkforceError::Failed(error)) => Err(error),

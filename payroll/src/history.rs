@@ -19,7 +19,16 @@ bilibi_authz::page_history!(
     Shows::Owner {
         owner: &OwnRead {
             read: |page| Box::pin(setup(page)),
-            hidden: &["classification_id", "employee_id", "item_id"],
+            // Locking belongs to Runs, and a snapshot is a whole document.
+            hidden: &[
+                "classification_id",
+                "employee_id",
+                "item_id",
+                "locked_at",
+                "locked_by_actor_id",
+                "period_id",
+                "snapshot",
+            ],
         },
         query: &["company_id"],
     }
@@ -49,7 +58,6 @@ bilibi_authz::page_history!(
                 "approval_request",
                 "approval_round",
                 "artifact_id",
-                "digest",
                 "employee_id",
                 "evidence",
                 "item_id",
@@ -102,8 +110,7 @@ const RUN: &[Rows] = &[
         "Calculation",
         "''",
     )
-    .within("r.run_id")
-    .added(),
+    .within("r.run_id"),
     Rows::new(
         Kind::Decision.table(),
         Kind::Decision.table(),

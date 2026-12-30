@@ -129,6 +129,7 @@ bilibi_authz::page_history!(
                 "employee_id",
                 "published_by_user_id",
                 "published_shift",
+                "published_shift_template_id",
                 "published_timezone",
                 "revision",
                 "updated_by_user_id",
@@ -223,6 +224,7 @@ async fn roster(page: Page<'_>) -> Result<Vec<TrailSet>> {
         "to_char(r.on_date, 'YYYY-MM-DD')",
     )
     .about("r.employee_id")
+    .says(&["company_id", "employee_id", "on_date"])
     .added();
     let mut sets = page.rows(&[entries], team.as_deref()).await?;
     let gone = || {
@@ -230,15 +232,36 @@ async fn roster(page: Page<'_>) -> Result<Vec<TrailSet>> {
             .holding("company_id", page.company)
             .overriding()
     };
-    match team {
-        None => sets.push(gone()),
-        Some(team) => sets.extend(page.labels(team).await?.into_iter().map(|(id, name)| {
-            let mut set = gone().holding("employee_id", id);
-            set.title = format!("Roster · {name}");
-            set
-        })),
+    let (everyone, planned) = match team {
+        Some(team) => (false, team),
+        None => (true, planned(&page).await?),
+    };
+    sets.extend(page.labels(planned).await?.into_iter().map(|(id, name)| {
+        let mut set = gone().holding("employee_id", id);
+        set.title = format!("Roster · {name}");
+        set
+    }));
+    // An employee with no other entry left goes without a name.
+    if everyone {
+        sets.push(gone());
     }
     Ok(sets)
+}
+
+/// The employees planned last, for the names of entries that are gone.
+async fn planned(page: &Page<'_>) -> Result<Vec<i64>> {
+    let client = page.db.get().await.map_err(Error::from)?;
+    Ok(client
+        .query(
+            "SELECT employee_id FROM people_attendance_roster_entries \
+             WHERE tenant_id=$1 AND company_id=$2 GROUP BY 1 ORDER BY max(updated_at) DESC LIMIT 200",
+            &[&page.scope.tenant(), &page.company],
+        )
+        .await
+        .map_err(Error::from)?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 /// The corrections of the one day the page shows, and the punches they moved.

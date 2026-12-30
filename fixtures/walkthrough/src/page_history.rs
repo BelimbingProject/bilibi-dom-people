@@ -569,6 +569,13 @@ async fn run(url: &str) -> Result<()> {
             &format!("{name}: an editor without the audit permission sees {count}"),
             panel.is_some(),
         );
+        proof.check(
+            &format!("{name}: every change names the record it is to"),
+            trail.sets.iter().all(|set| {
+                let names = set.name.iter().chain(set.filter.keys());
+                !set.title.is_empty() && names.into_iter().all(|name| !trail.hidden.contains(name))
+            }),
+        );
         let opens = viewer.opens(db, page).await?;
         proof.check(
             &format!(

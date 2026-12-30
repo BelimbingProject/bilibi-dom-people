@@ -184,6 +184,7 @@ async fn profile(page: Page<'_>) -> Result<Vec<TrailSet>> {
                 SKILL_NAME,
             )
             .within("r.profile_id")
+            .says(&["profile_id"])
             .added()],
             id,
         )

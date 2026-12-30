@@ -47,7 +47,7 @@ bilibi_authz::page_history!(
         owner: &CompanyPage {
             opens: MANAGE,
             parts: &[Part::new(&[MANAGE], SETUP).settings(&[(CURRENCIES_KEY, "Claim currencies")])],
-            hidden: &["assignment_id", "category_id", "claim_type_id"],
+            hidden: &["category_id", "claim_type_id"],
         },
         query: &["company_id"],
     }
@@ -86,16 +86,14 @@ const SETUP: &[Rows] = &[
         "people_claim_assignment_types",
         "Assigned claim type",
         TYPE_NAME,
-    )
-    .added(),
+    ),
     Rows::new(
         "people_claim_assignment_employee",
         "people_claim_assignment_employees",
         "Assigned employee",
         "(SELECT a.name FROM people_claim_employee_enrolments a WHERE a.id=r.assignment_id)",
     )
-    .about("r.employee_id")
-    .added(),
+    .about("r.employee_id"),
     // A member that was taken off an assignment.
     Rows::new(
         "people_claim_assignment_type",
