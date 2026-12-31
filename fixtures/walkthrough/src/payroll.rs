@@ -395,18 +395,24 @@ pub async fn run(url: &str) -> Result<()> {
     while request_date.weekday().to_monday_one_offset() > 5 {
         request_date = request_date.yesterday().map_err(|_| Error::Invalid)?;
     }
-    leave
-        .submit_request(
-            db,
-            &manager,
-            COMPANY,
-            &bilibi_people_leave::NewRequest::new(requested_type.id, request_date, "py1-request"),
-        )
-        .await
-        .map_err(|e| {
-            eprintln!("leave request: {e:?}");
-            Error::Internal
-        })?;
+    // A company day is no working day either (the References proof adds
+    // 25 December 2026): step back until the request covers a working day.
+    let mut attempts = 0;
+    loop {
+        let request =
+            bilibi_people_leave::NewRequest::new(requested_type.id, request_date, "py1-request");
+        match leave.submit_request(db, &manager, COMPANY, &request).await {
+            Err(bilibi_people_leave::LeaveError::NoWorkingDays) if attempts < 14 => {
+                attempts += 1;
+                request_date = request_date.yesterday().map_err(|_| Error::Invalid)?;
+            }
+            Err(e) => {
+                eprintln!("leave request: {e:?}");
+                return Err(Error::Internal);
+            }
+            Ok(_) => break,
+        }
+    }
     leave
         .set_type_status(db, &manager, COMPANY, requested_type.id, "archived")
         .await
