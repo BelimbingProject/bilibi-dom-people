@@ -155,8 +155,9 @@ a weight with three decimals, a position target while Organisation is
 unmounted, a company target twice); the admin publishes `operator` from
 2026-01-01, is refused `supervisor` over it (`OverlappingProfile`), publishes
 `operator` version 2 from 2026-07-01 (version 1 ends 2026-06-30) and retires
-it on 2026-12-31; `requirements` answers version 1 on 2026-06-30, version 2
-on 2026-07-01 and nothing on 2027-01-01; the policy write is refused for the
+it on the last day of next year; `requirements` answers version 1 on
+2026-06-30, version 2 on 2026-07-01 and nothing on the day after the
+retirement; the policy write is refused for the
 manager and out of range for the admin; and PostgreSQL refuses a changed
 skill code, an edit, a level or a deletion on a published or retired scale
 or profile.

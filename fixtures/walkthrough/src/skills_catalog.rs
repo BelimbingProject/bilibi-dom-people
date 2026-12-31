@@ -959,28 +959,33 @@ async fn skills_catalog(
             .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 5, 1))
             .await,
     );
+    // Version 2 ends with next year, not on a fixed date: later steps read the
+    // requirements in force today, in whichever year the proof runs.
+    let this_year = jiff::Timestamp::now().to_zoned(crate::zone()).year();
+    let last_day = date(this_year + 1, 12, 31);
+    let day_after = date(this_year + 2, 1, 1);
     show_skills(
-        "manager retires version 2 on 2026-12-31",
+        &format!("manager retires version 2 on {last_day}"),
         skills
-            .retire_profile(db, manager, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, manager, COMPANY, operator_v2.id, last_day)
             .await,
     );
     show_skills(
-        "admin retires version 2 on 2026-12-31",
+        &format!("admin retires version 2 on {last_day}"),
         skills
-            .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, admin, COMPANY, operator_v2.id, last_day)
             .await,
     );
     show_skills(
         "admin retires version 2 again",
         skills
-            .retire_profile(db, admin, COMPANY, operator_v2.id, date(2026, 12, 31))
+            .retire_profile(db, admin, COMPANY, operator_v2.id, last_day)
             .await,
     );
     show_skills(
-        "manager resolves the requirements in force on 2027-01-01",
+        &format!("manager resolves the requirements in force on {day_after}"),
         skills
-            .requirements(db, manager, COMPANY, None, date(2027, 1, 1))
+            .requirements(db, manager, COMPANY, None, day_after)
             .await
             .map(|detail| detail.map(|detail| detail.profile.version)),
     );
