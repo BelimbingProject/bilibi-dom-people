@@ -186,10 +186,15 @@ async fn main() -> Result<()> {
             _ => None,
         };
         if let Some((event, confirm, worker)) = command {
-            let year = jiff::Timestamp::now()
-                .to_zoned(bilibi_people_walkthrough::zone())
-                .year()
-                - 1;
+            // The last leave year that has ended: the company's leave year
+            // need not start in January, so last calendar year may still run.
+            let leave = services.get::<bilibi_people_leave::Leave>(bilibi_people_leave::SERVICE)?;
+            let today = leave.today(db, &manager, 1).await;
+            let rules = leave.rules(db, &manager, 1).await;
+            let year = match (today, rules) {
+                (Ok(today), Ok(rules)) => rules.leave_year(today) - 1,
+                _ => return Err(Error::Internal),
+            };
             let before: i64 = client
                 .query_one(
                     "SELECT coalesce(max(id),0) FROM base_queue_jobs WHERE tenant_id=1",
