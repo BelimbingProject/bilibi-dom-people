@@ -106,11 +106,11 @@ fn field_name(key: &str) -> &'static str {
     }
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(value: &Value) -> bilibi_agent_api::Result<T> {
+pub(super) fn parse<T: for<'de> Deserialize<'de>>(value: &Value) -> bilibi_agent_api::Result<T> {
     serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
 }
 
-async fn allow(
+pub(super) async fn allow(
     client: &dyn OperationClient,
     scope: &Scope,
     company_id: i64,
@@ -124,7 +124,7 @@ async fn allow(
     Ok(())
 }
 
-fn date(field: &'static str, value: &str) -> bilibi_agent_api::Result<Date> {
+pub(super) fn date(field: &'static str, value: &str) -> bilibi_agent_api::Result<Date> {
     value.parse().map_err(|_| {
         refusal(AttendanceError::Invalid(vec![FieldError::new(
             field,
@@ -142,7 +142,7 @@ fn clock(field: &'static str, value: &str) -> bilibi_agent_api::Result<Time> {
     })
 }
 
-fn money(field: &'static str, value: &str) -> bilibi_agent_api::Result<Decimal> {
+pub(super) fn money(field: &'static str, value: &str) -> bilibi_agent_api::Result<Decimal> {
     Decimal::from_str_exact(value).map_err(|_| {
         refusal(AttendanceError::Invalid(vec![FieldError::new(
             field,
@@ -193,34 +193,45 @@ struct ShiftUpdateInput {
 
 /// Build the template the commit writes, validating it as the commit does.
 fn shift_template(input: &ShiftInput) -> bilibi_agent_api::Result<NewShiftTemplate> {
-    let template = NewShiftTemplate {
-        code: input.code.clone(),
-        name: input.name.clone(),
-        starts_at: clock("starts_at", &input.starts_at)?,
-        ends_at: clock("ends_at", &input.ends_at)?,
-        break_minutes: input.break_minutes,
-        break_window: break_window(
-            input.break_window_start.as_deref(),
-            input.break_window_end.as_deref(),
-        )?,
-    };
-    crate::shifts::validate(&template)
-        .map_err(AttendanceError::Invalid)
-        .map_err(refusal)?;
-    Ok(template)
+    shift_values(
+        &input.code,
+        &input.name,
+        &input.starts_at,
+        &input.ends_at,
+        input.break_minutes,
+        input.break_window_start.as_deref(),
+        input.break_window_end.as_deref(),
+    )
 }
 
 fn shift_update_template(input: &ShiftUpdateInput) -> bilibi_agent_api::Result<NewShiftTemplate> {
+    shift_values(
+        &input.code,
+        &input.name,
+        &input.starts_at,
+        &input.ends_at,
+        input.break_minutes,
+        input.break_window_start.as_deref(),
+        input.break_window_end.as_deref(),
+    )
+}
+
+fn shift_values(
+    code: &str,
+    name: &str,
+    starts_at: &str,
+    ends_at: &str,
+    break_minutes: i32,
+    break_window_start: Option<&str>,
+    break_window_end: Option<&str>,
+) -> bilibi_agent_api::Result<NewShiftTemplate> {
     let template = NewShiftTemplate {
-        code: input.code.clone(),
-        name: input.name.clone(),
-        starts_at: clock("starts_at", &input.starts_at)?,
-        ends_at: clock("ends_at", &input.ends_at)?,
-        break_minutes: input.break_minutes,
-        break_window: break_window(
-            input.break_window_start.as_deref(),
-            input.break_window_end.as_deref(),
-        )?,
+        code: code.to_owned(),
+        name: name.to_owned(),
+        starts_at: clock("starts_at", starts_at)?,
+        ends_at: clock("ends_at", ends_at)?,
+        break_minutes,
+        break_window: break_window(break_window_start, break_window_end)?,
     };
     crate::shifts::validate(&template)
         .map_err(AttendanceError::Invalid)

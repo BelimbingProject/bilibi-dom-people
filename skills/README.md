@@ -112,9 +112,7 @@ whole number with Bilimbi's default and range:
 `policy` reads them as one `Policy` (`multiplier(criticality)` picks the
 multiplier a requirement's gap is weighted by); `put_policy` writes the given
 ones through Base Settings on the write's own transaction. Historical
-assessments and actions (PK2, PK3) snapshot the value they used. Until the
-policy page lands (PK6), holders of the capability edit them per company in
-the Settings editor.
+assessments and actions (PK2, PK3) snapshot the value they used.
 
 ## Database
 

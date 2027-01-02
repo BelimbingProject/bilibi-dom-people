@@ -24,8 +24,7 @@
 //! refused and a company's writes are serialized.
 //!
 //! Catalog, assessments, reassessments and development actions (PK1–PK3)
-//! and reminders (PK7) share this facade; pages land
-//! in PK4–PK6.
+//! and reminders (PK7) share this facade; pages are in PK4–PK6.
 //! See `README.md`.
 mod access;
 mod action_api;

@@ -2,8 +2,7 @@
 //! `Bilimbi.People.Skills.Contributions`): the module descriptor with its
 //! migration and facade service, the seventeen `people.skills.*`
 //! capabilities under the `people` Authz domain with the verbs Base does not
-//! declare, and the seven company-scoped policy settings. The menu leaves
-//! land with their pages (PK4–PK6).
+//! declare, and the seven company-scoped policy settings.
 use crate::{policy, Skills, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;
