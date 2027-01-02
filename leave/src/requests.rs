@@ -531,20 +531,23 @@ impl Leave {
         bilibi_company::require_writable(tx.sql(), scope, company_id, true).await?;
         let note =
             input::optional_text(Some(reason), 500).map_err(|_| LeaveError::InvalidDecision)?;
-        let cap = if outcome == ApprovalOutcome::Recalled {
-            SELF_VIEW
-        } else {
-            REQUESTS_APPROVE
-        };
-        authorization::authorize(tx.sql(), scope, company_id, cap).await?;
-        let request = lock(tx.sql(), scope, company_id, request_id).await?;
         if outcome == ApprovalOutcome::Recalled {
+            let me = self
+                .workforce
+                .lock_self_employee(tx, scope, company_id, SELF_VIEW)
+                .await?;
+            let request = lock(tx.sql(), scope, company_id, request_id).await?;
+            if request.employee_id != me.employee_id {
+                return Err(LeaveError::NotFound);
+            }
             if request.status != "pending" || !request.approval_pending {
                 return Err(LeaveError::NotPending);
             }
             transition(tx, scope, company_id, request, "cancelled", None, note).await?;
             return Ok(());
         }
+        authorization::authorize(tx.sql(), scope, company_id, REQUESTS_APPROVE).await?;
+        let request = lock(tx.sql(), scope, company_id, request_id).await?;
         if request.requested_by_user_id == scope.actor().user() {
             return Err(LeaveError::SelfApproval);
         }

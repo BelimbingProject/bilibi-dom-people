@@ -127,9 +127,10 @@ fn fact_i64(subject: &Subject, key: &str) -> Result<i64> {
 
 pub(crate) fn refusal(error: LeaveError) -> Error {
     match error {
-        LeaveError::Unauthorized | LeaveError::CompanyArchived | LeaveError::SelfApproval => {
-            Error::Forbidden
-        }
+        LeaveError::Unauthorized
+        | LeaveError::CompanyArchived
+        | LeaveError::NotLinked
+        | LeaveError::SelfApproval => Error::Forbidden,
         LeaveError::NotFound => Error::NotFound,
         LeaveError::NoteRequired | LeaveError::InvalidDecision => Error::Invalid,
         LeaveError::Failed(error) => error,
@@ -284,23 +285,14 @@ impl Reviews {
         company: i64,
         subject: &Subject,
     ) -> Result<bool> {
-        let employee = fact_i64(subject, "employee_id")?;
-        let requester = fact_i64(subject, "requested_by")?;
-        match self
+        let employee_id = fact_i64(subject, "employee_id")?;
+        let linked = self
             .leave
             .workforce
-            .authorize_self(sql, scope, company, SELF_VIEW)
+            .linked_employee(sql, scope, company)
             .await
-        {
-            Ok(me) => Ok(me.employee_id == employee),
-            Err(
-                bilibi_people_workforce::WorkforceError::Unauthorized
-                | bilibi_people_workforce::WorkforceError::NotFound
-                | bilibi_people_workforce::WorkforceError::NotLinked,
-            ) => Ok(requester == scope.user()
-                && authorization::allowed(sql, scope, company, SELF_VIEW).await),
-            Err(error) => Err(refusal(error.into())),
-        }
+            .map_err(|e| refusal(e.into()))?;
+        Ok(linked == Some(employee_id))
     }
 
     async fn routing(&self, sql: &Transaction<'_>, subject: &Subject) -> Result<ApprovalSubject> {
