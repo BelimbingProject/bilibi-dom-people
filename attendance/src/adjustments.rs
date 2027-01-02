@@ -677,9 +677,15 @@ impl Attendance {
         };
         match outcome {
             ApprovalOutcome::Recalled => {
-                access::lock_company(tx, scope, company_id).await?;
+                let me = self
+                    .workforce
+                    .lock_self_employee(tx, scope, company_id, SELF_VIEW)
+                    .await?;
                 let old = request(tx, scope, company_id, id).await?;
                 let req: AdjustmentRequest = decode(old.clone())?;
+                if req.employee_id != me.employee_id {
+                    return Err(Refusal::NotFound);
+                }
                 if req.status != "pending" {
                     return Err(Refusal::NotPending);
                 }

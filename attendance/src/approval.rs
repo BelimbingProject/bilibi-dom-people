@@ -136,6 +136,7 @@ pub(crate) fn refusal(error: AttendanceError) -> Error {
     match error {
         AttendanceError::Unauthorized
         | AttendanceError::CompanyArchived
+        | AttendanceError::NotLinked
         | AttendanceError::SelfApproval => Error::Forbidden,
         AttendanceError::NotFound => Error::NotFound,
         AttendanceError::NoteRequired
@@ -308,10 +309,6 @@ impl Reviews {
         subject: &Subject,
     ) -> Result<bool> {
         let employee_id = fact_i64(subject, "employee_id")?;
-        let requested_by = fact_i64(subject, "requested_by")?;
-        if requested_by == scope.user() {
-            return Ok(true);
-        }
         let linked = self
             .attendance
             .workforce
