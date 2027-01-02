@@ -232,6 +232,13 @@ fn text(payload: &Value, key: &str) -> String {
         .unwrap_or_default()
         .to_owned()
 }
+pub(crate) fn errors_of(errors: &[bilibi_people_workforce::FieldError], key: &str) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| error.field == key)
+        .map(|error| error.message.clone())
+        .collect()
+}
 /// Expected refusals stay within the page; faults still reach the host log.
 fn refusal(error: AttendanceError) -> Result<AttendanceError> {
     match error {

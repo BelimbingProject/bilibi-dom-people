@@ -1,4 +1,4 @@
-//! Bilimbi People Payroll.Contributions; page/menu contributions follow in PY4/PY5.
+//! Bilimbi People Payroll.Contributions.
 use crate::{Payroll, MODULE, SERVICE};
 use bilibi_authz::{CapabilityDefinition as C, RoleDefinition, VocabularyContribution, VOCABULARY};
 use bilibi_database::MutationBoundary;

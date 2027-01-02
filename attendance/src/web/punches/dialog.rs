@@ -206,11 +206,7 @@ impl Punches {
     }
 
     fn errors_of(&self, key: &str) -> Vec<String> {
-        self.errors
-            .iter()
-            .filter(|error| error.field == key)
-            .map(|error| error.message.clone())
-            .collect()
+        crate::web::errors_of(&self.errors, key)
     }
 
     fn field(&self, key: &str, label: &str, kind: InputKind) -> Field {

@@ -25,8 +25,8 @@ other group) and the capability it requires; the group, and the root above
 it, appear only while the signed-in account may see at least one leaf, because
 Base Menu hides a container without a visible child
 (`apps/base/menu/src/lib.rs`). With this module alone mounted the sidebar
-therefore shows no People entry at all, which is the expected state of the
-scaffold.
+therefore shows no People entry at all, which is the expected state when no
+other People module is mounted.
 
 Menu icons are bare Heroicon names (`users`, `cog-6-tooth`), rendered as inline SVG by the Platform (see [Icons](https://github.com/BelimbingProject/bilibi/blob/main/apps/base/ui/README.md#icons)). An unknown name shows a missing-icon glyph and logs a warning.
 

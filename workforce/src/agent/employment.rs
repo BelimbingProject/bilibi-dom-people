@@ -18,6 +18,14 @@ pub(super) const CREATE_REFERENCES: &[(&str, &str)] = &[
     ("supervisor_employment_id", "employment"),
 ];
 
+async fn lock_company_before_plan(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: &Scope,
+) -> bilibi_agent_api::Result<()> {
+    bilibi_company::lock_company_writes(tx, scope).await?;
+    Ok(())
+}
+
 fn optional_date(
     field: &'static str,
     value: Option<String>,
@@ -307,10 +315,7 @@ impl WriteHandler for CreateEmployment {
         scope: &'a Scope,
         _input: &'a Value,
     ) -> OperationFuture<'a, ()> {
-        Box::pin(async move {
-            bilibi_company::lock_company_writes(tx, scope).await?;
-            Ok(())
-        })
+        Box::pin(lock_company_before_plan(tx, scope))
     }
     fn preview<'a>(
         &'a self,
@@ -399,10 +404,7 @@ impl WriteHandler for UpdateEmployment {
         scope: &'a Scope,
         _input: &'a Value,
     ) -> OperationFuture<'a, ()> {
-        Box::pin(async move {
-            bilibi_company::lock_company_writes(tx, scope).await?;
-            Ok(())
-        })
+        Box::pin(lock_company_before_plan(tx, scope))
     }
     fn preview<'a>(
         &'a self,

@@ -125,7 +125,7 @@ The Authz domain is `people`. Staff opens the learning and records workspaces, s
 | `people.training.evidence.manage` | Attaches PDF evidence |
 | `people.training.retention.manage` | Purges expired evidence, lists purge holds and retries cleanup |
 
-The ten governance keys and `people.training.currencies` are described below. The remaining keys, the verbs `answer` and `generate`, the remaining menu leaves and `people.training.evaluation.*` settings land with their slices.
+The governance keys, `people.training.currencies`, the verbs `answer` and `generate`, the menu leaves and the `people.training.evaluation.*` settings are described below.
 
 ## Walkthrough
 
@@ -246,7 +246,7 @@ For a mounted-page refusal proof, prepare the disposable database with `cargo ru
 
 ## Evaluation and effectiveness
 
-Employees evaluate completed sessions, and their current direct managers record what changed at work. The service follows Bilimbi `Training.Evaluation`; My evaluations and Effectiveness follow in PT9.
+Employees evaluate completed sessions, and their current direct managers record what changed at work. The service follows Bilimbi `Training.Evaluation`.
 
 For example, publish a policy with a one-day evaluation deadline and checkpoints at 30 and 90 days. After a session ends, prepare its reviews. Each current learner with confirmed attendance receives an evaluation and two manager reviews. Every review keeps the published criteria and timing, even after settings change.
 

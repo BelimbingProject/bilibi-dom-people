@@ -4,7 +4,6 @@
 //! (and the `approve` and `record` verbs Base does not declare), the identity
 //! time clocks record as,
 //! and the five company rule settings, each editable with `people.attendance.rules.manage`.
-//! The menu leaves land with their pages (port plan rows PA3 to PA5).
 use crate::{Attendance, MODULE, SERVICE};
 use bilibi_authz::{
     CapabilityDefinition as C, SystemPrincipalDefinition, VocabularyContribution, VOCABULARY,

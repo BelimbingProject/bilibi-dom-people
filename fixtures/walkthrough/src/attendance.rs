@@ -902,9 +902,7 @@ async fn run(url: &str) -> Result<()> {
         };
         refused(&client, step, sql, id).await;
     }
-    println!(
-        "The attendance core keeps no page yet: the rules page, My attendance, rosters and approvals land with their rows (PA3 to PA5)."
-    );
+    println!("The attendance core proofs passed.");
     Ok(())
 }
 

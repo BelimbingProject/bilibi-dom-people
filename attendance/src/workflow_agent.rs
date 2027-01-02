@@ -1,7 +1,9 @@
 //! Reviewed roster, self-service and approval writes. Pages and AI Connect call these.
 use crate::{
-    agent_operations::attendance, AttendanceError, Decision, EventType, NewAdjustment, RosterValue,
-    ADJUSTMENTS_APPROVE, MODULE, ROSTER_MANAGE, SELF_VIEW,
+    agent_operations::attendance,
+    settings_agent::{allow, date, money as decimal, parse, refusal},
+    AttendanceError, Decision, EventType, NewAdjustment, RosterValue, ADJUSTMENTS_APPROVE, MODULE,
+    ROSTER_MANAGE, SELF_VIEW,
 };
 use bilibi_agent_api::{
     Channels, CreatedRecord, Definitions, Handler, Operation, OperationClient, OperationFuture,
@@ -9,54 +11,12 @@ use bilibi_agent_api::{
 };
 use bilibi_database::{Error, MutationTransaction};
 use bilibi_module_registry::{Contribution, Provenance};
-use bilibi_people_workforce::{authorization, FieldError};
+use bilibi_people_workforce::FieldError;
 use bilibi_tenancy::{Channel, Scope};
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-
-fn refusal(error: AttendanceError) -> bilibi_agent_api::Error {
-    match error {
-        AttendanceError::Unauthorized => bilibi_agent_api::Error::Forbidden,
-        AttendanceError::NotFound => bilibi_agent_api::Error::NotFound,
-        AttendanceError::CompanyArchived => bilibi_agent_api::Error::Backend(Error::Conflict),
-        AttendanceError::Failed(error) => error.into(),
-        AttendanceError::Invalid(errors) => {
-            let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for error in errors {
-                fields
-                    .entry(error.field.to_owned())
-                    .or_default()
-                    .push(error.message);
-            }
-            bilibi_agent_api::Error::InvalidInput(fields)
-        }
-        other => bilibi_agent_api::Error::InvalidInput(BTreeMap::from([(
-            "attendance".into(),
-            vec![other.to_string()],
-        )])),
-    }
-}
-
-fn parse<T: for<'de> Deserialize<'de>>(value: &Value) -> bilibi_agent_api::Result<T> {
-    serde_json::from_value(value.clone()).map_err(|_| Error::Invalid.into())
-}
-
-async fn allow(
-    client: &dyn OperationClient,
-    scope: &Scope,
-    company_id: i64,
-    capability: &str,
-) -> bilibi_agent_api::Result<()> {
-    let connection = client.sql_client().await?;
-    authorization::authorize(connection, scope, company_id, capability)
-        .await
-        .map_err(AttendanceError::from)
-        .map_err(refusal)?;
-    Ok(())
-}
 
 fn company_id(value: &Value) -> bilibi_agent_api::Result<i64> {
     value
@@ -64,24 +24,6 @@ fn company_id(value: &Value) -> bilibi_agent_api::Result<i64> {
         .and_then(Value::as_i64)
         .filter(|id| *id > 0)
         .ok_or(Error::Invalid.into())
-}
-
-fn date(field: &'static str, value: &str) -> bilibi_agent_api::Result<Date> {
-    value.parse().map_err(|_| {
-        refusal(AttendanceError::Invalid(vec![FieldError::new(
-            field,
-            "is invalid",
-        )]))
-    })
-}
-
-fn decimal(field: &'static str, value: &str) -> bilibi_agent_api::Result<Decimal> {
-    Decimal::from_str_exact(value).map_err(|_| {
-        refusal(AttendanceError::Invalid(vec![FieldError::new(
-            field,
-            "is invalid",
-        )]))
-    })
 }
 
 fn punch(value: &str) -> bilibi_agent_api::Result<EventType> {

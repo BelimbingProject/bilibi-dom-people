@@ -424,11 +424,7 @@ impl State {
         self.form.get(key).map_or("", String::as_str)
     }
     fn errors_of(&self, key: &str) -> Vec<String> {
-        self.errors
-            .iter()
-            .filter(|error| error.field == key)
-            .map(|error| error.message.clone())
-            .collect()
+        crate::web::errors_of(&self.errors, key)
     }
 
     fn moment(&self, id: String, at: Option<Timestamp>, reason: &str) -> Result<Html> {

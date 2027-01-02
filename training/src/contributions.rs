@@ -155,7 +155,7 @@ inventory::submit! {
         })
 }
 
-// Bilimbi Passport and Insights vocabulary. Pages/menu land with PT7/PT9.
+// Bilimbi Passport and Insights vocabulary.
 inventory::submit! {
     Contribution::new(VOCABULARY, "people/training.passport_vocabulary", provenance!(), &VocabularyContribution {
         domains: &["people"], verbs: &["generate"],
